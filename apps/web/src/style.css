@@ -11,7 +11,9 @@
   --line-soft: rgba(247, 147, 26, 0.16);
   --txt: #EFE7D3;
   --muted: #A79B7E;
-  --faint: #6E6552;
+  /* #948764 clears AA 4.5:1 on the dark surfaces (5.25:1 on #161209); the old
+     #6E6552 was 3.24:1. Light --faint is unchanged — it already passes there. */
+  --faint: #948764;
   --amber: #F7931A;
   --gold: #FFB648;
   --settled: #B8E069;

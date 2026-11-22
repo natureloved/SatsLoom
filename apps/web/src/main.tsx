@@ -1119,7 +1119,8 @@ export function App() {
                 pays L1 BTC into the merchant's Tachi vault and the API registers it as a VTXO.
                 Lightning checkout stays live as a second rail — a payment there is credited only
                 when the node reveals a preimage that hashes to the invoice's payment hash. The
-                coins are testnet, but every settlement you see is a payment that actually moved.
+                The coins are testnet, and this hosted page has no payment network connected,
+                so nothing here settles live — run it locally to see a settlement that actually moved.
               </p>
               <div className="cta-row rv d2">
                 <a className="btn primary" href="#selfhost">
@@ -1159,7 +1160,7 @@ export function App() {
                   <span className="sl">network · BTC signet · Tachi vault</span>
                 </div>
                 <div className="stat">
-                  <span className="sv"><b className="count">{livePaidCount > 0 ? String(livePaidCount) : "1"}</b></span>
+                  <span className="sv"><b className="count">{String(livePaidCount)}</b></span>
                   <span className="sl">sats settled &amp; credited here</span>
                 </div>
                 <div className="stat">
@@ -1623,6 +1624,7 @@ export function App() {
                   </div>
                   <input
                     type="range"
+                    aria-label="Sample amount in satoshis"
                     min="1000"
                     max="250000"
                     step="1000"
@@ -1802,7 +1804,7 @@ This sandbox demonstrates a 402 challenge and a short-lived signed demo receipt.
                   <li><span><b>Node.js 22.6+</b> and npm are used by the checked-in scripts.</span></li>
                   <li><span><b>API: 3001 · Web: 5174</b> when started with <code>npm run dev</code>.</span></li>
                   <li><span><b>Demo mode is not payment processing.</b> Production defaults disable simulated mutations.</span></li>
-                  <li><span><b>License is not declared</b> in this repository; no MIT license is included.</span></li>
+                  <li><span><b>MIT License</b> — see <code>LICENSE</code> in the repository.</span></li>
                 </ul>
                 <div className="req-chips rv d2">
                   <i>Node.js ≥ 22.6</i><i>npm workspaces</i><i>Fastify API</i><i>Vite + React</i>
