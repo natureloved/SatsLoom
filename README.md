@@ -1,16 +1,18 @@
 # SatsLoom
 
-SatsLoom is a merchant payment product for Bitcoin signet: it issues invoices and settles them as BTC signet payments into the merchant's Tachi vault — the customer pays L1 BTC to the merchant's vault address, the API watches for the deposit, registers it as a VTXO, and marks the invoice paid, with an explorer link for every transaction. A Lightning rail stays live as a second option (real BOLT11 invoices on its own node, credited only on a valid preimage), but it is no longer the settlement story.
+SatsLoom is a merchant payment product for Bitcoin signet: it issues invoices and settles them instantly — the demo customer vault pays with an owner-signed Tachi transfer straight into the merchant's Tachi vault, committing on the Tachi ledger in seconds with no block confirmation on the payment leg and no quorum cosign. The slower pay-to-vault route stays available: the customer pays L1 BTC to the merchant's vault address, the API watches for the deposit, registers it as a VTXO, and marks the invoice paid, with an explorer link for every transaction. A Lightning rail stays live as a second option (real BOLT11 invoices on its own node, credited only on a valid preimage), but it is no longer the settlement story.
 
 Settlement is real. Run the API and a payment you make is a payment that lands in the merchant's vault on signet — not a button that says it worked. Signet coins have no monetary value, so nothing here can move mainnet funds. The simulation surface (invoice lifecycle, refunds, payouts, liquidity views) is still present and still labelled `simulation` in every response envelope, so a caller is never confused about which path produced a result.
 
-Pay-to-vault is settlement *into* the merchant's vault, not a Tachi transfer to a third party: a transfer would need 5-of-7 quorum cosignatures and the SDK exposes only `cosignRefund`, so no code here claims one. A deposit needs no cosign at all — it is a plain Bitcoin transaction the customer's wallet signs alone.
+Instant settlement is settlement *into* the merchant's vault, and the same holds for pay-to-vault: the merchant VTXO a transfer mints is owned by the merchant vault's internal key, so the merchant cannot re-spend it with their key alone — onward spend needs the quorum cosign or the CSV unilateral exit. A cooperative transfer spending a vault-key VTXO still needs 5-of-7 quorum cosignatures and the SDK exposes only `cosignRefund`, so no code here claims one. One funded VTXO funds one payment: a transfer's change VTXO is owned by the vault key and cannot be re-spent by the customer key, so the customer vault is topped up again for the next payment.
 
 ## Live rail
 
 | Capability | Status | How it is verified |
 |---|---|---|
+| Instant settlement on signet | ✅ live | `POST /api/tachi/invoices/:id/pay-instant` → owner-signed Tachi transfer committed on the ledger in seconds, merchant VTXO + epoch on `signet.tachibtcscan.com` |
 | Pay-to-vault settlement on signet | ✅ live | `POST /api/tachi/invoices/:id/pay-vault` → deposit confirmed on Bitcoin, registration committed on the Tachi ledger |
+| Customer vault top-up | ✅ live | `POST /api/tachi/customer-vault/top-up` → 50,000-sat L1 deposit from the completed fund run, then register; yields one spendable VTXO |
 | Merchant Tachi vault | ✅ live | `POST /api/tachi/merchant-vault` → persistent P2TR vault from the live 7-validator quorum |
 | Deposit → VTXO registration | ✅ live | deposit tx on mempool.space; `TxVaultOpen` committed, code 0, on `signet.tachibtcscan.com` |
 | Real BOLT11 invoice on signet | ✅ live | `POST /api/live/invoices` → `lntbs…` |
@@ -66,7 +68,7 @@ Requirements: Node.js 22.6 or newer and npm.
 
 ```sh
 npm ci
-npm test          # 136 tests, fixture rail pinned in vitest.config.ts
+npm test          # 153 tests, fixture rail pinned in vitest.config.ts
 npm run typecheck
 npm run build
 npm run dev       # API :3001, web :5174

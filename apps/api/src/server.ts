@@ -38,6 +38,19 @@ import {
   restoreMerchantVault,
 } from "./tachi-merchant-vault.ts";
 import {
+  getCustomerTopUp,
+  getCustomerVault,
+  getCustomerVaultSpendable,
+  restoreCustomerVault,
+  startCustomerVaultTopUp,
+} from "./tachi-customer-vault.ts";
+import {
+  getTachiPayInstantPayment,
+  restoreTachiPayInstantPayments,
+  startTachiPayInstantPayment,
+  type TachiPayInstantPayment,
+} from "./tachi-pay-instant.ts";
+import {
   getTachiPayVaultPayment,
   restoreTachiPayVaultPayments,
   retryTachiPayVaultPayment,
@@ -304,6 +317,77 @@ async function onTachiPayVaultSettled(payment: TachiPayVaultPayment) {
   });
   persist();
   app.log?.info?.({ invoiceId: payment.invoiceId, paymentId: payment.id, vtxoId: payment.registration.vtxoId }, "pay-to-vault invoice settled into merchant vault");
+}
+
+/**
+ * The instant-payment twin of onTachiPayVaultSettled. The transfer is the
+ * settlement evidence here: its hash and the merchant VTXO id come from the
+ * adapter's transferToMerchantVault, and the invoice is only confirmed once
+ * the daemon has reported the transfer committed. A second call for the same
+ * payment is a no-op (the invoice is already confirmed and the settlement
+ * already recorded). There is no L1 deposit on this leg, so no deposit txid
+ * is recorded.
+ */
+async function onTachiPayInstantSettled(payment: TachiPayInstantPayment) {
+  const aggregate = aggregates.get(payment.invoiceId);
+  if (!aggregate) {
+    app.log?.warn?.({ paymentId: payment.id, invoiceId: payment.invoiceId }, "instant payment settled for an unknown invoice; settlement recorded on the payment only");
+    return;
+  }
+  if (!payment.transfer) {
+    throw new Error(`instant payment ${payment.id} has no transfer; it cannot settle invoice ${payment.invoiceId}`);
+  }
+  try {
+    confirmPayment(aggregate);
+  } catch (error) {
+    // The transfer already committed and the merchant already holds the
+    // VTXO — losing the payment would be worse than forcing the state — so
+    // record it as confirmed and say so loudly instead of dropping a real
+    // settlement.
+    app.log?.warn?.({ err: error, invoiceId: payment.invoiceId, paymentId: payment.id }, "instant payment confirmPayment failed; forcing PAYMENT_CONFIRMED because the transfer committed");
+    aggregate.invoice.status = "confirmed";
+    aggregate.lifecycle = "PAYMENT_CONFIRMED";
+  }
+  aggregate.settlement = {
+    id: crypto.randomUUID(),
+    invoiceId: payment.invoiceId,
+    routeId: "tachi-pay-instant",
+    status: "settled",
+    txid: payment.transfer.hash,
+    vtxoId: payment.transfer.merchantVtxoId,
+    explorerUrl: payment.transfer.explorerUrl,
+    simulation: false,
+  };
+  payouts.set(payment.invoiceId, {
+    id: crypto.randomUUID(),
+    invoiceId: payment.invoiceId,
+    paymentId: payment.id,
+    amountSats: BigInt(payment.amountSats),
+    transferHash: payment.transfer.hash,
+    vtxoId: payment.transfer.merchantVtxoId,
+    epoch: payment.transfer.epoch,
+    feeSats: BigInt(payment.transfer.feeSats),
+    status: "credited",
+    verification: "tachi-transfer-committed",
+    rail: "tachi-pay-instant",
+    network: payment.network,
+    simulation: false,
+    createdAt: new Date().toISOString(),
+  });
+  publishInvoiceEvent(payment.invoiceId, "payment.received", {
+    invoiceId: payment.invoiceId,
+    paymentId: payment.id,
+    amountSats: payment.amountSats,
+    transferHash: payment.transfer.hash,
+    vtxoId: payment.transfer.merchantVtxoId,
+    epoch: payment.transfer.epoch,
+    rail: "tachi-pay-instant",
+    network: payment.network,
+    verified: true,
+    simulation: false,
+  });
+  persist();
+  app.log?.info?.({ invoiceId: payment.invoiceId, paymentId: payment.id, vtxoId: payment.transfer.merchantVtxoId, epoch: payment.transfer.epoch }, "instant payment settled into merchant vault");
 }
 
 export function isValidAdminToken(providedToken: string | undefined, expectedToken = adminToken): boolean {
@@ -676,8 +760,8 @@ app.get("/api/tachi/status", async (request) => envelope(request.id, {
     vtxoQuery: "opt-in regtest spike only; not run by this API",
     userPsbtSigning: "opt-in regtest spike only; not run by this API",
     kdhtCooperativeSigning: "unavailable",
-    vtxoTransfer: "unavailable — a transfer to a third-party merchant needs 5-of-7 quorum cosignatures and the SDK exposes only cosignRefund",
-    merchantSettlement: "pay-to-vault: a customer deposits L1 BTC (signet) into the merchant's persistent Tachi vault (POST /api/tachi/invoices/:id/pay-vault); the API watches, registers the deposit as a VTXO, and marks the invoice paid. No transfer, no cosign.",
+    vtxoTransfer: "owner-signed transfer from a funded vault to a vault address (POST /api/tachi/invoices/:id/pay-instant): commits on the Tachi ledger in seconds, no L1 wait, no quorum cosign. The received VTXO is owned by the destination vault's internal key, so onward spend of it still needs the quorum cosign or the CSV exit — a cooperative transfer spending a vault-key VTXO remains unavailable.",
+    merchantSettlement: "instant pay: the demo customer vault pays an invoice with an owner-signed Tachi transfer straight into the merchant's persistent Tachi vault (POST /api/tachi/invoices/:id/pay-instant); the API waits for the commit and marks the invoice paid. No block confirmation on the payment leg. The slower pay-to-vault route (L1 BTC deposit, POST /api/tachi/invoices/:id/pay-vault) stays available, and tops the customer vault up.",
     unilateralExitPreparation: "opt-in regtest spike only; not run by this API",
   },
 }));
@@ -691,8 +775,8 @@ app.get("/api/tachi/telemetry", async (request) => envelope(request.id, {
   validatorCount: 0,
   validators: [],
   primitives: {
-    taurusVault: "opt-in fund flow (vault funding / deposit / register on signet) and pay-to-vault merchant settlement (BTC signet payment into the merchant's Tachi vault)",
-    vtxoExecution: "Pay-to-vault settlement: deposit watched, registered as a VTXO, invoice marked paid. No VTXO transfer is executed.",
+    taurusVault: "opt-in fund flow (vault funding / deposit / register on signet), pay-to-vault merchant settlement (BTC signet payment into the merchant's Tachi vault), and instant merchant settlement (owner-signed Tachi transfer from the demo customer vault into the merchant's vault)",
+    vtxoExecution: "Instant settlement: owner-signed transfer from the customer vault to the merchant vault, commit awaited, invoice marked paid. Pay-to-vault settlement: deposit watched, registered as a VTXO, invoice marked paid. No cooperative (quorum-cosigned) transfer is executed.",
     satVM: "Not exercised by this service",
     x402: "HTTP 402 challenge with signed simulation receipt, not payment verification",
   },
@@ -700,14 +784,22 @@ app.get("/api/tachi/telemetry", async (request) => envelope(request.id, {
     enabled: isTachiFundEnabled(),
     start: "POST /api/tachi/vault/fund (env-gated, admin token)",
     status: "GET /api/tachi/vault/fund/:jobId",
-    scope: "Vault funding / deposit / register on Bitcoin signet only. A Tachi-settled merchant payment is not offered as a transfer: it needs 5-of-7 quorum cosignatures and the SDK exposes only cosignRefund.",
+    scope: "Vault funding / deposit / register on Bitcoin signet only. Merchant payment runs through the instant transfer (POST /api/tachi/invoices/:id/pay-instant) or the pay-to-vault deposit (POST /api/tachi/invoices/:id/pay-vault); a cooperative transfer spending a vault-key VTXO still needs 5-of-7 quorum cosignatures and the SDK exposes only cosignRefund.",
+  },
+  payInstant: {
+    enabled: isTachiFundEnabled(),
+    customerVault: "GET /api/tachi/customer-vault — the demo customer vault, its spendable balance, and its top-up state",
+    topUp: "POST /api/tachi/customer-vault/top-up (env-gated, admin token) — one 50,000-sat L1 deposit from the completed fund run, then register; yields one spendable VTXO",
+    start: "POST /api/tachi/invoices/:id/pay-instant (env-gated, admin token)",
+    status: "GET /api/tachi/invoices/:id/pay-instant/:paymentId",
+    scope: "Instant merchant settlement: an owner-signed Tachi transfer from the funded customer vault into the merchant's vault, commit awaited, invoice marked paid. No block confirmation on the payment leg. One funded VTXO funds one payment — the transfer's change is owned by the vault key and cannot be re-spent by the customer key, so the vault is topped up again for the next payment. The merchant VTXO is owned by the merchant vault's internal key: settlement into the vault is complete, onward spend needs the quorum cosign or the CSV exit.",
   },
   payVault: {
     enabled: isTachiFundEnabled(),
     merchantVault: "POST /api/tachi/merchant-vault (env-gated, admin token) — one persistent vault for the demo merchant",
     start: "POST /api/tachi/invoices/:id/pay-vault (env-gated, admin token)",
     status: "GET /api/tachi/invoices/:id/pay-vault/:paymentId",
-    scope: "Merchant settlement as BTC signet payment into the merchant's Tachi vault: the customer deposits L1 BTC to the vault address, the API registers it as a VTXO and marks the invoice paid. This is not a Tachi transfer to a third party.",
+    scope: "Merchant settlement as BTC signet payment into the merchant's Tachi vault: the customer deposits L1 BTC to the vault address, the API registers it as a VTXO and marks the invoice paid. This is not a Tachi transfer to a third party — it is the slower route, kept for top-ups and for customers without a funded Tachi vault.",
   },
 }, { simulation: true }));
 
@@ -731,9 +823,11 @@ app.get("/api/tachi/validators", async (request) => envelope(request.id, [], { s
  * resumes an unfinished run instead of stranding its vault; a serverless
  * deployment that freezes between requests still stalls a running job.
  *
- * Deliberately out of scope: a Tachi-settled merchant payment. That needs
- * 5-of-7 quorum cosignatures and the SDK only exposes cosignRefund, so no
- * endpoint here claims it.
+ * Deliberately out of scope: a cooperative (quorum-cosigned) Tachi
+ * transfer. That needs 5-of-7 validator signatures and the SDK only
+ * exposes cosignRefund. Merchant payment runs through the instant
+ * owner-signed transfer (POST /api/tachi/invoices/:id/pay-instant) or the
+ * pay-to-vault deposit (POST /api/tachi/invoices/:id/pay-vault) instead.
  */
 app.post("/api/tachi/vault/fund", async (request: any, reply) => {
   if (process.env.NODE_ENV !== "test" && !requireAdmin(request, reply)) return;
@@ -870,6 +964,110 @@ app.post("/api/tachi/invoices/:id/pay-vault/:paymentId/retry", async (request: a
   }
   return reply.code(202).send(envelope(request.id, payment));
 });
+
+/**
+ * Instant merchant settlement (Tachi team feedback, 2026-11-28).
+ *
+ * The demo customer vault pays the invoice with an owner-signed Tachi
+ * transfer straight into the merchant's vault P2TR — no L1 transaction, no
+ * block confirmation on the payment leg. The transfer commits on the Tachi
+ * ledger in seconds; the API waits for the commit and marks the invoice
+ * paid, with the transfer hash, merchant VTXO id, epoch, and Tachi
+ * Explorer links as the evidence. There is deliberately no mempool.space
+ * link anywhere in this flow: the payment is a Tachi transaction, and the
+ * Tachi Explorer is the verification.
+ *
+ * One funded VTXO funds one payment: the transfer's change VTXO is owned
+ * by the vault key and cannot be re-spent by the customer key, so a vault
+ * with no spendable VTXO fails here with "top it up first" (POST
+ * /api/tachi/customer-vault/top-up). The merchant VTXO is owned by the
+ * merchant vault's internal key: settlement into the vault is complete,
+ * onward spend needs the quorum cosign or the CSV exit.
+ */
+app.post("/api/tachi/invoices/:id/pay-instant", async (request: any, reply) => {
+  if (process.env.NODE_ENV !== "test" && !requireAdmin(request, reply)) return;
+  if (!isTachiFundEnabled()) {
+    return reply.code(503).send(envelope(request.id, null, { error: "Tachi instant settlement is not enabled: set SATSLOOM_TACHI_FUND_ENABLED=true to opt in." }));
+  }
+  const aggregate = aggregates.get(request.params.id);
+  if (!aggregate) return reply.code(404).send(envelope(request.id, null, { error: "invoice not found" }));
+  if (aggregate.invoice.status !== "pending") {
+    return reply.code(409).send(envelope(request.id, null, { error: `Invoice is ${aggregate.invoice.status}; only a pending invoice can be paid instantly` }));
+  }
+  if (!getMerchantVault()) {
+    return reply.code(409).send(envelope(request.id, null, { error: "No merchant vault exists yet; create one first (POST /api/tachi/merchant-vault)" }));
+  }
+  if (!getCustomerVault()) {
+    return reply.code(409).send(envelope(request.id, null, { error: "No customer vault exists yet; import one first" }));
+  }
+  let payment;
+  try {
+    payment = startTachiPayInstantPayment(aggregate.invoice.id, aggregate.invoice.amountSats, onTachiPayInstantSettled);
+  } catch (error) {
+    return reply.code(409).send(envelope(request.id, null, { error: error instanceof Error ? error.message : String(error) }));
+  }
+  persist();
+  return reply.code(202).send(envelope(request.id, payment));
+});
+
+app.get("/api/tachi/invoices/:id/pay-instant/:paymentId", async (request: any, reply) => {
+  const payment = getTachiPayInstantPayment(request.params.paymentId);
+  if (!payment || payment.invoiceId !== request.params.id) {
+    return reply.code(404).send(envelope(request.id, null, { error: `No instant payment ${request.params.paymentId} for invoice ${request.params.id}` }));
+  }
+  return envelope(request.id, payment);
+});
+
+/**
+ * The demo customer vault: its address, its live spendable balance (the
+ * user-key-owned VTXOs a deposit minted — the vault-key-owned change of a
+ * past payment is not counted, because the customer key cannot spend it),
+ * and the top-up's last recorded state. No mnemonic, ever.
+ */
+app.get("/api/tachi/customer-vault", async (request: any, reply) => {
+  const vault = getCustomerVault();
+  if (!vault) return reply.code(404).send(envelope(request.id, null, { error: "No customer vault exists yet; import one first" }));
+  let spendable = null;
+  try {
+    const live = await getCustomerVaultSpendable();
+    if (live) {
+      spendable = {
+        spendableSats: live.spendableSats.toString(),
+        vtxos: live.vtxos.map((vtxo) => ({ id: vtxo.id, amountSats: vtxo.amountSats.toString() })),
+      };
+    }
+  } catch (error) {
+    // The daemon read failed; report the vault without a live balance
+    // rather than failing the whole read.
+    app.log?.warn?.({ err: error }, "customer vault spendable balance unreadable; returning vault without it");
+  }
+  return envelope(request.id, { ...vault, spendable, topUp: getCustomerTopUp() });
+});
+
+/**
+ * Tops the customer vault up with one fresh spendable VTXO (one 50,000-sat
+ * L1 deposit from the completed fund run, then register). The L1
+ * confirmation takes ~10 minutes on signet, so this runs in the background:
+ * POST returns 202 with the top-up's state at start, and GET
+ * /api/tachi/customer-vault reports its progress. A vault that already
+ * holds a spendable VTXO is not deposited into again.
+ */
+app.post("/api/tachi/customer-vault/top-up", async (request: any, reply) => {
+  if (process.env.NODE_ENV !== "test" && !requireAdmin(request, reply)) return;
+  if (!isTachiFundEnabled()) {
+    return reply.code(503).send(envelope(request.id, null, { error: "Tachi instant settlement is not enabled: set SATSLOOM_TACHI_FUND_ENABLED=true to opt in." }));
+  }
+  if (!getCustomerVault()) {
+    return reply.code(409).send(envelope(request.id, null, { error: "No customer vault exists yet; import one first" }));
+  }
+  try {
+    const topUp = startCustomerVaultTopUp();
+    return reply.code(202).send(envelope(request.id, topUp));
+  } catch (error) {
+    return reply.code(409).send(envelope(request.id, null, { error: error instanceof Error ? error.message : String(error) }));
+  }
+});
+
 app.get("/api/merchant", async (request) => envelope(request.id, merchant));
 
 app.get("/api/overview", async (request) => {
@@ -1562,6 +1760,14 @@ if (process.env.NODE_ENV !== "test" && !process.env.VERCEL) {
         app.log?.error?.({ err: error }, "merchant vault restore failed; pay-to-vault payments will not resume until the vault is restored");
       }
       if (vaultRestored) restoreTachiPayVaultPayments(onTachiPayVaultSettled);
+      // The customer vault restores the same way, and any instant payment
+      // interrupted mid-transfer is marked failed on restore (never
+      // resumed — re-running it would double-spend).
+      try {
+        if ((await restoreCustomerVault()) !== null) restoreTachiPayInstantPayments(onTachiPayInstantSettled);
+      } catch (error) {
+        app.log?.error?.({ err: error }, "customer vault restore failed; instant payments will not run until the vault is restored");
+      }
     })();
     watcher.start();
   }).catch((error) => {

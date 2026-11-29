@@ -1,13 +1,14 @@
 # SatsLoom — Project Status
 
-> **SatsLoom is a merchant payment product for Bitcoin signet that settles invoices as BTC signet payments into the merchant's Tachi vault, with a live Lightning rail as a second option and a transparent simulation surface.**
+> **SatsLoom is a merchant payment product for Bitcoin signet that settles invoices instantly on Tachi — an owner-signed transfer from the customer vault into the merchant's vault, committing in seconds — with the slower pay-by-Bitcoin-deposit route and a live Lightning rail as second options, and a transparent simulation surface.**
 
-SatsLoom issues invoices and settles them by pay-to-vault: the customer deposits L1 BTC (signet) into the merchant's Tachi vault, the API watches the vault address, registers the deposit as a VTXO (TxVaultOpen), and marks the invoice paid — with an explorer link for every transaction. It also runs a live Lightning rail (real BOLT11 invoices on Bitcoin Signet via its own node, credited only when the node reveals a preimage that cryptographically hashes to the invoice's payment hash) and maintains a parallel simulation surface so route selection, state transitions, and liquidity models can be inspected without moving funds.
+SatsLoom issues invoices and settles them instantly: the demo customer vault pays with an owner-signed Tachi transfer (TxTransfer) straight into the merchant's Tachi vault, the API waits for the commit and marks the invoice paid — with the transfer hash, the merchant VTXO id, and the epoch linked on the Tachi Explorer. No block confirmation on the payment leg, no quorum cosign. It also runs a live Lightning rail (real BOLT11 invoices on Bitcoin Signet via its own node, credited only when the node reveals a preimage that cryptographically hashes to the invoice's payment hash) and maintains a parallel simulation surface so route selection, state transitions, and liquidity models can be inspected without moving funds.
 
-Pay-to-vault settles *into* the merchant's vault. It is not a Tachi transfer to a third party — that would need 5-of-7 quorum cosignatures and the SDK exposes only `cosignRefund` — and no code here claims one.
+Instant settlement settles *into* the merchant's vault: the merchant VTXO a transfer mints is owned by the merchant vault's internal key, so the merchant cannot re-spend it with their key alone — onward spend needs the quorum cosign or the CSV exit. A cooperative transfer spending a vault-key VTXO would need 5-of-7 quorum cosignatures and the SDK exposes only `cosignRefund`, and no code here claims one. One funded VTXO funds one payment: the transfer's change is owned by the vault key, so the customer vault is topped up again for the next payment.
 
 ## What is Live & Implemented
 
+- **Instant merchant settlement on Signet:** `POST /api/tachi/invoices/:id/pay-instant` pays the invoice with an owner-signed Tachi transfer from the demo customer vault into the merchant's persistent Tachi vault; the transfer commits on the Tachi ledger in seconds and the invoice is marked paid, with the transfer hash, merchant VTXO, and epoch on the Tachi Explorer. The customer vault is topped up with `POST /api/tachi/customer-vault/top-up` (one 50,000-sat L1 deposit, then register). See `docs/signet-support-plan.md` for the verified proof and its limits.
 - **Pay-to-vault merchant settlement on Signet:** `POST /api/tachi/invoices/:id/pay-vault` starts a watcher on the merchant's persistent Tachi vault (`POST /api/tachi/merchant-vault`); an exact-amount L1 BTC deposit to the vault address is registered as a VTXO and the invoice is marked paid, with the deposit linked on mempool.space and the registration on the Tachi Explorer. See `docs/signet-support-plan.md` for the verified proof and its limits (including the same-amount limitation).
 - **Real BOLT11 Invoices on Signet:** Native spec-vector-tested BOLT11 codec (`packages/bolt11`) generates valid `lntbs…` invoices over LND's REST API (`POST /api/live/invoices`).
 - **Cryptographic Preimage Proof:** Pure fail-closed `verifyPayment()` rule in `packages/rails`: credit requires `sha256(preimage) == paymentHash`. Missing or mismatched preimages fail closed.
@@ -31,6 +32,7 @@ Both payment rails run on **Bitcoin signet** by default, so a demonstration happ
 
 | Rail | Network | How it is funded |
 |---|---|---|
+| Tachi instant settlement | signet | customer vault topped up once per payment by L1 deposit; payment is an owner-signed Tachi transfer into the merchant vault |
 | Tachi pay-to-vault | signet | customer deposits L1 BTC to the merchant vault P2TR; API registers it as a VTXO |
 | Lightning | signet | LND neutrino node + a second paying node |
 | Tachi / TAURUS | signet | public no-auth signet faucet → P2WPKH wallet → vault P2TR |
@@ -59,7 +61,7 @@ Signet coins have no value. Every surface that reports a rail as live says so.
 
 ```sh
 npm ci
-npm test              # 136 tests, 13 suites passing hermetically
+npm test              # 153 tests, 15 suites passing hermetically
 npm run audit:liveness # Capability verification audit
 npm run dev           # API on :3001, Web on :5174
 ```

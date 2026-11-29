@@ -265,4 +265,88 @@ describe("fund-flow helpers", () => {
     await expect(adapter.listUnspentVtxos("tb1p_unknown")).rejects.toThrow(/unknown vault/i);
     await expect(adapter.depositFromVaultToVault("tb1p_unknown", "tb1p_also_unknown", 1000n)).rejects.toThrow(/unknown vault/i);
   });
+
+  it("refuses the instant-transfer helpers for a vault this instance never created", async () => {
+    const adapter = new TachiSdkAdapter(loadTachiConfig());
+    await expect(adapter.listVaultKeyVtxos("tb1p_unknown")).rejects.toThrow(/unknown vault/i);
+    await expect(
+      adapter.transferToMerchantVault({
+        vaultId: "tb1p_unknown",
+        merchantVaultAddress: "tb1p_merchant",
+        amountSats: 5000n,
+        fundingTxid: "a".repeat(64),
+        fundingVout: 0,
+        vtxoId: "b".repeat(64),
+      }),
+    ).rejects.toThrow(/unknown vault/i);
+  });
+});
+
+describe("instant transfer validation", () => {
+  // The full transfer needs a live daemon; these tests pin the fail-closed
+  // gates that run before any broadcast. A minimal vault is injected through
+  // the adapter's own maps — the gates under test never touch the daemon's
+  // transfer builders, so the injection is enough to reach them. The
+  // addresses are the real signet vaults (format-checked by the adapter),
+  // used here only as well-formed strings.
+  const FAKE_VAULT = "tb1pyaz8v5fha6ke2t00kvzahm9qjuacfquhzntgl2cxkm7scx628k3s7cydz0";
+  const FAKE_MERCHANT = "tb1pvntu00a2n4450mttxygd2n82hrwjxpnej4s3uwgealmpl30hfsqqxrxtxf";
+  const fakeVault = {
+    p2tr: { address: FAKE_VAULT, output: Buffer.from("00", "hex") },
+    userKey: { xOnly: Buffer.alloc(32, 7) },
+  };
+
+  function injectedAdapter(feeEstimate?: { recommended_fee_sat: number; min_fee_sat: number }) {
+    const adapter = new TachiSdkAdapter(loadTachiConfig());
+    const anyAdapter = adapter as unknown as {
+      vaults: Map<string, unknown>;
+      signers: Map<string, unknown>;
+      client: unknown;
+    };
+    anyAdapter.vaults.set(FAKE_VAULT, fakeVault);
+    anyAdapter.signers.set(FAKE_VAULT, { sign: async () => Buffer.alloc(64) });
+    if (feeEstimate) {
+      anyAdapter.client = {
+        getFeeEstimate: async () => feeEstimate,
+        getAddressVtxos: async () => [],
+      };
+    }
+    return adapter;
+  }
+
+  const validArgs = {
+    vaultId: FAKE_VAULT,
+    merchantVaultAddress: FAKE_MERCHANT,
+    amountSats: 5000n,
+    fundingTxid: "a".repeat(64),
+    fundingVout: 0,
+    vtxoId: "b".repeat(64),
+  };
+
+  it("refuses a non-Tachi merchant address before touching the daemon", async () => {
+    const adapter = injectedAdapter();
+    await expect(adapter.transferToMerchantVault({ ...validArgs, merchantVaultAddress: "not-an-address" })).rejects.toThrow(
+      /not a signet P2TR address/i,
+    );
+  });
+
+  it("refuses a malformed funding txid", async () => {
+    const adapter = injectedAdapter();
+    await expect(adapter.transferToMerchantVault({ ...validArgs, fundingTxid: "short" })).rejects.toThrow(/not a funding txid/i);
+  });
+
+  it("refuses a malformed vtxo id", async () => {
+    const adapter = injectedAdapter();
+    await expect(adapter.transferToMerchantVault({ ...validArgs, vtxoId: "short" })).rejects.toThrow(/not a vtxo id/i);
+  });
+
+  it("refuses a zero amount", async () => {
+    const adapter = injectedAdapter();
+    await expect(adapter.transferToMerchantVault({ ...validArgs, amountSats: 0n })).rejects.toThrow(/must be a positive number/i);
+  });
+
+  it("refuses a fee estimate above the cap instead of paying it", async () => {
+    const adapter = injectedAdapter({ recommended_fee_sat: 1500, min_fee_sat: 1000 });
+    await expect(adapter.transferToMerchantVault(validArgs)).rejects.toThrow(/exceeds TACHI_MAX_FEE_SATS/i);
+  });
 });

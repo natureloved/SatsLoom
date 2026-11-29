@@ -36,12 +36,13 @@ import { TachiSdkAdapter, type TachiAdapter } from "@satsloom/tachi-adapter";
  * deposit on resume; the persist is synchronous and happens immediately after
  * each txid is recorded, so that window is as small as this design allows.
  *
- * Merchant settlement is out of scope here on purpose: a Tachi-settled payment
- * to a third-party merchant needs 5-of-7 quorum cosignatures and the SDK only
- * exposes cosignRefund, so this flow covers vault funding / deposit / register
- * / exit only. No code path here claims a Tachi merchant transfer. Merchant
- * settlement lives in `tachi-pay-vault.ts` instead: the customer deposits L1
- * BTC into the merchant's persistent vault, which needs no cosign at all.
+ * Merchant settlement is out of scope here on purpose: a cooperative
+ * Tachi transfer needs 5-of-7 quorum cosignatures and the SDK only
+ * exposes cosignRefund, so this flow covers vault funding / deposit /
+ * register / exit only. Merchant settlement lives in
+ * `tachi-pay-instant.ts` (an owner-signed transfer from a funded customer
+ * vault — no cosign, no L1 wait) and `tachi-pay-vault.ts` (an L1 deposit
+ * into the merchant's vault, the slower route).
  */
 
 export const TACHI_FUND_ENABLED_ENV = "SATSLOOM_TACHI_FUND_ENABLED";

@@ -3,8 +3,10 @@ import {
   createVault as createTaurusVault,
   depositToVault as depositTaurusVault,
   buildTachiTxDeposit,
+  buildTachiTxTransfer,
   buildVtxoPsbt,
   broadcastTachiTx,
+  decodeTachiTxOnDaemon,
   getVtxo,
   getAccountNonce,
   signTachiTx,
@@ -13,6 +15,7 @@ import {
   finalizeUnilateralExitPsbt,
   signUnilateralExitPsbtAsUser,
   vtxoIdFromDeposit,
+  waitForTachiTxCommit,
   waitForVtxoCommit,
   verifyVtxoPsbt,
   verifyUnilateralExitPsbt,
@@ -155,13 +158,71 @@ export interface TachiAdapter {
    * flow needs the full list: a merchant vault takes many deposits, so a single
    * "first match" cannot tell a new payment from one already settled.
    */
-  listConfirmedVaultDeposits(vaultId: string): Promise<Array<{ txid: string; amountSats: bigint }>>;
+  listConfirmedVaultDeposits(vaultId: string): Promise<Array<{ txid: string; vout: number; amountSats: bigint }>>;
   /**
    * Unspent VTXOs owned by the vault's key. The pay-to-vault flow reads this
    * before registering a deposit, so a registration that returns an already
    * existing VTXO can be told apart from the fresh one this deposit mints.
    */
   listUnspentVtxos(vaultId: string): Promise<Array<{ id: string; amountSats: bigint }>>;
+  /**
+   * Unspent VTXOs sitting at the vault's P2TR address, owned by the vault's
+   * internal (NUMS) key rather than the vault owner's user key. These are the
+   * VTXOs a Tachi transfer mints as its outputs — the merchant's received
+   * payment, and the sender's change. They are NOT spendable by the user key
+   * alone (the daemon answers code 6, "pubkey does not own vtxo"); they can
+   * only leave the vault through the cooperative leaf (5-of-7 quorum cosign)
+   * or the CSV unilateral exit. This listing is for observing what a transfer
+   * settled, never for selecting a spendable input — that is
+   * `listUnspentVtxos`, which reads the user-key-owned VTXOs a deposit
+   * mints. A vault-key VTXO passed to `transferToMerchantVault` as the input
+   * is refused outright.
+   */
+  listVaultKeyVtxos(vaultId: string): Promise<Array<{ id: string; amountSats: bigint }>>;
+  /**
+   * Pays `amountSats` from one vault to another vault's P2TR with an
+   * owner-signed Tachi transfer (TxTransfer) — no quorum cosign, no L1
+   * transaction, no block confirmation on the payment leg. The transfer
+   * commits on the Tachi ledger in seconds. This is the instant-payment
+   * primitive the 2026-11-28 signet experiment proved: a transfer paying the
+   * merchant vault's P2TR commits with code 0 and the merchant vault holds a
+   * VTXO for the amount.
+   *
+   * The input is ONE deposit-minted VTXO owned by the vault's user key
+   * (`vtxoId`, minted by the L1 deposit at `fundingTxid`/`fundingVout`).
+   * Single input only: a transfer's change VTXO is owned by the vault key
+   * and cannot be re-spent by the user key, so one funded VTXO funds one
+   * payment — the caller tops the vault up again for the next payment.
+   * Fails loudly when no single VTXO covers amount + fee.
+   *
+   * The fee comes from the daemon's own estimate, capped at
+   * TACHI_MAX_FEE_SATS (default 1,000 sats) — never a hard-coded number.
+   * The envelope is decode-verified on the daemon before broadcast
+   * (nonce / fee / inputs / outputs), broadcast, then awaited until the
+   * daemon reports it committed. The merchant and change VTXO ids are read
+   * back from the ledger afterwards (snapshot before, diff after), never
+   * guessed from the envelope.
+   *
+   * Honest limit, stated wherever this is surfaced: the merchant VTXO is
+   * owned by the merchant vault's internal key, so the merchant cannot
+   * re-spend it with their key alone. Settlement into the vault is complete;
+   * onward spend needs the quorum cosign or the CSV exit.
+   */
+  transferToMerchantVault(input: {
+    vaultId: string;
+    merchantVaultAddress: string;
+    amountSats: bigint;
+    fundingTxid: string;
+    fundingVout: number;
+    vtxoId: string;
+  }): Promise<{
+    transferHash: string;
+    merchantVtxoId: string;
+    changeVtxoId: string | null;
+    epoch: number;
+    feeSats: bigint;
+    inputVtxoId: string;
+  }>;
   /**
    * Pays `amountSats` from one vault's funding wallet into another vault's P2TR.
    * This is the pay-to-vault primitive: the source is any P2WPKH wallet (a
@@ -433,7 +494,7 @@ export class TachiSdkAdapter implements TachiAdapter {
    * settled). The scan goes through the daemon's Bitcoin RPC with the same
    * scan-lock retry as the wallet sync; the Tachi-proxied RPC is the fallback.
    */
-  private async scanVaultUnspents(vaultId: string): Promise<Array<{ txid: string; amount: number; confirmations?: number }>> {
+  private async scanVaultUnspents(vaultId: string): Promise<Array<{ txid: string; vout: number; amount: number; confirmations?: number }>> {
     const vault = this.vaults.get(vaultId);
     if (!vault) throw new Error("Unknown vault; create it before querying deposits");
     try {
@@ -445,7 +506,7 @@ export class TachiSdkAdapter implements TachiAdapter {
         });
         const scan = await root.call<{
           success: boolean;
-          unspents: Array<{ txid: string; amount: number; confirmations?: number }>;
+          unspents: Array<{ txid: string; vout: number; amount: number; confirmations?: number }>;
         }>("scantxoutset", ["start", [{ desc: `addr(${vault.p2tr.address})` }]]);
         return scan.unspents ?? [];
       });
@@ -454,7 +515,7 @@ export class TachiSdkAdapter implements TachiAdapter {
       try {
         const scan = await this.client.bitcoinRPC<{
           success: boolean;
-          unspents: Array<{ txid: string; amount: number; confirmations?: number }>;
+          unspents: Array<{ txid: string; vout: number; amount: number; confirmations?: number }>;
         }>({
           method: "scantxoutset",
           params: ["start", [{ desc: `addr(${vault.p2tr.address})` }]],
@@ -474,27 +535,247 @@ export class TachiSdkAdapter implements TachiAdapter {
 
   async listConfirmedVaultDeposits(vaultId: string) {
     const unspents = await this.scanVaultUnspents(vaultId);
-    return unspents.map((utxo) => ({ txid: utxo.txid, amountSats: BigInt(Math.round(utxo.amount * 100_000_000)) }));
+    // The vout rides along: a transfer's PSBT input needs the exact L1
+    // outpoint that minted the VTXO it spends, and the scan is the only
+    // place that outpoint is known without a second RPC round-trip.
+    return unspents.map((utxo) => ({ txid: utxo.txid, vout: utxo.vout, amountSats: BigInt(Math.round(utxo.amount * 100_000_000)) }));
   }
 
   async listUnspentVtxos(vaultId: string) {
     const vault = this.vaults.get(vaultId);
     if (!vault) throw new Error("Unknown vault; create it before querying VTXOs");
     const existing = await this.client.getAddressVtxos(vault.userKey.xOnly.toString("hex"), true);
-    // The daemon's JSON carries the value as `amount`; the SDK's typed record
-    // calls it `amountSats`. Read either, so a daemon that renames the field
-    // does not silently zero every VTXO. An entry with no readable amount is
-    // skipped rather than failing the whole listing for one malformed row.
+    return this.parseUnspentVtxos(existing.vtxos);
+  }
+
+  /**
+   * Shared shape for the two VTXO listings: the daemon's JSON carries the
+   * value as `amount`; the SDK's typed record calls it `amountSats`. Read
+   * either, so a daemon that renames the field does not silently zero every
+   * VTXO. An entry with no readable amount is skipped rather than failing
+   * the whole listing for one malformed row.
+   */
+  private parseUnspentVtxos(vtxos: Array<unknown>): Array<{ id: string; amountSats: bigint }> {
     const parsed: Array<{ id: string; amountSats: bigint }> = [];
-    for (const item of existing.vtxos) {
-      if (item.spent) continue;
+    for (const item of vtxos) {
       const raw = item as unknown as Record<string, unknown>;
+      if (raw.spent) continue;
       const amount = raw.amount ?? raw.amountSats;
       const sats = typeof amount === "bigint" ? amount : Math.round(Number(amount));
       if (!Number.isFinite(Number(sats))) continue;
       parsed.push({ id: String(raw.id), amountSats: BigInt(sats) });
     }
     return parsed;
+  }
+
+  async listVaultKeyVtxos(vaultId: string) {
+    const vault = this.vaults.get(vaultId);
+    if (!vault) throw new Error("Unknown vault; create it before querying VTXOs");
+    const existing = await this.client.getAddressVtxos(vault.p2tr.address, true);
+    return this.parseUnspentVtxos(existing.vtxos);
+  }
+
+  async transferToMerchantVault(input: {
+    vaultId: string;
+    merchantVaultAddress: string;
+    amountSats: bigint;
+    fundingTxid: string;
+    fundingVout: number;
+    vtxoId: string;
+  }): Promise<{
+    transferHash: string;
+    merchantVtxoId: string;
+    changeVtxoId: string | null;
+    epoch: number;
+    feeSats: bigint;
+    inputVtxoId: string;
+  }> {
+    const { vaultId, merchantVaultAddress, amountSats, fundingTxid, fundingVout, vtxoId } = input;
+    const vault = this.vaults.get(vaultId);
+    const signer = this.signers.get(vaultId);
+    if (!vault || !signer) throw new Error("Unknown vault; create it before transferring");
+    if (amountSats <= 0n) throw new Error("Transfer amount must be a positive number of satoshis");
+    if (!/^tb1p[0-9a-z]{58}$/.test(merchantVaultAddress)) {
+      throw new Error(`Merchant vault address ${merchantVaultAddress} is not a signet P2TR address`);
+    }
+    if (!/^[0-9a-f]{64}$/i.test(fundingTxid)) throw new Error(`Not a funding txid: ${fundingTxid}`);
+    if (!Number.isInteger(fundingVout) || fundingVout < 0) throw new Error(`Funding vout must be a non-negative integer, got ${fundingVout}`);
+    if (!/^[0-9a-f]{64}$/i.test(vtxoId)) throw new Error(`Not a VTXO id: ${vtxoId}`);
+
+    // The fee comes from the daemon's own estimate, capped — never a
+    // hard-coded number. The experiment paid 1,000 sats because it was
+    // hand-typed; the product asks the daemon and refuses when the daemon
+    // wants more than the cap allows.
+    const estimate = await this.client.getFeeEstimate();
+    const feeSats = BigInt(Math.max(estimate.recommended_fee_sat, estimate.min_fee_sat));
+    const maxFeeSats = BigInt(process.env.TACHI_MAX_FEE_SATS ?? "1000");
+    if (feeSats <= 0n) throw new Error(`Daemon fee estimate is not positive (${feeSats} sats); refusing to build a transfer`);
+    if (feeSats > maxFeeSats) {
+      throw new Error(`Daemon recommended fee ${feeSats} sats exceeds TACHI_MAX_FEE_SATS=${maxFeeSats}`);
+    }
+
+    // The input must be a deposit-minted VTXO owned by the vault's user key:
+    // verify it on the ledger rather than trusting the caller's record. A
+    // vault-key-owned VTXO (a previous transfer's change, or a merchant's
+    // received payment) is refused here — spending it with the user key is
+    // exactly the daemon's code-6 rejection, and trying would burn a nonce.
+    const inputVtxo = await getVtxo(vtxoId, { baseUrl: this.config.daemonRpcUrl, timeoutMs: this.config.timeoutMs });
+    if (inputVtxo.spent) throw new Error(`VTXO ${vtxoId} is already spent`);
+    const userKeyHex = vault.userKey.xOnly.toString("hex");
+    if (String(inputVtxo.owner).toLowerCase() !== userKeyHex.toLowerCase()) {
+      throw new Error(
+        `VTXO ${vtxoId} is owned by ${String(inputVtxo.owner).slice(0, 16)}…, not by this vault's user key — ` +
+          `it is a vault-key VTXO (transfer change or a received payment) and cannot be spent with the user key. ` +
+          `Top the vault up with a fresh deposit for a spendable VTXO.`,
+      );
+    }
+    // A VTXO locked for the vault cannot be transferred either (the daemon
+    // answers code 13). getVtxo carries no lock flag, so read it from the
+    // user-key listing, which does — a listed, locked VTXO stops here
+    // instead of after a nonce has been spent on a rejected transfer.
+    const listed = await this.client.getAddressVtxos(userKeyHex, true);
+    const listedInput = listed.vtxos.find((v) => v.id.toLowerCase() === vtxoId.toLowerCase());
+    if (listedInput?.locked) throw new Error(`VTXO ${vtxoId} is locked for the vault and cannot be transferred`);
+    const inputAmountSats = BigInt(inputVtxo.amountSats);
+    if (inputAmountSats < amountSats + feeSats) {
+      throw new Error(
+        `No single VTXO covers ${amountSats} sats + ${feeSats} sats fee: the recorded VTXO ${vtxoId} holds ${inputAmountSats} sats. ` +
+          `Top the vault up with a fresh deposit; this version never splits a payment across VTXOs.`,
+      );
+    }
+    const changeSats = inputAmountSats - amountSats - feeSats;
+    if (changeSats > 0n && changeSats < SAFE_DUST_THRESHOLD_SATS) {
+      throw new Error(
+        `Transfer would leave ${changeSats} sats of change, below the ${SAFE_DUST_THRESHOLD_SATS}-sat dust floor. ` +
+          `Pay an amount that leaves no change, or top the vault up again.`,
+      );
+    }
+
+    // Snapshot the VTXOs already sitting at both vault addresses, so the two
+    // new VTXOs this transfer mints can be attributed afterwards instead of
+    // guessed: the merchant's payment and the sender's change.
+    const priorMerchantIds = new Set(
+      (await this.client.getAddressVtxos(merchantVaultAddress, true)).vtxos
+        .filter((v) => !v.spent)
+        .map((v) => v.id),
+    );
+    const priorCustomerVaultIds = new Set(
+      (await this.client.getAddressVtxos(vault.p2tr.address, true)).vtxos
+        .filter((v) => !v.spent)
+        .map((v) => v.id),
+    );
+
+    const psbtInputs = [
+      {
+        txid: fundingTxid,
+        vout: fundingVout,
+        valueSats: inputAmountSats,
+        scriptPubKey: Buffer.from(vault.p2tr.output).toString("hex"),
+        vtxoId: Buffer.from(vtxoId, "hex"),
+      },
+    ];
+    const psbtOutputs: Array<{ address: string; valueSats: bigint }> = [
+      { address: merchantVaultAddress, valueSats: amountSats },
+    ];
+    if (changeSats > 0n) psbtOutputs.push({ address: vault.p2tr.address, valueSats: changeSats });
+
+    const built = buildVtxoPsbt({ vault, inputs: psbtInputs, outputs: psbtOutputs, feeSats });
+    const verifyOpts = { maxFeeSats: feeSats * 2n };
+    verifyVtxoPsbt(built.psbt, vault, verifyOpts);
+    await signVtxoPsbtAsUser(built.psbt, signer, vault, verifyOpts);
+    verifyVtxoPsbt(built.psbt, vault, verifyOpts);
+
+    // The account nonce is what makes the transfer replay-protected. Reading
+    // it wrong is not a recoverable detail, so a failed read stops the build.
+    const nonce = await getAccountNonce(vault.userKey.xOnly, {
+      baseUrl: this.config.daemonRpcUrl,
+      requestTimeoutMs: this.config.timeoutMs,
+    });
+
+    const draft = buildTachiTxTransfer({
+      vault,
+      inputs: psbtInputs,
+      outputs: psbtOutputs,
+      feeSats,
+      nonce,
+      psbt: built.psbt,
+    });
+    const signed = await signTachiTx(draft, signer);
+
+    // Ask the daemon to read the envelope back before it is worth anything
+    // (the vendor-recommended pre-broadcast check, /tachi_txDecode).
+    // /tachi_txValidate is deliberately NOT used: current daemons reject
+    // transactions they themselves committed.
+    const decoded = await decodeTachiTxOnDaemon(signed, {
+      baseUrl: this.config.daemonRpcUrl,
+      requestTimeoutMs: this.config.timeoutMs,
+    });
+    if (decoded.nonce !== nonce) throw new Error(`Daemon read nonce ${decoded.nonce}, expected ${nonce}; the envelope did not survive encoding intact`);
+    if (decoded.feeSats !== feeSats) throw new Error(`Daemon read a fee of ${decoded.feeSats} sats, expected ${feeSats}`);
+    if (decoded.vin.length !== psbtInputs.length) throw new Error(`Daemon read ${decoded.vin.length} input(s), expected ${psbtInputs.length}`);
+    if (decoded.vout.length !== psbtOutputs.length) throw new Error(`Daemon read ${decoded.vout.length} output(s), expected ${psbtOutputs.length}`);
+    if (decoded.vin.some((entry) => entry.valueSats < amountSats)) {
+      throw new Error("A decoded input is smaller than the amount being moved");
+    }
+
+    const broadcast = await broadcastTachiTx(signed, {
+      url: `${this.config.daemonRpcUrl}/tachi_txBroadcastSync`,
+      timeoutMs: this.config.timeoutMs,
+      treatDuplicateAsAccepted: true,
+    });
+    const transferHash = broadcast.tendermintTxHash;
+    const committed = await waitForTachiTxCommit(transferHash, {
+      baseUrl: this.config.daemonRpcUrl,
+      requestTimeoutMs: this.config.timeoutMs,
+      overallTimeoutMs: 90_000,
+      pollIntervalMs: 1_000,
+    });
+    if (!committed.committed || committed.code !== 0) {
+      throw new Error(
+        `Transfer ${transferHash} did not commit (state ${committed.state}, code ${committed.code}: ${committed.log}). ` +
+          `Check the ledger before retrying — the nonce may already be spent.`,
+      );
+    }
+
+    // Attribute the two new VTXOs from the ledger (poll briefly: the
+    // daemon's address index can lag the commit by a few seconds). A
+    // transfer that committed but cannot be attributed is reported as a
+    // failure, not a success with a guessed VTXO id.
+    const findNewVtxo = async (address: string, prior: Set<string>, amount: bigint): Promise<string> => {
+      const deadline = Date.now() + 30_000;
+      for (;;) {
+        const current = await this.client.getAddressVtxos(address, true);
+        // The client's VTXO records carry the value as `amount`; read the
+        // SDK's `amountSats` spelling too, so a renamed field does not
+        // silently miss the new VTXO.
+        const match = current.vtxos.find((v) => {
+          if (v.spent || prior.has(v.id)) return false;
+          const raw = v as unknown as Record<string, unknown>;
+          const value = raw.amount ?? raw.amountSats;
+          const sats = typeof value === "bigint" ? value : Math.round(Number(value));
+          return Number.isFinite(Number(sats)) && BigInt(sats) === amount;
+        });
+        if (match) return match.id;
+        if (Date.now() >= deadline) {
+          throw new Error(
+            `Transfer ${transferHash} committed (epoch ${committed.epoch}) but no new ${amount}-sat VTXO appeared at ${address} within 30s; ` +
+              `the payment settled on-ledger but its VTXO id could not be attributed. Verify on the Tachi Explorer before retrying.`,
+          );
+        }
+        await new Promise((resolve) => setTimeout(resolve, 2_000));
+      }
+    };
+    const merchantVtxoId = await findNewVtxo(merchantVaultAddress, priorMerchantIds, amountSats);
+    const changeVtxoId = changeSats > 0n ? await findNewVtxo(vault.p2tr.address, priorCustomerVaultIds, changeSats) : null;
+
+    return {
+      transferHash,
+      merchantVtxoId,
+      changeVtxoId,
+      epoch: committed.epoch,
+      feeSats,
+      inputVtxoId: vtxoId,
+    };
   }
 
   async findConfirmedVaultDeposit(vaultId: string, minimumSats: bigint) {

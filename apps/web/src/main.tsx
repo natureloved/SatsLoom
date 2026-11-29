@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { CustomerCheckoutModal } from "./components/QRCodeModal";
 import { ThemeToggle, useTheme } from "./components/ThemeProvider";
 import { LiveSignetCheckout, type LiveInvoiceResponse } from "./components/LiveSignetCheckout";
+import { PayInstantCheckout } from "./components/PayInstantCheckout";
 import { PayVaultCheckout } from "./components/PayVaultCheckout";
 import { RouteVisualizer } from "./components/RouteVisualizer";
 import { SatsShop } from "./components/SatsShop";
@@ -1264,11 +1265,24 @@ export function App() {
               <div className="kicker">// 01 · PAY IT FOR REAL</div>
               <h2 className="lm"><span>Issue a real invoice and pay it with BTC on signet.</span></h2>
               <p className="sub rv">
-                Merchant settlement now runs on Bitcoin signet: pay the invoice amount in L1 BTC to the
-                merchant's Tachi vault and the API registers it as a VTXO — the payment settles
-                into the vault, with an explorer link for every transaction. No quorum cosign is
-                needed, because a deposit is a plain Bitcoin transaction. The Lightning checkout
-                below stays live as a second rail.
+                Merchant settlement now runs on Tachi: the customer vault pays the invoice with an
+                owner-signed Tachi transfer straight into the merchant's vault, and it settles in
+                seconds — no block confirmations on the payment leg, no quorum cosign. The vault
+                is topped up once per payment by a Bitcoin deposit; the payment itself is a
+                Tachi transaction, verified on the Tachi Explorer. The slower pay-by-Bitcoin-deposit
+                flow below stays available for customers without a funded Tachi vault. The
+                Lightning checkout below stays live as a second rail.
+              </p>
+            </div>
+
+            <PayInstantCheckout onPaid={(label, url) => showToast(`${label} ${url}`)} />
+
+            <div className="sec-head" style={{ marginTop: 32 }}>
+              <div className="kicker">// 01b · PAY BY BITCOIN DEPOSIT (SLOWER — WAITS FOR A BLOCK)</div>
+              <p className="sub rv">
+                No funded Tachi vault? Pay the invoice amount in L1 BTC to the merchant's vault
+                instead — the API watches the address and registers the deposit as a VTXO once a
+                signet block confirms it (~10 minutes). Same vault, same explorer proof, slower leg.
               </p>
             </div>
 
