@@ -760,8 +760,8 @@ app.get("/api/tachi/status", async (request) => envelope(request.id, {
     vtxoQuery: "opt-in regtest spike only; not run by this API",
     userPsbtSigning: "opt-in regtest spike only; not run by this API",
     kdhtCooperativeSigning: "unavailable",
-    vtxoTransfer: "owner-signed transfer from a funded vault to a vault address (POST /api/tachi/invoices/:id/pay-instant): commits on the Tachi ledger in seconds, no L1 wait, no quorum cosign. The received VTXO is owned by the destination vault's internal key, so onward spend of it still needs the quorum cosign or the CSV exit — a cooperative transfer spending a vault-key VTXO remains unavailable.",
-    merchantSettlement: "instant pay: the demo customer vault pays an invoice with an owner-signed Tachi transfer straight into the merchant's persistent Tachi vault (POST /api/tachi/invoices/:id/pay-instant); the API waits for the commit and marks the invoice paid. No block confirmation on the payment leg. The slower pay-to-vault route (L1 BTC deposit, POST /api/tachi/invoices/:id/pay-vault) stays available, and tops the customer vault up.",
+    vtxoTransfer: "owner-signed transfer from a funded vault to the merchant's x-only key (POST /api/tachi/invoices/:id/pay-instant): commits on the Tachi ledger in seconds, no L1 wait, no quorum cosign. The received VTXO is owned by the merchant's x-only key, so the merchant can re-spend it with their own signature; the change VTXO is owned by the sender's x-only key, so it funds the next payment.",
+    merchantSettlement: "instant pay: the demo customer vault pays an invoice with an owner-signed Tachi transfer to the merchant's x-only key (POST /api/tachi/invoices/:id/pay-instant); the API waits for the commit and marks the invoice paid. No block confirmation on the payment leg. The merchant VTXO is owned by the merchant's key, so the merchant can re-spend it with their own signature. The slower pay-to-vault route (L1 BTC deposit, POST /api/tachi/invoices/:id/pay-vault) stays available, and tops the customer vault up.",
     unilateralExitPreparation: "opt-in regtest spike only; not run by this API",
   },
 }));
@@ -784,7 +784,7 @@ app.get("/api/tachi/telemetry", async (request) => envelope(request.id, {
     enabled: isTachiFundEnabled(),
     start: "POST /api/tachi/vault/fund (env-gated, admin token)",
     status: "GET /api/tachi/vault/fund/:jobId",
-    scope: "Vault funding / deposit / register on Bitcoin signet only. Merchant payment runs through the instant transfer (POST /api/tachi/invoices/:id/pay-instant) or the pay-to-vault deposit (POST /api/tachi/invoices/:id/pay-vault); a cooperative transfer spending a vault-key VTXO still needs 5-of-7 quorum cosignatures and the SDK exposes only cosignRefund.",
+    scope: "Vault funding / deposit / register on Bitcoin signet only. Merchant payment runs through the instant transfer (POST /api/tachi/invoices/:id/pay-instant) or the pay-to-vault deposit (POST /api/tachi/invoices/:id/pay-vault); ledger transfers need no quorum — they pay x-only keys, and the quorum cosign (cosignRefund) is only for moving vault BTC back on-chain.",
   },
   payInstant: {
     enabled: isTachiFundEnabled(),
@@ -792,7 +792,7 @@ app.get("/api/tachi/telemetry", async (request) => envelope(request.id, {
     topUp: "POST /api/tachi/customer-vault/top-up (env-gated, admin token) — one 50,000-sat L1 deposit from the completed fund run, then register; yields one spendable VTXO",
     start: "POST /api/tachi/invoices/:id/pay-instant (env-gated, admin token)",
     status: "GET /api/tachi/invoices/:id/pay-instant/:paymentId",
-    scope: "Instant merchant settlement: an owner-signed Tachi transfer from the funded customer vault into the merchant's vault, commit awaited, invoice marked paid. No block confirmation on the payment leg. One funded VTXO funds one payment — the transfer's change is owned by the vault key and cannot be re-spent by the customer key, so the vault is topped up again for the next payment. The merchant VTXO is owned by the merchant vault's internal key: settlement into the vault is complete, onward spend needs the quorum cosign or the CSV exit.",
+    scope: "Instant merchant settlement: an owner-signed Tachi transfer from the funded customer vault to the merchant's x-only key, commit awaited, invoice marked paid. No block confirmation on the payment leg. The change VTXO is owned by the customer vault's own x-only key, so it becomes the next payment's input — one top-up funds payments until its balance runs out. The merchant VTXO is owned by the merchant's key, so the merchant can re-spend it with their own signature.",
   },
   payVault: {
     enabled: isTachiFundEnabled(),
@@ -977,12 +977,11 @@ app.post("/api/tachi/invoices/:id/pay-vault/:paymentId/retry", async (request: a
  * link anywhere in this flow: the payment is a Tachi transaction, and the
  * Tachi Explorer is the verification.
  *
- * One funded VTXO funds one payment: the transfer's change VTXO is owned
- * by the vault key and cannot be re-spent by the customer key, so a vault
- * with no spendable VTXO fails here with "top it up first" (POST
- * /api/tachi/customer-vault/top-up). The merchant VTXO is owned by the
- * merchant vault's internal key: settlement into the vault is complete,
- * onward spend needs the quorum cosign or the CSV exit.
+ * The change VTXO is owned by the customer vault's own x-only key, so it
+ * becomes the next payment's input; a vault with no spendable VTXO fails
+ * here with "top it up first" (POST /api/tachi/customer-vault/top-up).
+ * The merchant VTXO is owned by the merchant's key, so the merchant can
+ * re-spend it with their own signature.
  */
 app.post("/api/tachi/invoices/:id/pay-instant", async (request: any, reply) => {
   if (process.env.NODE_ENV !== "test" && !requireAdmin(request, reply)) return;

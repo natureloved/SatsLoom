@@ -1,9 +1,12 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { xOnlyFromAddress } from "@tachibtc/taurus-vault-core";
+import { networks } from "bitcoinjs-lib";
 import {
   SUPPORTED_TACHI_NETWORKS,
   TachiSdkAdapter,
   isSupportedTachiNetwork,
   loadTachiConfig,
+  xOnlyKeyToP2trAddress,
   type TachiAdapterConfig,
 } from "./index";
 
@@ -272,13 +275,14 @@ describe("fund-flow helpers", () => {
     await expect(
       adapter.transferToMerchantVault({
         vaultId: "tb1p_unknown",
-        merchantVaultAddress: "tb1p_merchant",
+        merchantXOnlyHex: "c".repeat(64),
         amountSats: 5000n,
         fundingTxid: "a".repeat(64),
         fundingVout: 0,
         vtxoId: "b".repeat(64),
       }),
     ).rejects.toThrow(/unknown vault/i);
+    expect(() => adapter.getVaultXOnlyKey("tb1p_unknown")).toThrow(/unknown vault/i);
   });
 });
 
@@ -314,20 +318,57 @@ describe("instant transfer validation", () => {
     return adapter;
   }
 
+  // The merchant key must be a real x-only key (a valid curve point):
+  // the address derivation validates the point, so a repeated-byte fake
+  // like "c".repeat(64) would fail there instead of reaching the gate
+  // under test.
+  const FAKE_MERCHANT_KEY = xOnlyFromAddress(FAKE_MERCHANT, networks.testnet).toString("hex");
+
   const validArgs = {
     vaultId: FAKE_VAULT,
-    merchantVaultAddress: FAKE_MERCHANT,
+    merchantXOnlyHex: FAKE_MERCHANT_KEY,
     amountSats: 5000n,
     fundingTxid: "a".repeat(64),
     fundingVout: 0,
     vtxoId: "b".repeat(64),
   };
 
-  it("refuses a non-Tachi merchant address before touching the daemon", async () => {
+  it("derives a P2TR address whose output key IS the x-only key (no tweak)", () => {
+    // The merchant vault's real output key: deriving its address must give
+    // the vault address back, proving the output key is the key itself.
+    // The daemon records a transfer output's owner as the address's output
+    // key — so the owner of a payment to this address is the key, and the
+    // key holder can spend it. If the address were built from an internal
+    // key instead, the owner would be the tweaked key and nobody's raw key
+    // would match.
+    const key = xOnlyFromAddress(FAKE_MERCHANT, networks.testnet).toString("hex");
+    const address = xOnlyKeyToP2trAddress(key, "signet");
+    expect(address).toBe(FAKE_MERCHANT);
+    expect(xOnlyFromAddress(address, networks.testnet).toString("hex")).toBe(key);
+  });
+
+  it("refuses a malformed merchant x-only key before touching the daemon", async () => {
     const adapter = injectedAdapter();
-    await expect(adapter.transferToMerchantVault({ ...validArgs, merchantVaultAddress: "not-an-address" })).rejects.toThrow(
-      /not a signet P2TR address/i,
+    await expect(adapter.transferToMerchantVault({ ...validArgs, merchantXOnlyHex: "not-a-key" })).rejects.toThrow(
+      /not an x-only public key/i,
     );
+  });
+
+  it("refuses to pay a vault P2TR address, even when the key looks well-formed", async () => {
+    const adapter = injectedAdapter();
+    // The vault's own output key derives the vault's P2TR address — paying
+    // it would mint a VTXO owned by a key nobody holds. This is the exact
+    // shape the old code produced, and the shape the 2026-11-30 fix bans.
+    const vaultOutputKey = xOnlyFromAddress(FAKE_VAULT, networks.testnet).toString("hex");
+    await expect(adapter.transferToMerchantVault({ ...validArgs, merchantXOnlyHex: vaultOutputKey })).rejects.toThrow(
+      /refusing to pay a vault P2TR address/i,
+    );
+  });
+
+  it("exposes a vault's x-only key for the payment call", () => {
+    const adapter = injectedAdapter();
+    expect(adapter.getVaultXOnlyKey(FAKE_VAULT)).toBe("07".repeat(32));
+    expect(() => adapter.getVaultXOnlyKey("tb1p_unknown")).toThrow(/unknown vault/i);
   });
 
   it("refuses a malformed funding txid", async () => {

@@ -10,24 +10,24 @@ import { tachiFundJobsDir } from "./tachi-fund.ts";
  * topped up once (or once per payment) by an L1 Bitcoin deposit — a slow
  * ~10-minute signet confirmation, exactly like the old pay-to-vault route —
  * and from then on every payment is an owner-signed Tachi transfer
- * (TxTransfer) from that vault straight into the merchant's vault P2TR. The
+ * (TxTransfer) from that vault to the merchant's x-only key. The
  * transfer commits on the Tachi ledger in seconds: no quorum cosign, no L1
- * transaction, no block confirmation on the payment leg. That is the flow the
- * Tachi team asked for on 2026-11-28, and the one the signet experiment
+ * transaction, no block confirmation on the payment leg. That is the flow
+ * the Tachi team asked for on 2026-11-28, and the one the signet experiment
  * proved the same day (transfer A51F1E4…, 5,000 sats, epoch 1976781).
  *
- * One funded VTXO funds exactly ONE payment. A transfer's change VTXO is
- * owned by the vault's internal (NUMS) key, not the customer key, so the
- * customer key cannot re-spend it (the daemon answers code 6, "pubkey does
- * not own vtxo"). The vault is topped up again for the next payment — the
- * top-up is the slow leg, the payment leg is instant, and the copy
- * everywhere must say exactly that.
+ * A transfer's change VTXO is owned by the sender vault's own x-only key
+ * (the 2026-11-30 fix: payment and change both pay x-only keys, never vault
+ * P2TR addresses), so the customer key CAN re-spend it: the change becomes
+ * the next payment's input, and one top-up funds payments until its balance
+ * runs out. The old model — one funded VTXO funds exactly one payment,
+ * because change was owned by the vault's internal key — died with the fix.
  *
- * Honest limit, stated wherever this is surfaced: the merchant VTXO a
- * transfer mints is owned by the merchant vault's internal key, so the
- * merchant cannot re-spend it with their key alone either. Settlement into
- * the vault is complete; onward spend needs the quorum cosign or the CSV
- * unilateral exit. Nothing here claims otherwise.
+ * The merchant's payment VTXO is likewise owned by the merchant's x-only
+ * key, so the merchant can re-spend it with their own signature. The
+ * stranded VTXOs the old model minted (payments and change sent to vault
+ * P2TR addresses, owned by output keys nobody holds) are unrecoverable and
+ * are never used as inputs.
  *
  * The vault itself is the one the 2026-11-28 experiment created and funded
  * (P2TR tb1pyaz8v…); it is imported here from its mnemonic, never
@@ -42,10 +42,14 @@ import { tachiFundJobsDir } from "./tachi-fund.ts";
  * responses, or the public vault record — only in that locked file.
  *
  * The record also tracks the funding outpoint of the one spendable VTXO
- * (`funding`): the L1 deposit txid/vout that minted it, plus the VTXO id.
- * A transfer's PSBT input needs that exact outpoint, so the mapping is
- * authoritative — a payment clears it, and a top-up re-records it. A
- * top-up that finds the recorded VTXO still unspent does not deposit again.
+ * (`funding`): the L1 deposit txid/vout that minted it, plus the VTXO id —
+ * or, after a payment, the transfer hash and output index that minted the
+ * change VTXO. A transfer's PSBT input needs that exact outpoint, so the
+ * mapping is authoritative — a payment re-records it to its change, and a
+ * top-up re-records it to a fresh deposit. A top-up that finds the recorded
+ * VTXO still unspent deposits nothing — the vault is already funded for
+ * one payment. A top-up already running is a caller error, not a second
+ * deposit.
  */
 
 /** The experiment customer vault. Import refuses any other address. */
@@ -178,13 +182,29 @@ export function getCustomerTopUp(): CustomerTopUp | null {
 }
 
 /**
- * Clears the funding mapping after a payment spends the VTXO. Persisted
- * immediately: the VTXO is spent, so a restart must not try to spend it
- * again — the next payment fails loudly with "top up first" instead.
+ * Clears the funding mapping after a payment spends the VTXO with no change
+ * left. Persisted immediately: the VTXO is spent, so a restart must not try
+ * to spend it again — the next payment fails loudly with "top up first"
+ * instead.
  */
 export function clearCustomerVaultFunding(): void {
   if (!entry) return;
   entry.funding = null;
+  entry.vault.updatedAt = new Date().toISOString();
+  persist(false);
+}
+
+/**
+ * Records the funding mapping for the next payment — either a fresh top-up
+ * deposit's outpoint or, after a payment, the change VTXO's outpoint
+ * (transfer hash + output index). The change VTXO is owned by the sender
+ * vault's own x-only key, so it is spendable by the next payment; recording
+ * it here is what lets one top-up fund several payments. Persisted
+ * immediately: a restart must resume from the same spendable VTXO.
+ */
+export function setCustomerVaultFunding(funding: CustomerVaultFunding): void {
+  if (!entry) return;
+  entry.funding = { ...funding };
   entry.vault.updatedAt = new Date().toISOString();
   persist(false);
 }

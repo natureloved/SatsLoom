@@ -1,10 +1,10 @@
 # SatsLoom
 
-SatsLoom is a merchant payment product for Bitcoin signet: it issues invoices and settles them instantly — the demo customer vault pays with an owner-signed Tachi transfer straight into the merchant's Tachi vault, committing on the Tachi ledger in seconds with no block confirmation on the payment leg and no quorum cosign. The slower pay-to-vault route stays available: the customer pays L1 BTC to the merchant's vault address, the API watches for the deposit, registers it as a VTXO, and marks the invoice paid, with an explorer link for every transaction. A Lightning rail stays live as a second option (real BOLT11 invoices on its own node, credited only on a valid preimage), but it is no longer the settlement story.
+SatsLoom is a merchant payment product for Bitcoin signet: it issues invoices and settles them instantly — the demo customer vault pays with an owner-signed Tachi transfer to the merchant's x-only key, committing on the Tachi ledger in seconds with no block confirmation on the payment leg and no quorum cosign. The slower pay-to-vault route stays available: the customer pays L1 BTC to the merchant's vault address, the API watches for the deposit, registers it as a VTXO, and marks the invoice paid, with an explorer link for every transaction. A Lightning rail stays live as a second option (real BOLT11 invoices on its own node, credited only on a valid preimage), but it is no longer the settlement story.
 
 Settlement is real. Run the API and a payment you make is a payment that lands in the merchant's vault on signet — not a button that says it worked. Signet coins have no monetary value, so nothing here can move mainnet funds. The simulation surface (invoice lifecycle, refunds, payouts, liquidity views) is still present and still labelled `simulation` in every response envelope, so a caller is never confused about which path produced a result.
 
-Instant settlement is settlement *into* the merchant's vault, and the same holds for pay-to-vault: the merchant VTXO a transfer mints is owned by the merchant vault's internal key, so the merchant cannot re-spend it with their key alone — onward spend needs the quorum cosign or the CSV unilateral exit. A cooperative transfer spending a vault-key VTXO still needs 5-of-7 quorum cosignatures and the SDK exposes only `cosignRefund`, so no code here claims one. One funded VTXO funds one payment: a transfer's change VTXO is owned by the vault key and cannot be re-spent by the customer key, so the customer vault is topped up again for the next payment.
+Instant settlement pays the merchant's x-only key: the merchant VTXO a transfer mints is owned by the merchant's own key, so the merchant can re-spend it with their own signature — no quorum cosign, no CSV exit. Ledger transfers need no quorum at all (the Tachi team confirmed this on 2026-11-30); the quorum cosign (`cosignRefund`) is only for moving vault BTC back on-chain. The change VTXO is owned by the customer vault's own x-only key, so it becomes the next payment's input — one top-up funds payments until its balance runs out. The old code paid vault P2TR addresses instead, minting VTXOs owned by the vault address's Taproot output key, a key nobody holds: those VTXOs (merchant payments `db85b1ba…`, `3a93bf82…`, `79077e02…`; customer change `c96b9564…`, `08d043c3…`, `ac3ee133…`; DrawBound draws `d9a74543…` + `fae093ac…`, `c3dea8f2…` + `ef27747f…` — 126,968 sats total, signet-only) are stranded and unrecoverable, and the transfer refuses that shape outright. Pay-to-vault deposit VTXOs (`8195ec8c…`, `e59390d7…`) are not stranded — they are owned by the merchant vault's user key.
 
 ## Live rail
 
@@ -68,7 +68,7 @@ Requirements: Node.js 22.6 or newer and npm.
 
 ```sh
 npm ci
-npm test          # 153 tests, fixture rail pinned in vitest.config.ts
+npm test          # 157 tests, fixture rail pinned in vitest.config.ts
 npm run typecheck
 npm run build
 npm run dev       # API :3001, web :5174

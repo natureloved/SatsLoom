@@ -6,7 +6,7 @@ import { TachiSdkAdapter, type TachiAdapter } from "@satsloom/tachi-adapter";
 /**
  * The merchant's Tachi vault: one persistent vault for the demo merchant
  * (`merchant-demo`), created once from the live quorum and reused for every
- * pay-to-vault invoice.
+ * pay-to-vault invoice and every instant payment.
  *
  * This is the other half of the pay-to-vault model. A customer pays an invoice
  * by depositing L1 BTC (signet) straight into this vault's P2TR address — a
@@ -16,10 +16,14 @@ import { TachiSdkAdapter, type TachiAdapter } from "@satsloom/tachi-adapter";
  * funds live in Tachi as VTXOs; they can be exited unilaterally later.
  *
  * What this is NOT: a Tachi transfer to a third party. Nothing here moves a
- * VTXO between owners, and the cosign problem is not solved — a cooperative
- * transfer still needs 5-of-7 validator signatures and the SDK exposes only
- * `cosignRefund`. The payment settles *into* the merchant's vault; that is the
- * whole claim, and the copy everywhere must say exactly that.
+ * VTXO between owners. The instant-payment flow (Tachi transfers paying the
+ * merchant's x-only key) is the part that moves VTXOs — and since the
+ * 2026-11-30 fix it needs no quorum either: the merchant's payment VTXO is
+ * owned by the merchant's own x-only key, so the merchant can re-spend it
+ * with their own signature. The old claim that onward spend needs the
+ * quorum cosign or the CSV exit was wrong — the Tachi team corrected it on
+ * 2026-11-30, and the stranded VTXOs the old model minted (payments sent
+ * to this vault's P2TR address) are unrecoverable.
  *
  * Persistence mirrors the fund jobs: the record (including its mnemonic) is
  * written to a mode-600 file the moment the vault is created, and re-read on

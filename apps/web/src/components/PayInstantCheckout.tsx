@@ -1,25 +1,25 @@
 /**
  * Instant checkout: an invoice paid with an owner-signed Tachi transfer
- * (TxTransfer) from the demo customer vault straight into the merchant's
- * Tachi vault. No L1 transaction, no block confirmation on the payment leg
- * — the transfer commits on the Tachi ledger in seconds, and the invoice is
- * marked paid with the transfer hash, the merchant VTXO id, and the Tachi
- * Explorer links as the evidence. There is deliberately no mempool.space
- * link anywhere in this flow: the payment is a Tachi transaction, and the
- * Tachi Explorer is the verification.
+ * (TxTransfer) from the demo customer vault to the merchant's x-only key.
+ * No L1 transaction, no block confirmation on the payment leg — the transfer
+ * commits on the Tachi ledger in seconds, and the invoice is marked paid
+ * with the transfer hash, the merchant VTXO id, and the Tachi Explorer
+ * links as the evidence. There is deliberately no mempool.space link
+ * anywhere in this flow: the payment is a Tachi transaction, and the Tachi
+ * Explorer is the verification.
  *
- * One funded VTXO funds one payment: a transfer's change VTXO is owned by
- * the vault's internal key and cannot be re-spent by the customer key, so
- * the vault is topped up again for the next payment (the "Top up" button
- * below starts that — a slow L1 deposit, ~10 minutes on signet). The panel
- * shows the customer vault's live spendable balance and disables the pay
- * button when it cannot cover the amount.
+ * The payment output goes to the merchant's x-only public key and the
+ * change output goes back to the customer vault's own x-only key (the
+ * 2026-11-30 fix — never to a vault P2TR address, whose output key nobody
+ * holds). Both new VTXOs are owned by keys their holders can spend: the
+ * merchant can re-spend their payment with their own signature, and the
+ * change becomes the next payment's input, so one top-up funds payments
+ * until its balance runs out. The panel shows the customer vault's live
+ * spendable balance and disables the pay button when it cannot cover the
+ * amount.
  *
  * Creating the payment intent is an operator action (admin token, like the
- * fund flow). The honest limit is stated in the panel: the merchant VTXO
- * a transfer mints is owned by the merchant vault's internal key, so the
- * merchant cannot re-spend it with their key alone — settlement into the
- * vault is complete; onward spend needs the quorum cosign or the CSV exit.
+ * fund flow).
  */
 import React, { useEffect, useRef, useState } from "react";
 
@@ -28,6 +28,7 @@ type PayInstantPayment = {
   invoiceId: string;
   amountSats: string;
   vaultAddress: string;
+  merchantXOnlyKey: string;
   customerVaultAddress: string;
   status: "paying" | "paid" | "failed";
   stage: string;
@@ -107,7 +108,7 @@ export function PayInstantCheckout({ onPaid }: Props) {
   useEffect(() => {
     if (payment?.status === "paid" && payment.transfer && notifiedRef.current !== payment.id) {
       notifiedRef.current = payment.id;
-      onPaid?.("Invoice paid instantly into the merchant vault — Tachi transfer committed. Verify on the Tachi Explorer:", payment.transfer.explorerUrl);
+      onPaid?.("Invoice paid instantly to the merchant's key — Tachi transfer committed. Verify on the Tachi Explorer:", payment.transfer.explorerUrl);
     }
   }, [payment, onPaid]);
 
@@ -224,9 +225,9 @@ export function PayInstantCheckout({ onPaid }: Props) {
       </div>
 
       <div className="live-notes">
-        <span>Settles into the merchant's vault instantly on Tachi — no block confirmations on the payment leg.</span>
+        <span>Settles to the merchant's key instantly on Tachi — no block confirmations on the payment leg, and the merchant can re-spend it with their own signature.</span>
         <span>Customer vault: {customerVault ? `${customerVault.vaultAddress.slice(0, 12)}… · spendable ${spendableSats === null ? "…" : `${spendableSats.toString()} sats`}` : vaultError || "loading…"} {topUpRunning ? "· top-up running…" : ""}</span>
-        <span>One top-up funds one payment: the transfer's change cannot be re-spent by the customer key, so the vault is topped up again for the next payment. The merchant's funds sit in the vault until exit — they cannot be re-spent with the merchant key alone.</span>
+        <span>The transfer's change goes back to the customer vault's own key, so it funds the next payment — one top-up lasts until its balance runs out. Top up again when the spendable balance cannot cover the amount.</span>
       </div>
 
       <details className="live-howto">
@@ -238,7 +239,7 @@ export function PayInstantCheckout({ onPaid }: Props) {
             <b>Top the customer vault up.</b> One L1 Bitcoin deposit (50,000 sats, ~10 minutes on signet) funds the vault with a spendable balance. That is the slow leg — it happens once per payment, not per payment attempt.
           </li>
           <li>
-            <b>Pay instantly.</b> The customer vault pays the invoice with an owner-signed Tachi transfer straight into the merchant's vault P2TR. The transfer commits on the Tachi ledger in seconds — no quorum cosign, no block confirmation.
+            <b>Pay instantly.</b> The customer vault pays the invoice with an owner-signed Tachi transfer to the merchant's x-only key. The transfer commits on the Tachi ledger in seconds — no quorum cosign, no block confirmation.
           </li>
           <li>
             <b>Verify on the Tachi Explorer.</b> The transfer hash, the merchant VTXO, and the epoch are shown below and link to the Tachi Explorer. The payment is a Tachi transaction, so there is no mempool link: the Explorer is the verification.
@@ -285,6 +286,15 @@ export function PayInstantCheckout({ onPaid }: Props) {
             </span>
           </div>
           <div className="detail-item">
+            <span>Merchant key:</span>
+            <span>
+              <code>{payment.merchantXOnlyKey.slice(0, 16)}…</code>{" "}
+              <button type="button" onClick={() => { void copy("key", payment.merchantXOnlyKey); }}>
+                {copied === "key" ? "Copied" : "Copy"}
+              </button>
+            </span>
+          </div>
+          <div className="detail-item">
             <span>Pay exactly:</span>
             <span>
               <code>{payment.amountSats} sats</code>{" "}
@@ -310,7 +320,7 @@ export function PayInstantCheckout({ onPaid }: Props) {
                 <span>Merchant VTXO:</span>
                 <span>
                   <code>{payment.transfer.merchantVtxoId.slice(0, 16)}…</code>
-                  {` · ${payment.amountSats} sats in the merchant vault`}
+                  {` · ${payment.amountSats} sats owned by the merchant's key`}
                 </span>
               </div>
             </>
@@ -324,7 +334,7 @@ export function PayInstantCheckout({ onPaid }: Props) {
           {payment.status === "paid" && (
             <div className="detail-item">
               <span>Result:</span>
-              <span>Invoice paid instantly — the merchant holds a VTXO for {payment.amountSats} sats. Verify the transfer on the Tachi Explorer via the link above.</span>
+              <span>Invoice paid instantly — the merchant holds a VTXO for {payment.amountSats} sats, owned by their own key, so they can spend it with their own signature. Verify the transfer on the Tachi Explorer via the link above.</span>
             </div>
           )}
         </div>

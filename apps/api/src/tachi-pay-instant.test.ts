@@ -34,6 +34,7 @@ let dir: string;
 let paymentsDir: string;
 
 const MERCHANT_VAULT_ID = "tb1p_stub_merchant_vault";
+const MERCHANT_XONLY_KEY = "9".repeat(64);
 const FUNDING_TXID = "e".repeat(64);
 const FUNDING_VTXO = "b".repeat(64);
 
@@ -54,14 +55,14 @@ function customerStub(overrides: Record<string, unknown> = {}): TachiAdapter {
     getExplorerUrl: (hash: string) => `https://signet.tachibtcscan.com/tx/${hash}`,
     transferToMerchantVault: async (args: {
       vaultId: string;
-      merchantVaultAddress: string;
+      merchantXOnlyHex: string;
       amountSats: bigint;
       fundingTxid: string;
       fundingVout: number;
       vtxoId: string;
     }) => {
       expect(args.vaultId).toBe(CUSTOMER_VAULT_ADDRESS);
-      expect(args.merchantVaultAddress).toBe(MERCHANT_VAULT_ID);
+      expect(args.merchantXOnlyHex).toBe(MERCHANT_XONLY_KEY);
       expect(args.amountSats).toBe(5000n);
       expect(args.fundingTxid).toBe(FUNDING_TXID);
       expect(args.fundingVout).toBe(0);
@@ -70,6 +71,7 @@ function customerStub(overrides: Record<string, unknown> = {}): TachiAdapter {
         transferHash: "c".repeat(64),
         merchantVtxoId: "d".repeat(64),
         changeVtxoId: "f".repeat(64),
+        changeVout: 1,
         epoch: 1976781,
         feeSats: 1n,
         inputVtxoId: FUNDING_VTXO,
@@ -84,6 +86,7 @@ function merchantStub(): TachiAdapter {
     createVault: async () => ({ id: MERCHANT_VAULT_ID, address: MERCHANT_VAULT_ID }),
     // The module calls getFundingAddress synchronously.
     getFundingAddress: () => "tb1q_stub_merchant_funding",
+    getVaultXOnlyKey: () => MERCHANT_XONLY_KEY,
   } as unknown as TachiAdapter;
 }
 
@@ -157,8 +160,38 @@ describe("startTachiPayInstantPayment", () => {
     expect(settled?.error).toBeNull();
     expect(onSettled).toHaveBeenCalledTimes(1);
     expect(onSettled.mock.calls[0][0]).toMatchObject({ id: payment.id, status: "paid" });
-    // The funding mapping is cleared only after the commit, so the same
-    // VTXO cannot be paid twice.
+    // The payment went to the merchant's x-only key, and the change VTXO
+    // (owned by the customer key) is re-recorded as the next payment's
+    // input — one top-up funds payments until its balance runs out.
+    expect(settled?.merchantXOnlyKey).toBe(MERCHANT_XONLY_KEY);
+    expect(getCustomerVaultFunding()).toMatchObject({
+      txid: "c".repeat(64),
+      vout: 1,
+      vtxoId: "f".repeat(64),
+      amountSats: "44999",
+    });
+  });
+
+  it("clears the funding mapping when a payment leaves no change", async () => {
+    await setupVaults();
+    setTachiCustomerVaultAdapterFactory(() =>
+      customerStub({
+        transferToMerchantVault: async () => ({
+          transferHash: "c".repeat(64),
+          merchantVtxoId: "d".repeat(64),
+          changeVtxoId: null,
+          changeVout: null,
+          epoch: 1976781,
+          feeSats: 1n,
+          inputVtxoId: FUNDING_VTXO,
+        }),
+      }),
+    );
+    clearCustomerVault();
+    await restoreCustomerVault();
+    const payment = startTachiPayInstantPayment("inv-instant-no-change", 5000n, null);
+    await waitForPayment(payment.id);
+    expect(getTachiPayInstantPayment(payment.id)?.status).toBe("paid");
     expect(getCustomerVaultFunding()).toBeNull();
   });
 
@@ -180,6 +213,7 @@ describe("startTachiPayInstantPayment", () => {
             transferHash: "c".repeat(64),
             merchantVtxoId: "d".repeat(64),
             changeVtxoId: "f".repeat(64),
+            changeVout: 1,
             epoch: 1976781,
             feeSats: 1n,
             inputVtxoId: FUNDING_VTXO,
@@ -241,6 +275,7 @@ describe("restoreTachiPayInstantPayments", () => {
           merchantId: "merchant-demo",
           amountSats: "5000",
           vaultAddress: MERCHANT_VAULT_ID,
+          merchantXOnlyKey: MERCHANT_XONLY_KEY,
           customerVaultAddress: CUSTOMER_VAULT_ADDRESS,
           status: "paying",
           stage: "transferring",

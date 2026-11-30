@@ -1266,9 +1266,11 @@ export function App() {
               <h2 className="lm"><span>Issue a real invoice and pay it with BTC on signet.</span></h2>
               <p className="sub rv">
                 Merchant settlement now runs on Tachi: the customer vault pays the invoice with an
-                owner-signed Tachi transfer straight into the merchant's vault, and it settles in
-                seconds — no block confirmations on the payment leg, no quorum cosign. The vault
-                is topped up once per payment by a Bitcoin deposit; the payment itself is a
+                owner-signed Tachi transfer to the merchant's x-only key, and it settles in
+                seconds — no block confirmations on the payment leg, no quorum cosign. The merchant
+                VTXO is owned by the merchant's key, so the merchant can re-spend it with their own
+                signature; the change goes back to the customer key and funds the next payment. The vault
+                is topped up by a Bitcoin deposit when its balance runs out; the payment itself is a
                 Tachi transaction, verified on the Tachi Explorer. The slower pay-by-Bitcoin-deposit
                 flow below stays available for customers without a funded Tachi vault. The
                 Lightning checkout below stays live as a second rail.

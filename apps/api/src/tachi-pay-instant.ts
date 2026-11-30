@@ -5,17 +5,29 @@ import {
   clearCustomerVaultFunding,
   getCustomerVaultFunding,
   getCustomerVaultRuntime,
+  setCustomerVaultFunding,
 } from "./tachi-customer-vault.ts";
 import { getMerchantVault, getMerchantVaultRuntime } from "./tachi-merchant-vault.ts";
 
 /**
  * Instant invoice settlement: the demo customer vault pays the invoice with
- * an owner-signed Tachi transfer (TxTransfer) straight into the merchant's
- * vault P2TR. No quorum cosign, no L1 transaction, no block confirmation on
- * the payment leg — the transfer commits on the Tachi ledger in seconds.
- * This is the flow the Tachi team asked for on 2026-11-28, and the one the
- * signet experiment proved the same day (transfer A51F1E4…, 5,000 sats,
+ * an owner-signed Tachi transfer (TxTransfer) to the merchant's x-only key.
+ * No quorum cosign, no L1 transaction, no block confirmation on the payment
+ * leg — the transfer commits on the Tachi ledger in seconds. This is the
+ * flow the Tachi team asked for on 2026-11-28, and the one the signet
+ * experiment proved the same day (transfer A51F1E4…, 5,000 sats,
  * epoch 1976781, merchant VTXO db85b1ba…).
+ *
+ * The 2026-11-30 fix changed what the transfer pays: the payment output
+ * goes to the merchant's x-only public key and the change output goes back
+ * to the sender vault's own x-only key — never to a vault P2TR address.
+ * The old code paid the merchant vault's P2TR, minting VTXOs owned by the
+ * vault address's Taproot output key, a key nobody holds; those VTXOs are
+ * stranded and unrecoverable, and the transfer refuses that shape outright.
+ * With the fix, the merchant VTXO is owned by the merchant's key, so the
+ * merchant can re-spend it with their own signature, and the change VTXO
+ * is owned by the customer key, so it becomes the next payment's input —
+ * one top-up funds payments until its balance runs out.
  *
  * How a payment runs, exactly:
  * - The payment record is persisted to a mode-600 file BEFORE the transfer
@@ -26,18 +38,16 @@ import { getMerchantVault, getMerchantVaultRuntime } from "./tachi-merchant-vaul
  *   is no L1 deposit to wait for) and waits for the daemon to report it
  *   committed, then marks the invoice paid with the transfer hash, the
  *   merchant VTXO id, the epoch, and the Tachi Explorer links.
- * - The funding mapping is cleared only after the transfer commits: the
- *   input VTXO is spent, so the next payment needs a fresh top-up. A
- *   payment that fails before broadcast leaves the mapping alone — the
- *   VTXO is still spendable and the payment can be retried (by starting a
- *   new payment; there is no resume of a half-built transfer).
+ * - The funding mapping is re-recorded to the change VTXO after the
+ *   transfer commits (transfer hash + change output index): the input VTXO
+ *   is spent, and the change is the next payment's spendable input. When
+ *   a payment leaves no change, the mapping is cleared instead. A payment
+ *   that fails before broadcast leaves the mapping alone — the VTXO is
+ *   still spendable and the payment can be retried (by starting a new
+ *   payment; there is no resume of a half-built transfer).
  *
- * Honest limit, stated wherever this is surfaced: the merchant VTXO a
- * transfer mints is owned by the merchant vault's internal key, so the
- * merchant cannot re-spend it with their key alone. Settlement into the
- * vault is complete; onward spend needs the quorum cosign or the CSV
- * unilateral exit. The old pay-to-vault route (L1 deposit, ~10-minute
- * wait) stays available as the slower alternative.
+ * The old pay-to-vault route (L1 deposit, ~10-minute wait) stays available
+ * as the slower alternative.
  *
  * Restart behaviour: a payment interrupted mid-transfer ("paying" at
  * restore) is marked failed, never resumed — re-running the transfer would
@@ -55,6 +65,8 @@ export type TachiPayInstantPayment = {
   merchantId: string;
   amountSats: string;
   vaultAddress: string;
+  /** The merchant's x-only public key (64 hex chars) the payment goes to. */
+  merchantXOnlyKey: string;
   customerVaultAddress: string;
   status: "paying" | "paid" | "failed";
   stage: TachiPayInstantStage;
@@ -167,9 +179,10 @@ async function runTachiPayInstantPayment(entry: PaymentEntry): Promise<void> {
     payment.status = "paying";
     touch(payment);
 
+    const merchantXOnlyKey = merchant.adapter.getVaultXOnlyKey(merchant.vaultId);
     const result = await customer.adapter.transferToMerchantVault({
       vaultId: customer.vaultId,
-      merchantVaultAddress: merchant.vaultId,
+      merchantXOnlyHex: merchantXOnlyKey,
       amountSats: BigInt(payment.amountSats),
       fundingTxid: funding.txid,
       fundingVout: funding.vout,
@@ -184,9 +197,22 @@ async function runTachiPayInstantPayment(entry: PaymentEntry): Promise<void> {
       epoch: result.epoch,
       feeSats: result.feeSats.toString(),
     };
-    // The input VTXO is spent: clear the mapping before anything else, so
-    // a restart from here cannot try to spend it again.
-    clearCustomerVaultFunding();
+    // The input VTXO is spent. When the transfer leaves change, the change
+    // VTXO is owned by the customer vault's own x-only key, so it becomes
+    // the next payment's input: re-record the funding mapping to it
+    // (transfer hash + change output index). When there is no change, the
+    // mapping is cleared and the next payment needs a fresh top-up.
+    if (result.changeVtxoId && result.changeVout !== null) {
+      const changeAmountSats = BigInt(funding.amountSats) - BigInt(payment.amountSats) - result.feeSats;
+      setCustomerVaultFunding({
+        txid: result.transferHash,
+        vout: result.changeVout,
+        vtxoId: result.changeVtxoId,
+        amountSats: changeAmountSats.toString(),
+      });
+    } else {
+      clearCustomerVaultFunding();
+    }
     payment.stage = "paid";
     payment.status = "paid";
     touch(payment);
@@ -223,6 +249,9 @@ export function startTachiPayInstantPayment(
 ): TachiPayInstantPayment {
   const merchantVault = getMerchantVault();
   if (!merchantVault) throw new Error("No merchant vault exists; create one first (POST /api/tachi/merchant-vault)");
+  const merchantRuntime = getMerchantVaultRuntime();
+  if (!merchantRuntime) throw new Error("No merchant vault exists; create one first (POST /api/tachi/merchant-vault)");
+  const merchantXOnlyKey = merchantRuntime.adapter.getVaultXOnlyKey(merchantRuntime.vaultId);
   const customer = getCustomerVaultRuntime();
   if (!customer) throw new Error("No customer vault exists; import one first");
   const now = new Date().toISOString();
@@ -232,6 +261,7 @@ export function startTachiPayInstantPayment(
     merchantId: merchantVault.merchantId,
     amountSats: amountSats.toString(),
     vaultAddress: merchantVault.vaultAddress,
+    merchantXOnlyKey,
     customerVaultAddress: customer.vaultId,
     status: "paying",
     stage: "transferring",

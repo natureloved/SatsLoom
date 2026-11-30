@@ -30,6 +30,7 @@ import {
   getNetwork,
   listNetworks,
 } from "@tachibtc/taurus-wallet-aggregator";
+import { networks, payments } from "bitcoinjs-lib";
 import type { DaemonStatus, Validator, VaultSummary, VerificationResult } from "@satsloom/shared";
 
 /**
@@ -107,8 +108,7 @@ function parseFeeRate(value: string | undefined, fallback: number): number {
 }
 
 export function loadTachiConfig(): TachiAdapterConfig {
-  const networkRaw = process.env.TACHI_NETWORK?.trim();
-  if (networkRaw && !isSupportedTachiNetwork(networkRaw)) {
+  const networkRaw = process.env.TACHI_NETWORK?.trim();  if (networkRaw && !isSupportedTachiNetwork(networkRaw)) {
     throw new Error(
       `TACHI_NETWORK="${networkRaw}" is not a supported Tachi wallet chain. ` +
         `Supported: ${SUPPORTED_TACHI_NETWORKS.join(", ")} (the wallet aggregator registers only these).`,
@@ -137,6 +137,35 @@ export function loadTachiConfig(): TachiAdapterConfig {
   };
 }
 
+/**
+ * P2TR address whose Taproot output key IS the given x-only key, verbatim.
+ * This is the address form the Tachi team's 2026-11-30 feedback prescribes:
+ * `payments.p2tr({ pubkey: xOnly })` — in bitcoinjs-lib the `pubkey` option
+ * is the output key, used as-is, while `internalPubkey` would be tweaked
+ * (BIP-341) and produce an output key nobody's raw key matches. A transfer
+ * output paid to this address mints a VTXO owned by the x-only key itself,
+ * so the key holder can spend it with their own signature — no quorum, no
+ * CSV exit. The old code paid vault P2TR addresses instead (internal key =
+ * the NUMS point, tweaked), whose output keys nobody holds; those VTXOs are
+ * stranded and unrecoverable. Signet and testnet share the `tb` bech32
+ * prefix; regtest uses `bcrt`.
+ */
+export function xOnlyKeyToP2trAddress(xOnlyHex: string, network: TachiNetwork): string {
+  if (!/^[0-9a-f]{64}$/i.test(xOnlyHex)) {
+    throw new Error(`Not an x-only public key (64 hex chars): ${xOnlyHex.slice(0, 16)}…`);
+  }
+  const bitcoinNetwork = network === "regtest" ? networks.regtest : networks.testnet;
+  try {
+    const { address } = payments.p2tr({ pubkey: Buffer.from(xOnlyHex, "hex"), network: bitcoinNetwork });
+    if (!address) throw new Error("no address derived");
+    return address;
+  } catch (error) {
+    throw new Error(
+      `Could not derive a P2TR address for x-only key ${xOnlyHex.slice(0, 16)}…: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+}
+
 export interface TachiAdapter {
   getStatus(): Promise<DaemonStatus>;
   getValidators(): Promise<Validator[]>;
@@ -150,6 +179,14 @@ export interface TachiAdapter {
    * registration path.
    */
   getFundingAddress(vaultId: string): string;
+  /**
+   * The vault's user key as 64 hex chars (the x-only public key). The
+   * instant-payment flow pays this key, never the vault's P2TR address:
+   * a VTXO owned by the key is spendable by its holder, while a VTXO paid
+   * to the vault address is owned by the address's Taproot output key,
+   * which nobody holds. Throws for a vault this instance never created.
+   */
+  getVaultXOnlyKey(vaultId: string): string;
   /** Confirmed balance of the vault's funding wallet, in sats. */
   getFundingWalletBalance(vaultId: string): Promise<bigint>;
   findConfirmedVaultDeposit(vaultId: string, minimumSats: bigint): Promise<{ txid: string; amountSats: bigint } | null>;
@@ -166,34 +203,41 @@ export interface TachiAdapter {
    */
   listUnspentVtxos(vaultId: string): Promise<Array<{ id: string; amountSats: bigint }>>;
   /**
-   * Unspent VTXOs sitting at the vault's P2TR address, owned by the vault's
-   * internal (NUMS) key rather than the vault owner's user key. These are the
-   * VTXOs a Tachi transfer mints as its outputs — the merchant's received
-   * payment, and the sender's change. They are NOT spendable by the user key
-   * alone (the daemon answers code 6, "pubkey does not own vtxo"); they can
-   * only leave the vault through the cooperative leaf (5-of-7 quorum cosign)
-   * or the CSV unilateral exit. This listing is for observing what a transfer
-   * settled, never for selecting a spendable input — that is
-   * `listUnspentVtxos`, which reads the user-key-owned VTXOs a deposit
-   * mints. A vault-key VTXO passed to `transferToMerchantVault` as the input
-   * is refused outright.
+   * Unspent VTXOs sitting at the vault's P2TR address. These are the VTXOs
+   * a transfer minted as its outputs when the old code paid vault P2TR
+   * addresses — the merchant's received payment, and the sender's change —
+   * owned by the vault address's Taproot output key, which nobody holds.
+   * They are unspendable by any key (the daemon answers code 6, "pubkey
+   * does not own vtxo") and unrecoverable by quorum or CSV exit; they are
+   * stranded. Since the 2026-11-30 x-only-key fix, transfers pay x-only
+   * keys instead, so new payment/change VTXOs appear in the user-key
+   * listing (`listUnspentVtxos`), not here. This listing is for observing
+   * what a transfer settled at a vault address, never for selecting a
+   * spendable input — that is `listUnspentVtxos`. A vault-key VTXO passed
+   * to a transfer as the input is refused outright.
    */
   listVaultKeyVtxos(vaultId: string): Promise<Array<{ id: string; amountSats: bigint }>>;
   /**
-   * Pays `amountSats` from one vault to another vault's P2TR with an
+   * Pays `amountSats` from one vault to the merchant's x-only key with an
    * owner-signed Tachi transfer (TxTransfer) — no quorum cosign, no L1
    * transaction, no block confirmation on the payment leg. The transfer
-   * commits on the Tachi ledger in seconds. This is the instant-payment
-   * primitive the 2026-11-28 signet experiment proved: a transfer paying the
-   * merchant vault's P2TR commits with code 0 and the merchant vault holds a
-   * VTXO for the amount.
+   * commits on the Tachi ledger in seconds. The payment output goes to the
+   * merchant's x-only public key (`merchantXOnlyHex`, 64 hex chars — the
+   * merchant vault's userKey.xOnly), and the change output goes back to the
+   * sender vault's own x-only key, so both new VTXOs are owned by keys
+   * their holders can spend: the merchant can re-spend their payment with
+   * their own signature, and the sender can re-spend the change. This is
+   * the model the Tachi team confirmed on 2026-11-30. The old code paid
+   * the merchant vault's P2TR address instead, minting VTXOs owned by the
+   * vault address's Taproot output key — a key nobody holds — which are
+   * stranded and unrecoverable; that path is refused here.
    *
    * The input is ONE deposit-minted VTXO owned by the vault's user key
-   * (`vtxoId`, minted by the L1 deposit at `fundingTxid`/`fundingVout`).
-   * Single input only: a transfer's change VTXO is owned by the vault key
-   * and cannot be re-spent by the user key, so one funded VTXO funds one
-   * payment — the caller tops the vault up again for the next payment.
-   * Fails loudly when no single VTXO covers amount + fee.
+   * (`vtxoId`, minted by the L1 deposit at `fundingTxid`/`fundingVout`),
+   * or a transfer-minted VTXO owned by the vault's user key (e.g. a
+   * previous payment's change, referenced by the transfer hash and output
+   * index that minted it). Single input only. Fails loudly when no single
+   * VTXO covers amount + fee.
    *
    * The fee comes from the daemon's own estimate, capped at
    * TACHI_MAX_FEE_SATS (default 1,000 sats) — never a hard-coded number.
@@ -201,16 +245,13 @@ export interface TachiAdapter {
    * (nonce / fee / inputs / outputs), broadcast, then awaited until the
    * daemon reports it committed. The merchant and change VTXO ids are read
    * back from the ledger afterwards (snapshot before, diff after), never
-   * guessed from the envelope.
-   *
-   * Honest limit, stated wherever this is surfaced: the merchant VTXO is
-   * owned by the merchant vault's internal key, so the merchant cannot
-   * re-spend it with their key alone. Settlement into the vault is complete;
-   * onward spend needs the quorum cosign or the CSV exit.
+   * guessed from the envelope. The change output index is returned as
+   * `changeVout`, so the caller can record the change VTXO as the next
+   * payment's input (transfer hash + output index is its outpoint).
    */
   transferToMerchantVault(input: {
     vaultId: string;
-    merchantVaultAddress: string;
+    merchantXOnlyHex: string;
     amountSats: bigint;
     fundingTxid: string;
     fundingVout: number;
@@ -219,6 +260,30 @@ export interface TachiAdapter {
     transferHash: string;
     merchantVtxoId: string;
     changeVtxoId: string | null;
+    changeVout: number | null;
+    epoch: number;
+    feeSats: bigint;
+    inputVtxoId: string;
+  }>;
+  /**
+   * The generic form of `transferToMerchantVault`: pays `amountSats` from
+   * one vault to any recipient's x-only key (`recipientXOnlyHex`), with the
+   * change back to the sender vault's own x-only key. Same guarantees as
+   * the merchant form. Used for the merchant's onward spend (the merchant
+   * vault paying the customer key back) as well as for merchant payments.
+   */
+  transferToXOnlyKey(input: {
+    vaultId: string;
+    recipientXOnlyHex: string;
+    amountSats: bigint;
+    fundingTxid: string;
+    fundingVout: number;
+    vtxoId: string;
+  }): Promise<{
+    transferHash: string;
+    recipientVtxoId: string;
+    changeVtxoId: string | null;
+    changeVout: number | null;
     epoch: number;
     feeSats: bigint;
     inputVtxoId: string;
@@ -449,6 +514,12 @@ export class TachiSdkAdapter implements TachiAdapter {
     return context.wallet.receiveAddress;
   }
 
+  getVaultXOnlyKey(vaultId: string): string {
+    const vault = this.vaults.get(vaultId);
+    if (!vault) throw new Error("Unknown vault; create it before reading the vault key");
+    return vault.userKey.xOnly.toString("hex");
+  }
+
   async getFundingWalletBalance(vaultId: string): Promise<bigint> {
     const context = this.depositContexts.get(vaultId);
     if (!context) throw new Error("Unknown vault; create it before reading the funding wallet balance");
@@ -577,7 +648,7 @@ export class TachiSdkAdapter implements TachiAdapter {
 
   async transferToMerchantVault(input: {
     vaultId: string;
-    merchantVaultAddress: string;
+    merchantXOnlyHex: string;
     amountSats: bigint;
     fundingTxid: string;
     fundingVout: number;
@@ -586,18 +657,69 @@ export class TachiSdkAdapter implements TachiAdapter {
     transferHash: string;
     merchantVtxoId: string;
     changeVtxoId: string | null;
+    changeVout: number | null;
     epoch: number;
     feeSats: bigint;
     inputVtxoId: string;
   }> {
-    const { vaultId, merchantVaultAddress, amountSats, fundingTxid, fundingVout, vtxoId } = input;
+    const result = await this.transferToXOnlyKey({
+      vaultId: input.vaultId,
+      recipientXOnlyHex: input.merchantXOnlyHex,
+      amountSats: input.amountSats,
+      fundingTxid: input.fundingTxid,
+      fundingVout: input.fundingVout,
+      vtxoId: input.vtxoId,
+    });
+    return {
+      transferHash: result.transferHash,
+      merchantVtxoId: result.recipientVtxoId,
+      changeVtxoId: result.changeVtxoId,
+      changeVout: result.changeVout,
+      epoch: result.epoch,
+      feeSats: result.feeSats,
+      inputVtxoId: result.inputVtxoId,
+    };
+  }
+
+  async transferToXOnlyKey(input: {
+    vaultId: string;
+    recipientXOnlyHex: string;
+    amountSats: bigint;
+    fundingTxid: string;
+    fundingVout: number;
+    vtxoId: string;
+  }): Promise<{
+    transferHash: string;
+    recipientVtxoId: string;
+    changeVtxoId: string | null;
+    changeVout: number | null;
+    epoch: number;
+    feeSats: bigint;
+    inputVtxoId: string;
+  }> {
+    const { vaultId, recipientXOnlyHex, amountSats, fundingTxid, fundingVout, vtxoId } = input;
     const vault = this.vaults.get(vaultId);
     const signer = this.signers.get(vaultId);
     if (!vault || !signer) throw new Error("Unknown vault; create it before transferring");
     if (amountSats <= 0n) throw new Error("Transfer amount must be a positive number of satoshis");
-    if (!/^tb1p[0-9a-z]{58}$/.test(merchantVaultAddress)) {
-      throw new Error(`Merchant vault address ${merchantVaultAddress} is not a signet P2TR address`);
+    if (!/^[0-9a-f]{64}$/i.test(recipientXOnlyHex)) {
+      throw new Error(`Recipient key ${recipientXOnlyHex.slice(0, 16)}… is not an x-only public key (64 hex chars)`);
     }
+    // The payment output pays the recipient's x-only key, never a vault
+    // P2TR address: the address derived from the key has the key itself as
+    // its Taproot output key, so the minted VTXO is owned by the key and
+    // spendable by its holder. A vault P2TR address would mint a VTXO
+    // owned by the address's output key — a key nobody holds — which is
+    // stranded and unrecoverable. Refuse that shape outright.
+    const senderXOnlyHex = vault.userKey.xOnly.toString("hex");
+    const recipientAddress = xOnlyKeyToP2trAddress(recipientXOnlyHex, this.config.network);
+    if (recipientAddress === vault.p2tr.address) {
+      throw new Error(
+        `Refusing to pay a vault P2TR address (${recipientAddress}): a transfer output paid to a vault address mints a VTXO ` +
+          `owned by the address's Taproot output key, which nobody holds. Pay the recipient's x-only public key instead.`,
+      );
+    }
+    const senderChangeAddress = xOnlyKeyToP2trAddress(senderXOnlyHex, this.config.network);
     if (!/^[0-9a-f]{64}$/i.test(fundingTxid)) throw new Error(`Not a funding txid: ${fundingTxid}`);
     if (!Number.isInteger(fundingVout) || fundingVout < 0) throw new Error(`Funding vout must be a non-negative integer, got ${fundingVout}`);
     if (!/^[0-9a-f]{64}$/i.test(vtxoId)) throw new Error(`Not a VTXO id: ${vtxoId}`);
@@ -621,11 +743,10 @@ export class TachiSdkAdapter implements TachiAdapter {
     // exactly the daemon's code-6 rejection, and trying would burn a nonce.
     const inputVtxo = await getVtxo(vtxoId, { baseUrl: this.config.daemonRpcUrl, timeoutMs: this.config.timeoutMs });
     if (inputVtxo.spent) throw new Error(`VTXO ${vtxoId} is already spent`);
-    const userKeyHex = vault.userKey.xOnly.toString("hex");
-    if (String(inputVtxo.owner).toLowerCase() !== userKeyHex.toLowerCase()) {
+    if (String(inputVtxo.owner).toLowerCase() !== senderXOnlyHex.toLowerCase()) {
       throw new Error(
         `VTXO ${vtxoId} is owned by ${String(inputVtxo.owner).slice(0, 16)}…, not by this vault's user key — ` +
-          `it is a vault-key VTXO (transfer change or a received payment) and cannot be spent with the user key. ` +
+          `it is a vault-address VTXO (a payment sent to a vault P2TR address under the old model) and cannot be spent with the user key. ` +
           `Top the vault up with a fresh deposit for a spendable VTXO.`,
       );
     }
@@ -633,7 +754,7 @@ export class TachiSdkAdapter implements TachiAdapter {
     // answers code 13). getVtxo carries no lock flag, so read it from the
     // user-key listing, which does — a listed, locked VTXO stops here
     // instead of after a nonce has been spent on a rejected transfer.
-    const listed = await this.client.getAddressVtxos(userKeyHex, true);
+    const listed = await this.client.getAddressVtxos(senderXOnlyHex, true);
     const listedInput = listed.vtxos.find((v) => v.id.toLowerCase() === vtxoId.toLowerCase());
     if (listedInput?.locked) throw new Error(`VTXO ${vtxoId} is locked for the vault and cannot be transferred`);
     const inputAmountSats = BigInt(inputVtxo.amountSats);
@@ -652,15 +773,17 @@ export class TachiSdkAdapter implements TachiAdapter {
     }
 
     // Snapshot the VTXOs already sitting at both vault addresses, so the two
-    // new VTXOs this transfer mints can be attributed afterwards instead of
-    // guessed: the merchant's payment and the sender's change.
-    const priorMerchantIds = new Set(
-      (await this.client.getAddressVtxos(merchantVaultAddress, true)).vtxos
+    // Snapshot the VTXOs already owned by the recipient key and the sender
+    // key, so the two new VTXOs this transfer mints can be attributed
+    // afterwards instead of guessed: the recipient's payment and the
+    // sender's change.
+    const priorRecipientIds = new Set(
+      (await this.client.getAddressVtxos(recipientXOnlyHex, true)).vtxos
         .filter((v) => !v.spent)
         .map((v) => v.id),
     );
-    const priorCustomerVaultIds = new Set(
-      (await this.client.getAddressVtxos(vault.p2tr.address, true)).vtxos
+    const priorSenderIds = new Set(
+      (await this.client.getAddressVtxos(senderXOnlyHex, true)).vtxos
         .filter((v) => !v.spent)
         .map((v) => v.id),
     );
@@ -675,9 +798,9 @@ export class TachiSdkAdapter implements TachiAdapter {
       },
     ];
     const psbtOutputs: Array<{ address: string; valueSats: bigint }> = [
-      { address: merchantVaultAddress, valueSats: amountSats },
+      { address: recipientAddress, valueSats: amountSats },
     ];
-    if (changeSats > 0n) psbtOutputs.push({ address: vault.p2tr.address, valueSats: changeSats });
+    if (changeSats > 0n) psbtOutputs.push({ address: senderChangeAddress, valueSats: changeSats });
 
     const built = buildVtxoPsbt({ vault, inputs: psbtInputs, outputs: psbtOutputs, feeSats });
     const verifyOpts = { maxFeeSats: feeSats * 2n };
@@ -765,13 +888,19 @@ export class TachiSdkAdapter implements TachiAdapter {
         await new Promise((resolve) => setTimeout(resolve, 2_000));
       }
     };
-    const merchantVtxoId = await findNewVtxo(merchantVaultAddress, priorMerchantIds, amountSats);
-    const changeVtxoId = changeSats > 0n ? await findNewVtxo(vault.p2tr.address, priorCustomerVaultIds, changeSats) : null;
+    const recipientVtxoId = await findNewVtxo(recipientXOnlyHex, priorRecipientIds, amountSats);
+    const changeVtxoId = changeSats > 0n ? await findNewVtxo(senderXOnlyHex, priorSenderIds, changeSats) : null;
+    // The outputs were built [recipient, change], so the change is output
+    // index 1 when it exists. The caller records the change VTXO as the
+    // next payment's input with (transfer hash, 1) as its outpoint — the
+    // same reference the VTXO id itself is derived from.
+    const changeVout = changeSats > 0n ? 1 : null;
 
     return {
       transferHash,
-      merchantVtxoId,
+      recipientVtxoId,
       changeVtxoId,
+      changeVout,
       epoch: committed.epoch,
       feeSats,
       inputVtxoId: vtxoId,
