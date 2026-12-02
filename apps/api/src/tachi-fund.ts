@@ -3,6 +3,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync
 import { join, resolve } from "node:path";
 import { generateMnemonic } from "@tachibtc/taurus-wallet-aggregator";
 import { TachiSdkAdapter, type TachiAdapter } from "@satsloom/tachi-adapter";
+import { satsloomDataDir } from "./data-dir.ts";
 
 /**
  * Opt-in "Fund Tachi vault" flow.
@@ -119,12 +120,13 @@ const jobs = new Map<string, JobEntry>();
 export const TACHI_FUND_JOBS_DIR_ENV = "SATSLOOM_TACHI_FUND_JOBS_DIR";
 
 /**
- * Where job records live. The server is started from apps/api, so the
- * default is apps/api/.data/tachi-fund-jobs; the env override exists for
- * tests and for runs started from elsewhere.
+ * Where job records live. The default follows the shared data directory
+ * (SATSLOOM_DATA_DIR, else the directory of SATSLOOM_DATA_FILE, else
+ * ./.data); the env override exists for tests and for runs started from
+ * elsewhere.
  */
 export function tachiFundJobsDir(): string {
-  return process.env[TACHI_FUND_JOBS_DIR_ENV] ?? resolve(process.cwd(), ".data", "tachi-fund-jobs");
+  return process.env[TACHI_FUND_JOBS_DIR_ENV] ?? resolve(satsloomDataDir(), "tachi-fund-jobs");
 }
 
 type PersistedFundJob = { version: 1; job: TachiFundJob; mnemonic: string | null; vaultId: string | null };

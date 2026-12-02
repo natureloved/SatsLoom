@@ -4,3 +4,8 @@ dist
 .env
 *.log
 data/
+# The Tachi vault/job/payment records under apps/api/.data/ contain
+# mnemonics (mode 600). They must never be baked into an image: the
+# server only ever reads them from its data directory at runtime.
+.data/
+apps/api/.data/

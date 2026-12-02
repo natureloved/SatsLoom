@@ -287,10 +287,14 @@ export function SatsLoomDashboard({
               </div>
 
               {/* Status pill based on rail configuration */}
-              <div className={`issue-rail-banner ${health?.paymentExecution === "lightning-rail" ? "live" : "fixture"}`}>
+              <div className={`issue-rail-banner ${health?.paymentExecution === "lightning-rail" || health?.paymentExecution === "tachi-signet" ? "live" : "fixture"}`}>
                 {health?.paymentExecution === "lightning-rail" ? (
                   <span>
                     <strong>⚡ Lightning Node Active:</strong> {health?.rail?.network ?? "signet"} rail via {health?.rail?.rail ?? "lnd"}. Real preimages unlock funds.
+                  </span>
+                ) : health?.paymentExecution === "tachi-signet" ? (
+                  <span>
+                    <strong>⬡ Tachi Settlement Live:</strong> instant transfer + pay-to-vault on Bitcoin signet. No Lightning node needed — settlement commits on the Tachi ledger.
                   </span>
                 ) : (
                   <span>
@@ -575,11 +579,11 @@ export function SatsLoomDashboard({
             <div className="top-actions">
               <button
                 className="icon-button node-status-btn"
-                title={health?.paymentExecution === "lightning-rail" ? "Connected to live Lightning Signet rail via LND" : "The public API is running in fixture mode; settlement is simulated"}
+                title={health?.paymentExecution === "lightning-rail" ? "Connected to live Lightning Signet rail via LND" : health?.paymentExecution === "tachi-signet" ? "Live Tachi settlement on Bitcoin signet — instant transfer + pay-to-vault" : "The public API is running in fixture mode; settlement is simulated"}
                 onClick={() => handleNav("telemetry")}
               >
                 <span className="pulse-dot"></span>
-                <span>{health?.paymentExecution === "lightning-rail" ? "⚡ SIGNET LIVE" : "DEMO MODE"}</span>
+                <span>{health?.paymentExecution === "lightning-rail" ? "⚡ SIGNET LIVE" : health?.paymentExecution === "tachi-signet" ? "⬡ TACHI LIVE" : "DEMO MODE"}</span>
               </button>
 
               <button

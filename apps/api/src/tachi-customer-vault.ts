@@ -1,6 +1,7 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { TachiSdkAdapter, type TachiAdapter } from "@satsloom/tachi-adapter";
+import { satsloomDataDir } from "./data-dir.ts";
 import { tachiFundJobsDir } from "./tachi-fund.ts";
 
 /**
@@ -62,7 +63,7 @@ export const CUSTOMER_TOP_UP_SATS = 50_000n;
 export const TACHI_CUSTOMER_VAULT_FILE_ENV = "SATSLOOM_TACHI_CUSTOMER_VAULT_FILE";
 
 export function tachiCustomerVaultFile(): string {
-  return process.env[TACHI_CUSTOMER_VAULT_FILE_ENV] ?? resolve(process.cwd(), ".data", "tachi-customer-vault.json");
+  return process.env[TACHI_CUSTOMER_VAULT_FILE_ENV] ?? resolve(satsloomDataDir(), "tachi-customer-vault.json");
 }
 
 /** Env override for the fund job that sources top-up deposits. */

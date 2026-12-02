@@ -8,6 +8,8 @@ Instant settlement pays the merchant's x-only key: the merchant VTXO a transfer 
 
 ## Live rail
 
+The deployed API has **no LND node configured** — its Lightning rail is the fixture, so the live settlement on the public site is the Tachi rows below (instant transfer + pay-to-vault on Bitcoin signet). The Lightning rows are what the code does when a node *is* configured, proven by the two-node proof; they are not the current deployment. `GET /api/health` reports this honestly as `paymentExecution: "tachi-signet"`.
+
 | Capability | Status | How it is verified |
 |---|---|---|
 | Instant settlement on signet | ✅ live | `POST /api/tachi/invoices/:id/pay-instant` → owner-signed Tachi transfer committed on the ledger in seconds, merchant VTXO + epoch on `signet.tachibtcscan.com` |
@@ -81,25 +83,31 @@ The interface has light and dark themes. Both are token-driven: every palette va
 
 The layout is mobile-first and verified overflow-free at 320, 360, 390, 414, 600, 768, 1024, 1280, and 1600 px.
 
-### Why there is no wallet-connection widget
+### Wallet connect
 
-SatsLoom is a merchant: it owns its vault and its node, issues invoices, and never holds a user's keys. For pay-to-vault, the merchant vault address *is* the payment primitive — a payer needs a signet wallet with test coins rather than a connection to this site. For the Lightning rail, the BOLT11 invoice is the payment primitive. Cold-start instructions are on the page next to the invoice. No connect-button integration against an unexercised wallet provider is shipped, because unverified payment code is worse than a clear "bring your own wallet."
+A visitor can pay a pay-to-vault invoice from their own signet wallet in one click. The checkout offers **Connect Xverse** (via sats-connect) and **Connect UniSat**; if neither is installed it shows install links instead, and the manual address + amount stays as the fallback. The wallet signs the exact deposit to the merchant vault address in-wallet — keys never leave the wallet, and the site never asks for, accepts, or handles a mnemonic, seed phrase, or private key anywhere in this flow. A wallet on the wrong network cannot pay: only tb1… (signet) payment addresses are accepted, so a mainnet wallet fails loudly instead of sending real funds. The instant path still pays from the demo customer vault on the server — a visitor cannot connect their own Tachi vault to it, because that would need their vault mnemonic, which this site will never ask for.
 
 ## Simulation surface
 
-This is deliberate and stays visible. `SATSLOOM_DEMO_MODE=true` enables the simulated lifecycle endpoints; production defaults it to `false`. The simulation and live paths run side by side, and every envelope names its rail, so the two cannot be mistaken for each other.
+This is deliberate and stays visible. The simulation and live paths run side by side, and every envelope names its rail and whether it is simulated, so the two cannot be mistaken for each other.
 
-- Invoice lifecycle, refunds, payouts, liquidity, transactions: simulated records.
-- x402: **live** L402 when a node is configured; the signed HMAC demo receipt remains as a fallback when one is not.
+**Live mode** (`SATSLOOM_DEMO_MODE=false` + `NODE_ENV=production`, the Fly.io deployment): creating an invoice and opening a checkout session work and are labelled `simulation: false` — they are real invoices, payable through the Tachi routes. Every simulation-only route (simulate-payment, simulated settle/refund/payouts, route selection, x402 demo receipts) answers 503, even to the admin token. All mutations except invoice/checkout creation need `SATSLOOM_ADMIN_TOKEN`.
+
+**Demo mode** (`SATSLOOM_DEMO_MODE=true`, or any non-production run without the flag): the simulated lifecycle endpoints work alongside the live ones, for inspection without moving funds.
+
+- Invoice lifecycle, refunds, payouts, liquidity, transactions: simulated records (demo mode only for the actions; the reads stay labelled `simulation: true`).
+- x402: **live** L402 when a node is configured; the signed HMAC demo receipt remains as a fallback when one is not — and is unavailable in live mode.
 - Route quotes: sample capacities when no node is configured; scored from the rail's node view when one is.
 
 ## Deployment
 
-`vercel.json` wires the static bundle (`apps/web`) and the API (`apps/api`, whose entrypoint
-default-exports a `req`/`res` handler for the Vercel runtime). Locally the same module listens on a
-port, so `npm run dev` gets the invoice watcher, the pay-to-vault watcher, and a real Lightning node. Any `.env` variable that
-must be visible to the serverless functions has to be set in Vercel — the local `.env` file that
-backs `.env.example` is not shipped to the Function.
+The API is a long-lived process with a persistent volume — it does **not** run on Vercel. `vercel.json` used to route `/api/*` to an `api` service, but Vercel never executes that service, so every `/api/*` path on the public site returned 404 until the API was deployed separately (see `docs/signet-support-plan.md`).
+
+**API on Fly.io** (`fly.toml`, app `satsloom-api`, region `jnb`): Docker image from `Dockerfile.api`, 1 GB volume mounted at `/app/data`, health check on `/api/health`. All server-persisted state defaults under the directory of `SATSLOOM_DATA_FILE` (`/app/data/satsloom.json`), so the merchant/customer vaults, fund jobs, and payment records all live on the volume — see `apps/api/src/data-dir.ts`. Secrets via `fly secrets set` (`SATSLOOM_ADMIN_TOKEN`, `SATSLOOM_PROOF_SECRET`); the local `.data/` files are migrated onto the volume once, per the runbook in `docs/signet-support-plan.md`. `.dockerignore` excludes `apps/api/.data/`, so vault mnemonics are never baked into the image.
+
+**Web on Vercel** (static bundle, `apps/web`): once the Fly hostname is confirmed, `vercel.json` rewrites `/api/(.*)` to `https://satsloom-api.fly.dev/api/$1`, so the site keeps calling same-origin `/api/...` with no code change. Until then the rewrite is held — do not apply it against an unconfirmed hostname.
+
+Locally the same API module listens on a port, so `npm run dev` gets the invoice watcher, the pay-to-vault watcher, and the fixture rail. Any `.env` variable that must be visible to the serverless functions has to be set in Vercel — the local `.env` file that backs `.env.example` is not shipped to the Function.
 
 Other environment variables are listed in `.env.example`, including `SATSLOOM_PROOF_SECRET` and `SATSLOOM_ADMIN_TOKEN` for the simulation routes, and `SATSLOOM_WEBHOOK_*` which must both be set before any webhook destination is accepted.
 
@@ -124,7 +132,7 @@ scripts/liveness-audit.ts       Per-capability verification report (npm run audi
 
 - The rail never credits on trust: it verifies the preimage, and a `paid` state without a matching preimage fails closed.
 - Webhooks require an exact HTTPS origin allow-list plus a signing secret; the hostname is pinned to public IPv4 at delivery time to reduce DNS-rebinding SSRF risk, and redirects are never followed.
-- Non-public API routes require `SATSLOOM_ADMIN_TOKEN` when demo mode is disabled.
+- Non-public API routes require `SATSLOOM_ADMIN_TOKEN` when demo mode is disabled. The two exceptions are creating an invoice (`POST /api/invoices`) and opening a checkout session (`POST /api/checkout/session`): they move no money, they are rate-limited, and the public site issues invoices from the browser, where no admin token exists.
 - Secrets are never written into `.git/config`, the remote URL, or commit history. Pass a GitHub token inline (`git -c http.extraHeader='Authorization: Basic …'`) if you contribute commits.
 
 ## License

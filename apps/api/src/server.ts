@@ -411,7 +411,15 @@ function requireAdmin(request: any, reply: any): boolean {
   return true;
 }
 
-function requireDemoMode(request: any, reply: any): boolean {
+/**
+ * Simulation-only routes require demo mode. In production (demo mode off)
+ * they answer 503: a fake payment, a fake settlement, a fake refund, a
+ * fake payout, or a signed demo receipt must never be issuable from the
+ * live site. Real routes — creating an invoice, opening a checkout
+ * session, and the Tachi settlement routes — are not gated here; they work
+ * whenever the server is live-configured.
+ */
+function requireSimulation(request: any, reply: any): boolean {
   if (demoMode) return true;
   reply.code(503).send(envelope(request.id, null, { error: "Live payment execution is not configured; simulated payment endpoints are disabled" }));
   return false;
@@ -605,7 +613,7 @@ async function postWebhook(url: string, body: string, headers: Record<string, st
 function invoiceView(aggregate: InvoiceAggregate) {
   return {
     ...aggregate.invoice,
-    simulation: true,
+    simulation: demoMode,
     lifecycle: aggregate.lifecycle,
     decision: aggregate.decision,
     settlement: aggregate.settlement,
@@ -675,6 +683,16 @@ app.addHook("onRequest", async (request: any, reply) => {
   if (rateLimited(request, reply, routePath === "/api/x402/resource" ? 30 : 120)) return reply;
 });
 
+/**
+ * Production write gate. Outside demo mode, every mutation needs the admin
+ * token — except creating an invoice and opening a checkout session.
+ * Those two move no money (they only record an invoice a customer may
+ * then pay through a Tachi route), and the public site issues invoices
+ * from the browser, where no admin token exists. They stay rate-limited
+ * by the onRequest hook above. Everything that spends, watches, or
+ * registers — fund, merchant vault, pay-vault, pay-instant, top-up, and
+ * all simulation-only routes — stays admin-gated.
+ */
 app.addHook("preHandler", async (request: any, reply) => {
   if (process.env.NODE_ENV === "test" || demoMode || request.method === "OPTIONS") return;
   const routePath = request.routeOptions?.url ?? request.url.split("?")[0];
@@ -688,7 +706,11 @@ app.addHook("preHandler", async (request: any, reply) => {
     routePath === "/api/invoices/:id/events" ||
     routePath === "/api/transactions/:txid"
   );
-  if (!publicRead && !requireAdmin(request, reply)) return reply;
+  const publicWrite = request.method === "POST" && (
+    routePath === "/api/invoices" ||
+    routePath === "/api/checkout/session"
+  );
+  if (!publicRead && !publicWrite && !requireAdmin(request, reply)) return reply;
 });
 
 app.addHook("onClose", async () => {
@@ -714,10 +736,27 @@ app.get("/api/health", async (request) => {
   } catch (error) {
     railHealth = { reachable: false, detail: error instanceof Error ? error.message : String(error) };
   }
+  // What can actually settle a payment here. The Lightning rail is a
+  // fixture (no LND node is configured), so live settlement is the Tachi
+  // flows — instant transfer and pay-to-vault on Bitcoin signet — when the
+  // fund flow is enabled. Never report "simulated-only" while a real
+  // settlement route is live, and never claim a Lightning rail that is
+  // not configured.
+  const tachiEnabled = isTachiFundEnabled();
+  const paymentExecution = resolvedRail.source === "lnd"
+    ? "lightning-rail"
+    : tachiEnabled
+      ? "tachi-signet"
+      : "simulated-only";
   return envelope(request.id, {
     ok: true,
     service: "satsloom-api",
-    paymentExecution: resolvedRail.source === "lnd" ? "lightning-rail" : "simulated-only",
+    paymentExecution,
+    tachi: {
+      enabled: tachiEnabled,
+      network: "signet",
+      routes: ["pay-instant", "pay-vault"],
+    },
     persisted: Boolean(storeFile),
     rail: railSummary(),
     railHealth,
@@ -1091,7 +1130,9 @@ app.get("/api/payouts", async (request) => envelope(request.id, [...payouts.valu
 app.get("/api/webhooks", async (request) => envelope(request.id, webhookLogs, { simulation: true }));
 
 app.post("/api/invoices", async (request: any, reply) => {
-  if (!requireDemoMode(request, reply)) return;
+  // Creating an invoice moves no money, so it is not simulation-gated:
+  // it works in demo mode and in production. Only the payment itself is
+  // real or simulated, and the envelope says which.
   if (hasInvalidIdempotencyKey(request)) return reply.code(400).send(envelope(request.id, null, { error: "Idempotency-Key must be 8-200 safe characters" }));
   const cached = cachedIdempotentResponse("invoice.create", request);
   if (cached.conflict) return reply.code(409).send(envelope(request.id, null, { error: "Idempotency-Key was already used with a different request body" }));
@@ -1120,13 +1161,13 @@ app.post("/api/invoices", async (request: any, reply) => {
   quotes.set(invoice.id, createDemoQuote(invoice));
   if (webhookUrl) webhookUrls.set(invoice.id, webhookUrl);
   persist();
-  const response = envelope(request.id, { ...invoice, lifecycle: aggregate.lifecycle }, { simulation: true });
+  const response = envelope(request.id, { ...invoice, lifecycle: aggregate.lifecycle }, { simulation: demoMode });
   rememberIdempotentResponse("invoice.create", request, response);
   return response;
 });
 
 app.post("/api/checkout/session", async (request: any, reply) => {
-  if (!requireDemoMode(request, reply)) return;
+  // Like invoice creation: opening a checkout session moves no money.
   if (hasInvalidIdempotencyKey(request)) return reply.code(400).send(envelope(request.id, null, { error: "Idempotency-Key must be 8-200 safe characters" }));
   const cached = cachedIdempotentResponse("checkout.session", request);
   if (cached.conflict) return reply.code(409).send(envelope(request.id, null, { error: "Idempotency-Key was already used with a different request body" }));
@@ -1163,9 +1204,9 @@ app.post("/api/checkout/session", async (request: any, reply) => {
     paymentStatus: invoice.status,
     paymentUrl: `/#checkout/${invoice.id}`,
     qrPayload: null,
-    simulation: true,
+    simulation: demoMode,
     invoice,
-  }, { simulation: true });
+  }, { simulation: demoMode });
   rememberIdempotentResponse("checkout.session", request, response);
   return response;
 });
@@ -1176,7 +1217,7 @@ app.get("/api/invoices/:id", async (request: any, reply) => {
 });
 
 app.post("/api/invoices/:id/simulate-payment", async (request: any, reply) => {
-  if (!requireDemoMode(request, reply)) return;
+  if (!requireSimulation(request, reply)) return;
   const aggregate = aggregates.get(request.params.id);
   if (!aggregate) return reply.code(404).send(envelope(request.id, null, { error: "invoice not found" }));
   try {
@@ -1221,7 +1262,7 @@ app.get("/api/invoices/:id/routes", async (request: any, reply) => {
 });
 
 app.post("/api/invoices/:id/select-route", async (request: any, reply) => {
-  if (!requireDemoMode(request, reply)) return;
+  if (!requireSimulation(request, reply)) return;
   const aggregate = aggregates.get(request.params.id);
   const quote = quotes.get(request.params.id);
   if (!aggregate || !quote) return reply.code(404).send(envelope(request.id, null, { error: "invoice or quote not found" }));
@@ -1236,7 +1277,7 @@ app.post("/api/invoices/:id/select-route", async (request: any, reply) => {
 });
 
 app.post("/api/invoices/:id/invalidate-best-route", async (request: any, reply) => {
-  if (!requireDemoMode(request, reply)) return;
+  if (!requireSimulation(request, reply)) return;
   const aggregate = aggregates.get(request.params.id);
   const quote = quotes.get(request.params.id);
   if (!aggregate || !quote) return reply.code(404).send(envelope(request.id, null, { error: "invoice or quote not found" }));
@@ -1252,7 +1293,7 @@ app.post("/api/invoices/:id/invalidate-best-route", async (request: any, reply) 
 });
 
 app.post("/api/invoices/:id/settle", async (request: any, reply) => {
-  if (!requireDemoMode(request, reply)) return;
+  if (!requireSimulation(request, reply)) return;
   const aggregate = aggregates.get(request.params.id);
   const quote = quotes.get(request.params.id);
   if (!aggregate || !quote) return reply.code(404).send(envelope(request.id, null, { error: "invoice or quote not found" }));
@@ -1281,7 +1322,7 @@ app.post("/api/invoices/:id/settle", async (request: any, reply) => {
 });
 
 app.post("/api/invoices/:id/refund", async (request: any, reply) => {
-  if (!requireDemoMode(request, reply)) return;
+  if (!requireSimulation(request, reply)) return;
   const aggregate = aggregates.get(request.params.id);
   if (!aggregate) return reply.code(404).send(envelope(request.id, null, { error: "invoice not found" }));
   const existing = refunds.get(aggregate.invoice.id);
@@ -1310,7 +1351,7 @@ app.post("/api/invoices/:id/refund", async (request: any, reply) => {
 });
 
 app.post("/api/payouts", async (request: any, reply) => {
-  if (!requireDemoMode(request, reply)) return;
+  if (!requireSimulation(request, reply)) return;
   const amountSats = parseSats(request.body?.amountSats);
   if (amountSats === null) return reply.code(400).send(envelope(request.id, null, { error: "amountSats must be a positive integer within the Bitcoin supply" }));
   const availableSats = liquidity.vtxoSats + liquidity.providerSats - liquidity.reservedSats;
@@ -1488,7 +1529,7 @@ app.get("/api/x402/resource", async (request: any, reply) => {
 });
 
 app.post("/api/x402/agent-pay", async (request: any, reply) => {
-  if (!requireDemoMode(request, reply)) return;
+  if (!requireSimulation(request, reply)) return;
   if (!proofSecret) return reply.code(503).send(envelope(request.id, null, { error: "Configure SATSLOOM_PROOF_SECRET to issue signed demo receipts" }));
   const invoiceId = typeof request.body?.invoiceId === "string" ? request.body.invoiceId : "";
   const aggregate = aggregates.get(invoiceId);

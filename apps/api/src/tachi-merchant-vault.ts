@@ -2,6 +2,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSy
 import { dirname, resolve } from "node:path";
 import { generateMnemonic } from "@tachibtc/taurus-wallet-aggregator";
 import { TachiSdkAdapter, type TachiAdapter } from "@satsloom/tachi-adapter";
+import { satsloomDataDir } from "./data-dir.ts";
 
 /**
  * The merchant's Tachi vault: one persistent vault for the demo merchant
@@ -45,7 +46,7 @@ export const MERCHANT_ID = "merchant-demo";
 export const TACHI_MERCHANT_VAULT_FILE_ENV = "SATSLOOM_TACHI_MERCHANT_VAULT_FILE";
 
 export function tachiMerchantVaultFile(): string {
-  return process.env[TACHI_MERCHANT_VAULT_FILE_ENV] ?? resolve(process.cwd(), ".data", "tachi-merchant-vault.json");
+  return process.env[TACHI_MERCHANT_VAULT_FILE_ENV] ?? resolve(satsloomDataDir(), "tachi-merchant-vault.json");
 }
 
 export type MerchantVault = {

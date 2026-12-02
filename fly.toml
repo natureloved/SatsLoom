@@ -1,0 +1,53 @@
+# SatsLoom API — Fly.io deployment.
+#
+# Deploy (needs a Fly account + `fly auth login`; see the runbook in
+# docs/signet-support-plan.md "Fly.io deployment"):
+#   fly launch --no-deploy            # first time only; accept this file
+#   fly volumes create satsloom-data --size 1 --region jnb
+#   fly secrets set SATSLOOM_ADMIN_TOKEN=<redacted> SATSLOOM_PROOF_SECRET=<redacted>
+#   fly deploy
+#   # one-off data migration (local .data/ onto the volume) + Vercel
+#   # rewrite: see the runbook in docs/signet-support-plan.md
+#
+# Secrets (never in this file): SATSLOOM_ADMIN_TOKEN, SATSLOOM_PROOF_SECRET.
+# The .data files migrated onto the volume contain vault mnemonics; they
+# are never committed and never printed.
+app = "satsloom-api"
+primary_region = "jnb" # Johannesburg, closest to Lagos; fallback at deploy time: lhr
+
+[build]
+  dockerfile = "Dockerfile.api"
+
+[env]
+  NODE_ENV = "production"
+  PORT = "3001"
+  SATSLOOM_DEMO_MODE = "false"
+  SATSLOOM_TACHI_FUND_ENABLED = "true"
+  SATSLOOM_DATA_FILE = "/app/data/satsloom.json"
+  WEB_ORIGIN = "https://satsloom.vercel.app"
+
+[mounts]
+  source = "satsloom-data"
+  destination = "/app/data"
+
+[[services]]
+  internal_port = 3001
+  protocol = "tcp"
+  auto_stop_machines = false
+  auto_start_machines = true
+  min_machines_running = 1
+
+  [[services.ports]]
+    handlers = ["http"]
+    port = 80
+
+  [[services.ports]]
+    handlers = ["tls", "http"]
+    port = 443
+
+  [[services.http_checks]]
+    interval = "30s"
+    timeout = "10s"
+    grace_period = "30s"
+    method = "GET"
+    path = "/api/health"

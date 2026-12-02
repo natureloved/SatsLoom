@@ -124,6 +124,8 @@ export function App() {
   const [status, setStatus] = useState<any>();
   /** The rail snapshot from /api/health. Separate from `status`, which describes the Tachi daemon. */
   const [health, setHealth] = useState<any>();
+  /** True when the API reports live Tachi settlement (Fly.io deployment or local live run). */
+  const tachiLive = health?.paymentExecution === "tachi-signet";
   const [settlement, setSettlement] = useState<any>();
   const [overview, setOverview] = useState<any>();
   const [liquidity, setLiquidity] = useState<any>();
@@ -1108,7 +1110,8 @@ export function App() {
           <div className="wrap hero-grid">
             <div className="hero-copy">
               <div className="chip rv">
-                <span className="dot"></span>SIMULATION · NO PAYMENT NETWORK CONNECTED
+                <span className="dot"></span>
+                {tachiLive ? "⬡ TACHI SETTLEMENT LIVE" : "SIMULATION · NO PAYMENT NETWORK CONNECTED"}
               </div>
               <h1 className="display">
                 <span className="scramble">{scramble1}</span>
@@ -1120,8 +1123,10 @@ export function App() {
                 pays L1 BTC into the merchant's Tachi vault and the API registers it as a VTXO.
                 Lightning checkout stays live as a second rail — a payment there is credited only
                 when the node reveals a preimage that hashes to the invoice's payment hash. The
-                The coins are testnet, and this hosted page has no payment network connected,
-                so nothing here settles live — run it locally to see a settlement that actually moved.
+                coins are testnet, and{" "}
+                {tachiLive
+                  ? "this page is connected to the live Tachi settlement API — invoices issued here settle for real on Bitcoin signet."
+                  : "this hosted page has no payment network connected, so nothing here settles live — run it locally to see a settlement that actually moved."}
               </p>
               <div className="cta-row rv d2">
                 <a className="btn primary" href="#selfhost">

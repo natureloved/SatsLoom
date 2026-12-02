@@ -324,3 +324,54 @@ Sun 2026-11-30, 14:29–14:48 UTC (15:29–15:48 WAT), through the product flow 
 | customer vault after | spendable **49,998 sats**: change VTXO `3879babd…` (44,999) + returned VTXO `f7705876…` (4,999) — both owned by the customer key. The funding mapping was re-recorded to the change VTXO after the payment, and the merchant's return landed as a second spendable VTXO. One top-up now funds payments until its balance runs out. |
 
 **What went wrong on the way:** nothing was lost. The top-up's L1 confirmation took ~12 minutes (signet was slow) and the daemon scan lagged the confirming block by ~4 minutes; the API's mempool.space poll worked this run, so the top-up completed on its own with no rescue. The payment and the merchant spend each committed in seconds.
+
+## Live mode + Fly.io deployment (2026-12-01)
+
+The public site could not issue an invoice: `https://satsloom.vercel.app/api/*` returned Vercel 404, because `vercel.json` routed `/api/*` to an `api` service Vercel never executes. The fix is two parts — a live-mode split in the API, and a real deployment for it.
+
+### The live-mode split
+
+`requireDemoMode` used to gate *every* invoice/checkout route, so turning demo mode off would 503 the whole invoice surface. It is now `requireSimulation`, gating only the simulation-only routes (simulate-payment, simulated settle/refund/payouts, route selection, x402 demo receipts) — those answer 503 in production, even to the admin token. Real routes work when live-configured:
+
+- `POST /api/invoices` and `POST /api/checkout/session` create real invoices, labelled `simulation: false` (`invoiceView` too). They are the only writes that do not need the admin token in production: they move no money, they are rate-limited, and the public site issues invoices from the browser, where no token exists.
+- The Tachi routes (fund, merchant vault, pay-vault, pay-instant, top-up) keep working in production and stay admin-gated — they spend or watch funds.
+- `GET /api/health` reports `paymentExecution: "tachi-signet"` when the fund flow is enabled (the Lightning rail is a fixture — no LND node is configured — so live settlement is the Tachi flows only), plus a `tachi` block with the enabled flag, network, and routes. It never claims a Lightning rail that is not configured.
+- Verified by `apps/api/src/live-mode.test.ts` (production env via dynamic import): real invoice + checkout session return `simulation: false`; all seven simulation routes return the same 503; health reports `tachi-signet`; Tachi routes stay admin-gated (401 without a token).
+
+### Customer wallet connect
+
+PayVaultCheckout now offers **Connect Xverse** (sats-connect v4: `request("getAccounts")` / `request("sendTransfer")`, signet network) and **Connect UniSat** (`window.unisat`), so a visitor pays the exact deposit from their own signet wallet in one click; the existing watcher confirms it. If neither wallet is installed the section shows install links, and the manual address + amount stays as the fallback. Rules enforced in `apps/web/src/lib/wallet.ts` (13 tests, mocked providers): keys never leave the wallet; the site never asks for, accepts, or handles a mnemonic/seed/private key; only tb1… (signet) payment addresses are accepted, so a mainnet wallet fails loudly instead of sending real funds. The instant path still pays from the server-side demo customer vault — a visitor cannot connect their own Tachi vault to it, because that would need their vault mnemonic.
+
+### Deployment: API on Fly.io, web on Vercel
+
+`fly.toml` (app `satsloom-api`, region `jnb`, fallback `lhr`): Docker image from `Dockerfile.api`, 1 GB volume `satsloom-data` at `/app/data`, HTTP health check on `/api/health`, `auto_stop_machines = false`, `min_machines_running = 1`. Env in the file: `NODE_ENV=production`, `PORT=3001`, `SATSLOOM_DEMO_MODE=false`, `SATSLOOM_TACHI_FUND_ENABLED=true`, `SATSLOOM_DATA_FILE=/app/data/satsloom.json`, `WEB_ORIGIN=https://satsloom.vercel.app`. Secrets via `fly secrets set` only: `SATSLOOM_ADMIN_TOKEN`, `SATSLOOM_PROOF_SECRET`.
+
+**Persistence — the volume covers everything.** All server-persisted state defaults under one directory (`apps/api/src/data-dir.ts`: `SATSLOOM_DATA_DIR`, else the directory of `SATSLOOM_DATA_FILE`, else `./.data`), so pointing the store at `/app/data/satsloom.json` puts the merchant/customer vaults, fund jobs, and payment records on the volume too — no per-path variables needed (the individual `SATSLOOM_TACHI_*` overrides still work). Before this change the five Tachi paths defaulted to a working-directory `.data/` that a container restart would wipe; the audit that found it is recorded in the deployment notes above.
+
+**`.dockerignore` fix:** `apps/api/.data/` is now excluded. Before, `COPY apps/api/` baked the local mode-600 vault/job files — mnemonics included — into the image. Treat any image built from this tree before the fix as containing those mnemonics.
+
+### Runbook (deploy)
+
+Prerequisites: a Fly.io account and `fly auth login`. The app name `satsloom-api` (hostname `https://satsloom-api.fly.dev`) is assumed free — if `fly launch` reports it taken, pick a new name and update `fly.toml`, the Vercel rewrite below, and this section.
+
+```sh
+fly launch --no-deploy            # first time only; accepts fly.toml
+fly volumes create satsloom-data --size 1 --region jnb
+fly secrets set SATSLOOM_ADMIN_TOKEN=<redacted> SATSLOOM_PROOF_SECRET=<redacted>
+fly deploy
+curl -s https://satsloom-api.fly.dev/api/health   # paymentExecution: "tachi-signet"
+```
+
+**One-off data migration** — the local `apps/api/.data/` (merchant vault, customer vault, fund job `8cf6303e-…`, payment records; 156K) must land on the volume, or the deployment starts fresh (new vaults, new fund job; top-ups fail until a new fund job completes). Copy it over `fly ssh` in base64 chunks (the files contain mnemonics — never print them, never commit them):
+
+```sh
+# on this VM: tar + base64 the local .data, split into chunks, and write
+# them through `fly ssh console` into /app/data/ (merchant/customer vault
+# files, tachi-fund-jobs/, tachi-payments/, tachi-instant-payments/).
+# Verify with sha256 on the machine, then restart the app:
+fly apps restart satsloom-api
+```
+
+**Vercel rewrite (HELD — apply only after the Fly hostname is confirmed):** in `vercel.json`, replace the `/api/*` service destination with `{"source": "/api/(.*)", "destination": "https://satsloom-api.fly.dev/api/$1"}` and remove the `services.api` block (keep `services.web`). The web code calls same-origin `/api/...`, so no web change is needed. Verify after deploy: `curl -s https://satsloom.vercel.app/api/health` must return the API envelope, not Vercel 404; create an invoice from the public site and confirm `simulation: false`.
+
+**Still open:** starting a pay-vault watcher (`POST /api/tachi/invoices/:id/pay-vault`) needs the admin token, so a random visitor cannot start a payment on their own — the operator pastes the token in the checkout today. The intent spends nothing (it only watches and registers), so making it public like invoice creation is a small follow-up — it changes the security posture, so it needs an explicit go-ahead.

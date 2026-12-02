@@ -8,6 +8,7 @@ import {
   isDepositConsumed,
   markDepositConsumed,
 } from "./tachi-merchant-vault.ts";
+import { satsloomDataDir } from "./data-dir.ts";
 import type { TachiAdapter } from "@satsloom/tachi-adapter";
 
 /**
@@ -131,7 +132,7 @@ const payments = new Map<string, PaymentEntry>();
 export const TACHI_PAY_VAULT_PAYMENTS_DIR_ENV = "SATSLOOM_TACHI_PAY_VAULT_PAYMENTS_DIR";
 
 export function tachiPayVaultPaymentsDir(): string {
-  return process.env[TACHI_PAY_VAULT_PAYMENTS_DIR_ENV] ?? resolve(process.cwd(), ".data", "tachi-payments");
+  return process.env[TACHI_PAY_VAULT_PAYMENTS_DIR_ENV] ?? resolve(satsloomDataDir(), "tachi-payments");
 }
 
 type PersistedPayVaultPayment = { version: 1; payment: TachiPayVaultPayment; priorVtxoIds: string[] | null };

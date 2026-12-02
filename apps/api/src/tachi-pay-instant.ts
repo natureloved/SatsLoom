@@ -8,6 +8,7 @@ import {
   setCustomerVaultFunding,
 } from "./tachi-customer-vault.ts";
 import { getMerchantVault, getMerchantVaultRuntime } from "./tachi-merchant-vault.ts";
+import { satsloomDataDir } from "./data-dir.ts";
 
 /**
  * Instant invoice settlement: the demo customer vault pays the invoice with
@@ -104,7 +105,7 @@ const payments = new Map<string, PaymentEntry>();
 export const TACHI_PAY_INSTANT_PAYMENTS_DIR_ENV = "SATSLOOM_TACHI_INSTANT_PAYMENTS_DIR";
 
 export function tachiPayInstantPaymentsDir(): string {
-  return process.env[TACHI_PAY_INSTANT_PAYMENTS_DIR_ENV] ?? resolve(process.cwd(), ".data", "tachi-instant-payments");
+  return process.env[TACHI_PAY_INSTANT_PAYMENTS_DIR_ENV] ?? resolve(satsloomDataDir(), "tachi-instant-payments");
 }
 
 type PersistedPayInstantPayment = { version: 1; payment: TachiPayInstantPayment };
