@@ -26,7 +26,7 @@ Instant settlement pays the merchant's x-only key: the merchant VTXO a transfer 
 - Demo lifecycle transitions (`CREATED` → `QUOTED` → `PAYMENT_CONFIRMED` → `SETTLED`).
 - Demo x402 sandbox with HMAC-signed `SatsLoom-Demo` receipts.
 
-**Live mode** (`SATSLOOM_DEMO_MODE=false` + `NODE_ENV=production`, the Fly.io deployment): invoice creation and checkout sessions work and are labelled `simulation: false`; every simulation-only route answers 503, even to the admin token. Demo mode keeps the simulation surface alongside the live routes.
+**Live mode** (`SATSLOOM_DEMO_MODE=false` + `NODE_ENV=production`, the production deployment): invoice creation and checkout sessions work and are labelled `simulation: false`; every simulation-only route answers 503, even to the admin token. Demo mode keeps the simulation surface alongside the live routes.
 
 ## Networks
 
@@ -43,7 +43,9 @@ Signet coins have no value. Every surface that reports a rail as live says so.
 
 ## Deployment (live)
 
-The API is deployed on Fly.io (`fly.toml`, app `satsloom-api`, region `jnb`): a long-lived process with a 1 GB volume at `/app/data` holding the JSON store and all Tachi records (merchant/customer vaults, fund jobs, payment records — see `apps/api/src/data-dir.ts`). The web bundle stays on Vercel; once the Fly hostname is confirmed, `vercel.json` rewrites `/api/(.*)` to the Fly host so the site keeps calling same-origin `/api/...`. Until then the rewrite is held — the public site's `/api/*` paths return Vercel 404.
+The API is deployed on the Instabox machine (host `rastadev`, behind its tunnel): a long-lived Node process on port 3101, with the JSON store and all Tachi records (merchant/customer vaults, fund jobs, payment records — see `apps/api/src/data-dir.ts`) on the machine's disk. The web bundle stays on Vercel; once the tunnel hostname is confirmed, `vercel.json` rewrites `/api/(.*)` to the API's public tunnel URL so the site keeps calling same-origin `/api/...`. Until then the rewrite is held — the public site's `/api/*` paths return Vercel 404.
+
+**Availability — the machine sleeps.** The machine suspends after 30 minutes idle (and at most 8 hours per run), so while it sleeps the public API is unreachable and the site reports no rail configured. Nothing is lost — all state is on the machine's disk, so resuming the machine and restarting the API brings it back. A permanently-on host (Oracle Cloud Always Free, Fly.io) would remove the downtime. `fly.toml` is kept in the repo as the Fly.io alternative, currently unused.
 
 Live settlement on the deployment is the Tachi flows only (instant transfer + pay-to-vault on Bitcoin signet). The Lightning rows in the table below are the capability when an LND node is configured, proven by the two-node proof — the deployed API runs the fixture rail and has no node. `GET /api/health` reports `paymentExecution: "tachi-signet"`.
 
@@ -53,7 +55,7 @@ Live settlement on the deployment is the Tachi flows only (instant transfer + pa
 | **Instant Settlement (Tachi)** | ✅ Live | `POST /api/tachi/invoices/:id/pay-instant` → owner-signed transfer committed in seconds; merchant VTXO owned by the merchant's x-only key |
 | **Customer Wallet Connect** | ✅ Live | PayVaultCheckout: Xverse (sats-connect) + UniSat pay the exact deposit from the visitor's own signet wallet; keys never leave the wallet; no mnemonic handling |
 | **Live Mode (demo split)** | ✅ Live | `SATSLOOM_DEMO_MODE=false` + `NODE_ENV=production`: real invoices (`simulation: false`), simulation-only routes 503; see `apps/api/src/live-mode.test.ts` |
-| **API Deployment (Fly.io)** | ✅ Live | `fly.toml` + 1 GB volume at `/app/data`; health check on `/api/health` |
+| **API Deployment (Instabox machine)** | ✅ Live | Long-lived Node process on port 3101, state on the machine's disk; health check on `/api/health` |
 | **BOLT11 Codec** | ✅ Live | Spec vectors reproduced byte-for-byte in `packages/bolt11/src/index.test.ts` |
 | **Signet Lightning Invoices** | Implemented — needs a node | `POST /api/live/invoices` → `lntbs…` when `SATSLOOM_RAIL=lnd` is configured; the deployed API runs the fixture rail |
 | **Payment Detection & Proof** | ✅ Live | `verifyPayment()`: `sha256(preimage) == paymentHash` |
@@ -64,7 +66,7 @@ Live settlement on the deployment is the Tachi flows only (instant transfer + pa
 | **Tachi Cooperative Transfer** | ⚠️ Partial | User-signed and verified; needs 5-of-7 validator cosignatures, which the spike does not obtain |
 | **Route Scoring** | Hybrid | Scored from active rail liquidity; single route |
 | **Simulated Lifecycle** | Demo-gated | Simulation-only routes 503 in production; available in demo mode |
-| **Production Persistence** | Live on Fly.io | JSON store + Tachi records on the 1 GB Fly volume; single-process local JSON (no Postgres yet) |
+| **Production Persistence** | Live on the Instabox machine | JSON store + Tachi records on the machine's disk; single-process local JSON (no Postgres yet) |
 | **Multi-tenant Auth / KMS** | Future Roadmap | Planned for production scale (see `docs/live-product-plan.md`) |
 
 ## Local Run
