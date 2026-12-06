@@ -43,7 +43,7 @@ Signet coins have no value. Every surface that reports a rail as live says so.
 
 ## Deployment (live)
 
-The API is deployed on the Instabox machine (host `rastadev`, behind its tunnel): a long-lived Node process on port 3101, with the JSON store and all Tachi records (merchant/customer vaults, fund jobs, payment records — see `apps/api/src/data-dir.ts`) on the machine's disk. The web bundle stays on Vercel; once the tunnel hostname is confirmed, `vercel.json` rewrites `/api/(.*)` to the API's public tunnel URL so the site keeps calling same-origin `/api/...`. Until then the rewrite is held — the public site's `/api/*` paths return Vercel 404.
+The API is deployed on the Instabox machine (host `rastadev`, behind its tunnel): a long-lived Node process on port 3101, with the JSON store and all Tachi records (merchant/customer vaults, fund jobs, payment records — see `apps/api/src/data-dir.ts`) on the machine's disk. The web bundle stays on Vercel; `apps/web/vercel.json` rewrites `/api/(.*)` to the API's public tunnel URL so the site keeps calling same-origin `/api/...`. (The rewrite must live in `apps/web` — that is the Vercel project's Root Directory, and a `vercel.json` at the repo root is never read.)
 
 **Availability — the machine sleeps.** The machine suspends after 30 minutes idle (and at most 8 hours per run), so while it sleeps the public API is unreachable and the site reports no rail configured. Nothing is lost — all state is on the machine's disk, so resuming the machine and restarting the API brings it back. A permanently-on host (Oracle Cloud Always Free, Fly.io) would remove the downtime. `fly.toml` is kept in the repo as the Fly.io alternative, currently unused.
 

@@ -1,0 +1,1 @@
+{"$schema":"https://openapi.vercel.sh/vercel.json","rewrites":[{"destination":"https://courts-timer-agriculture-coal.trycloudflare.com/api/$1","source":"/api/(.*)"}]}

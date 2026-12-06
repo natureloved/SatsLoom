@@ -101,13 +101,13 @@ This is deliberate and stays visible. The simulation and live paths run side by 
 
 ## Deployment
 
-The API is a long-lived process with a persistent volume — it does **not** run on Vercel. `vercel.json` used to route `/api/*` to an `api` service, but Vercel never executes that service, so every `/api/*` path on the public site returned 404 until the API was deployed separately (see `docs/signet-support-plan.md`).
+The API is a long-lived process with a persistent volume — it does **not** run on Vercel. A `vercel.json` at the repo root used to route `/api/*` to an `api` service, but the Vercel project's Root Directory is `apps/web`, so Vercel never read that file at all and every `/api/*` path on the public site returned 404 until the API was deployed separately (see `docs/signet-support-plan.md`). The rewrite now lives in `apps/web/vercel.json`, the only place Vercel reads it from.
 
 **API on the Instabox machine** (host `rastadev`, behind its tunnel): the API runs as a long-lived Node process on port 3101, with all server-persisted state under the `.data/` directory on the machine's disk (see `apps/api/src/data-dir.ts`) — the merchant/customer vaults, fund jobs, and payment records. Secrets live in a mode-600 env file on the machine (`SATSLOOM_ADMIN_TOKEN`, `SATSLOOM_PROOF_SECRET`); the local `.data/` files are migrated onto the machine once, per the runbook in `docs/signet-support-plan.md`. `.dockerignore` excludes `apps/api/.data/`, so vault mnemonics are never baked into an image. `fly.toml` is kept in the repo as the Fly.io alternative, currently unused.
 
 **Availability — the machine sleeps.** The machine suspends after 30 minutes idle (and at most 8 hours per run), so while it sleeps the public API is unreachable and the site reports no rail configured. Nothing is lost — all state is on the machine's disk, so resuming the machine and restarting the API brings it back. A permanently-on host (Oracle Cloud Always Free, Fly.io) would remove the downtime.
 
-**Web on Vercel** (static bundle, `apps/web`): once the tunnel hostname is confirmed, `vercel.json` rewrites `/api/(.*)` to the API's public tunnel URL (`/api/$1`), so the site keeps calling same-origin `/api/...` with no code change. Until then the rewrite is held — do not apply it against an unconfirmed hostname.
+**Web on Vercel** (static bundle, `apps/web`): `apps/web/vercel.json` rewrites `/api/(.*)` to the API's public tunnel URL (`/api/$1`), so the site keeps calling same-origin `/api/...` with no code change. The rewrite must live in `apps/web` because that is the project's Root Directory — a `vercel.json` at the repo root is never read by Vercel.
 
 Locally the same API module listens on a port, so `npm run dev` gets the invoice watcher, the pay-to-vault watcher, and the fixture rail. Any `.env` variable that must be visible to the serverless functions has to be set in Vercel — the local `.env` file that backs `.env.example` is not shipped to the Function.
 
