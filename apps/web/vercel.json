@@ -1,1 +1,1 @@
-{"$schema":"https://openapi.vercel.sh/vercel.json","rewrites":[{"destination":"https://established-bit-classified-offices.trycloudflare.com/api/$1","source":"/api/(.*)"}]}
+{"$schema":"https://openapi.vercel.sh/vercel.json","rewrites":[{"destination":"https://cope-laugh-following-insight.trycloudflare.com/api/$1","source":"/api/(.*)"}]}
