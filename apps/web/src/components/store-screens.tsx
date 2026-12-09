@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { apiFetch, operatorHeaders } from "../lib/api";
 import { formatFiat, formatSats } from "../lib/payment-label";
+import { EmptyNote } from "./motifs";
 
 type Currency = "sats" | "USD" | "NGN";
 
@@ -127,7 +128,7 @@ export function PaymentLinksScreen({ currency }: { currency: Currency }) {
           <label>Note<input value={note} onChange={(event) => setNote(event.target.value)} /></label>
           <button type="submit" className="mc-primary" disabled={busy}>{busy ? "Saving…" : "Create link"}</button>
         </form>
-        {links.length === 0 ? <p className="mc-muted">No links yet.</p> : (
+        {links.length === 0 ? <EmptyNote>No links yet.</EmptyNote> : (
           <ul className="mc-list">
             {links.map((link) => (
               <li key={link.id}>
@@ -228,7 +229,7 @@ export function PayoutsScreen() {
         </form>
         <p className="mc-muted">A public key (64 hex characters) is a Tachi transfer on signet. A Bitcoin address is not paid from here — that needs a quorum signature this service does not do.</p>
         <h3>History</h3>
-        {rows.length === 0 ? <p className="mc-muted">No withdrawals yet.</p> : (
+        {rows.length === 0 ? <EmptyNote>No withdrawals yet.</EmptyNote> : (
           <table className="mc-table">
             <thead><tr><th>Amount</th><th>To</th><th>Status</th></tr></thead>
             <tbody>

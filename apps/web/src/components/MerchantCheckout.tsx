@@ -1,7 +1,9 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import QRCode from "qrcode";
 import { apiBase, apiFetch, parseCheckoutHash } from "../lib/api";
 import { formatFiat, formatSats, paymentLabel } from "../lib/payment-label";
+import { Logo } from "./Logo";
+import { CountdownRing, SettledKnot } from "./motifs";
 import {
   buildDepositRecipients,
   connectUniSat,
@@ -98,7 +100,7 @@ export function MerchantCheckout() {
     const payload = address
       ? `bitcoin:${address}?amount=${btcAmount(invoice.amountSats)}`
       : `${window.location.origin}/#checkout/${invoice.id}`;
-    QRCode.toCanvas(canvas, payload, { width: 220, margin: 1, color: { dark: "#17130A", light: "#FFFFFF" } }).catch(() => {});
+    QRCode.toCanvas(canvas, payload, { width: 220, margin: 1, color: { dark: "#16121C", light: "#FFFFFF" } }).catch(() => {});
   }, [address, invoice?.id, invoice?.amountSats]);
 
   const pay = async () => {
@@ -177,14 +179,22 @@ export function MerchantCheckout() {
   const label = paymentLabel(invoice?.merchantStatus);
   const done = invoice?.merchantStatus === "Settled" || invoice?.merchantStatus === "Refunded";
   const clock = `${String(Math.floor(remaining / 60)).padStart(2, "0")}:${String(remaining % 60).padStart(2, "0")}`;
+  const spanRef = useRef(0);
+  if (remaining > spanRef.current) spanRef.current = remaining;
+  const pendingSeen = useRef(false);
+  if (invoice && !done) pendingSeen.current = true;
+  const clockLabel = remaining > 0 ? `${clock} remaining` : "Expired";
 
   return (
-    <div className="co-page">
+    <div className="loom co-page">
       <main className="co-card">
         {error && <p className="co-error" role="alert">{error}</p>}
         {invoice && (
           <>
-            <p className="co-store">{invoice.storeName || "SatsLoom"}</p>
+            <div className="co-brandline">
+              <Logo size={28} />
+              <p className="co-store">{invoice.storeName || "SatsLoom"}</p>
+            </div>
             {invoice.sandbox && <p className="co-test">Test payment. No bitcoin moves.</p>}
             {invoice.pricing && invoice.pricing.currency !== "sats" && (
               <p className="co-amount">{formatFiat(invoice.pricing.currency, invoice.pricing.amount)}</p>
@@ -198,27 +208,28 @@ export function MerchantCheckout() {
             {invoice.memo && <p className="co-memo">{invoice.memo}</p>}
             <p className="co-status-line">
               <span className={`pay-label pay-${(invoice.merchantStatus || "new").toLowerCase()}`}>{label}</span>
-              {!done && <span className="co-clock">{remaining > 0 ? clock : "Expired"}</span>}
+              {!done && <CountdownRing remaining={remaining} total={Math.max(spanRef.current, remaining, 1)} label={clockLabel} />}
             </p>
             {done ? (
-              <section className="co-receipt">
+              <section className={pendingSeen.current ? "co-receipt is-on" : "co-receipt"}>
+                <SettledKnot />
                 <h2>{label}</h2>
                 {invoice.redirectUrl && redirectLeft !== null && <p>Returning to the store in {redirectLeft}s.</p>}
               </section>
             ) : invoice.sandbox ? (
               <>
-                <canvas id="pay-qr" aria-label="Payment QR" />
+                <div className="qr-loom"><canvas id="pay-qr" aria-label="Payment QR" /></div>
                 <button type="button" className="co-primary" disabled={busy} onClick={testPay}>{busy ? "Marking…" : "Mark as paid (test)"}</button>
               </>
             ) : (
               <>
-                <canvas id="pay-qr" aria-label="Payment QR" />
+                <div className="qr-loom"><canvas id="pay-qr" aria-label="Payment QR" /></div>
                 <div className="co-choice">
                   <button type="button" className="co-primary" disabled={busy} onClick={pay}>{busy ? "Paying…" : "Pay from my wallet"}</button>
                   <p>Send this amount from Xverse or UniSat.</p>
                 </div>
                 <div className="co-choice">
-                  <button type="button" className="co-text" disabled={busy} onClick={payInstant}>Pay instantly with Tachi</button>
+                  <button type="button" className="co-secondary" disabled={busy} onClick={payInstant}>Pay instantly with Tachi</button>
                   <p>Uses the store’s funded vault. Confirms in seconds.</p>
                 </div>
               </>

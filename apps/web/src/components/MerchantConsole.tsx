@@ -1,8 +1,10 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import QRCode from "qrcode";
 import { apiFetch, operatorHeaders, operatorToken, setOperatorToken } from "../lib/api";
 import { formatFiat, formatSats, paymentLabel } from "../lib/payment-label";
 import type { ConsoleSection } from "../lib/routes";
+import { Logo } from "./Logo";
+import { EmptyNote, WeaveMeter } from "./motifs";
 import { DeveloperScreen, PaymentLinksScreen, PayoutsScreen } from "./store-screens";
 import { ThemeToggle, useTheme } from "./ThemeProvider";
 
@@ -41,6 +43,7 @@ const NAV: Array<{ href: string; id: ConsoleSection; label: string }> = [
   { href: "#links", id: "links", label: "Payment links" },
   { href: "#payouts", id: "payouts", label: "Payouts" },
   { href: "#settings", id: "settings", label: "Settings" },
+  { href: "#developer", id: "developer", label: "API keys" },
 ];
 
 function amountLabel(row: { amountSats: string; pricing?: { currency: string; amount: string } | null }): string {
@@ -82,6 +85,8 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
   const [issuedLink, setIssuedLink] = useState("");
   const [tokenDraft, setTokenDraft] = useState(operatorToken());
   const [settings, setSettings] = useState<StoreSettings>({ currency: "sats", sandbox: false });
+  const seen = useRef<Map<string, string> | null>(null);
+  const [fresh, setFresh] = useState<string[]>([]);
 
   const load = async (search = query, filter = status) => {
     const headers = operatorHeaders();
@@ -106,6 +111,24 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
   };
 
   useEffect(() => {
+    const nextFresh: string[] = [];
+    if (seen.current) {
+      for (const row of invoices) {
+        const prev = seen.current.get(row.id);
+        if (prev && prev !== "Settled" && row.merchantStatus === "Settled") nextFresh.push(row.id);
+        if (!prev && row.merchantStatus === "Settled") nextFresh.push(row.id);
+      }
+    }
+    const map = new Map<string, string>();
+    for (const row of invoices) map.set(row.id, row.merchantStatus);
+    seen.current = map;
+    if (nextFresh.length === 0) return;
+    setFresh(nextFresh);
+    const id = window.setTimeout(() => setFresh([]), 700);
+    return () => window.clearTimeout(id);
+  }, [invoices]);
+
+  useEffect(() => {
     const search = section === "invoices" ? query : "";
     const filter = section === "invoices" ? status : "";
     const handle = window.setTimeout(() => {
@@ -117,7 +140,7 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
   useEffect(() => {
     const canvas = document.getElementById("issue-qr") as HTMLCanvasElement | null;
     if (!canvas || !issuedLink) return;
-    QRCode.toCanvas(canvas, issuedLink, { width: 160, margin: 1, color: { dark: "#17130A", light: "#FFFFFF" } }).catch(() => {});
+    QRCode.toCanvas(canvas, issuedLink, { width: 160, margin: 1, color: { dark: "#16121C", light: "#FFFFFF" } }).catch(() => {});
   }, [issuedLink]);
 
   const openDetail = async (id: string) => {
@@ -201,18 +224,29 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
   const recent = invoices.slice(0, 5);
   const priceUnit = settings.currency === "USD" ? "US dollars" : settings.currency === "NGN" ? "naira" : "sats";
 
+  const paidSats = Number(overview?.revenueSats ?? overview?.settledSats ?? 0);
+  const waitingSats = Number(overview?.pendingSats ?? 0);
+
   return (
-    <div className="mc-page">
+    <div className="loom mc-page">
+      <a className="skip" href="#console-main">Skip to content</a>
+      <aside className="loom-rail">
+        <a className="loom-brand" href="#/">
+          <Logo size={32} />
+          <span>SatsLoom</span>
+        </a>
+        <nav className="mc-nav" aria-label="Merchant">
+          {NAV.map((item) => (
+            <a key={item.id} href={item.href} aria-current={section === item.id ? "page" : undefined}>{item.label}</a>
+          ))}
+        </nav>
+        <a className="rail-pos" href="#pos">Point of sale</a>
+      </aside>
+      <div className="loom-main" id="console-main">
       <header className="mc-top">
-        <a className="lp-mark" href="#/">SATS<b>LOOM</b></a>
         <strong className="mc-store">{store}</strong>
         <ThemeToggle theme={theme} onToggle={toggle} />
       </header>
-      <nav className="mc-nav" aria-label="Merchant">
-        {NAV.map((item) => (
-          <a key={item.id} href={item.href} aria-current={section === item.id ? "page" : undefined}>{item.label}</a>
-        ))}
-      </nav>
       {settings.sandbox && <p className="mc-banner">Test mode. No bitcoin moves.</p>}
 
       {error && section !== "links" && section !== "payouts" && section !== "developer" && <p className="mc-error" role="alert">{error}</p>}
@@ -220,35 +254,38 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
 
       {section === "dashboard" && (
         <main className="mc-narrow">
-          <section className="mc-stats" aria-label="Store totals">
-            <article>
-              <span>Balance</span>
+          <section className="stat-band" aria-label="Store totals">
+            <div className="stat-lead">
               {vault?.spendableSats != null ? (
                 <>
+                  <span>Balance</span>
                   <strong>{formatSats(vault.spendableSats)}</strong>
                   <small>sats in your vault</small>
                 </>
               ) : (
-                <a className="mc-vault-empty" href="#settings">Connect your vault in Settings</a>
+                <>
+                  <span>Paid</span>
+                  <strong>{formatSats(overview?.revenueSats ?? overview?.settledSats)}</strong>
+                  <small>sats settled</small>
+                  <a className="mc-vault-empty" href="#settings">Connect your vault in Settings</a>
+                </>
               )}
-            </article>
-            <article>
-              <span>Paid</span>
-              <strong>{formatSats(overview?.revenueSats ?? overview?.settledSats)}</strong>
-              <small>{overview?.settledCount ?? 0} invoices</small>
-            </article>
-            <article>
-              <span>Waiting</span>
-              <strong>{formatSats(overview?.pendingSats)}</strong>
-              <small>{overview?.pendingCount ?? 0} open</small>
-            </article>
+            </div>
+            <div className="stat-side">
+              {vault?.spendableSats != null && (
+                <p><span>Paid</span><strong>{formatSats(overview?.revenueSats ?? overview?.settledSats)}</strong></p>
+              )}
+              <p><span>Waiting</span><strong>{formatSats(overview?.pendingSats)}</strong></p>
+              <WeaveMeter paid={Number.isFinite(paidSats) ? paidSats : 0} waiting={Number.isFinite(waitingSats) ? waitingSats : 0} />
+              <small>{overview?.settledCount ?? 0} settled · {overview?.pendingCount ?? 0} open</small>
+            </div>
           </section>
           <section className="mc-panel">
             <div className="mc-panel-head">
               <h2>Recent invoices</h2>
               <span className="mc-links"><a href="#pos">Point of sale</a><a href="#invoices">View all</a></span>
             </div>
-            <InvoiceTable rows={recent} onOpen={openDetail} empty="No invoices yet." />
+            <InvoiceTable rows={recent} onOpen={openDetail} empty="No invoices yet." fresh={fresh} />
           </section>
         </main>
       )}
@@ -276,7 +313,7 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
                   <p>Checkout link</p>
                   <code>{issuedLink}</code>
                   <button type="button" onClick={() => navigator.clipboard.writeText(issuedLink)}>Copy</button>
-                  <canvas id="issue-qr" aria-label="Checkout QR" />
+                  <div className="qr-loom"><canvas id="issue-qr" aria-label="Checkout QR" /></div>
                 </div>
               )}
               <div className="mc-filters">
@@ -285,7 +322,7 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
                   {FILTERS.map((item) => <option key={item.label} value={item.value}>{item.label}</option>)}
                 </select>
               </div>
-              <InvoiceTable rows={invoices} onOpen={openDetail} empty="No invoices match." />
+              <InvoiceTable rows={invoices} onOpen={openDetail} empty="No invoices match." fresh={fresh} />
             </section>
           )}
           {detail && (
@@ -365,12 +402,13 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
       {section === "links" && <PaymentLinksScreen currency={settings.currency || "sats"} />}
       {section === "payouts" && <PayoutsScreen />}
       {section === "developer" && <DeveloperScreen />}
+      </div>
     </div>
   );
 }
 
-function InvoiceTable({ rows, onOpen, empty }: { rows: InvoiceRow[]; onOpen: (id: string) => void; empty: string }) {
-  if (rows.length === 0) return <p className="mc-muted">{empty}</p>;
+function InvoiceTable({ rows, onOpen, empty, fresh = [] }: { rows: InvoiceRow[]; onOpen: (id: string) => void; empty: string; fresh?: string[] }) {
+  if (rows.length === 0) return <EmptyNote>{empty}</EmptyNote>;
   return (
     <table className="mc-table">
       <thead>
@@ -378,13 +416,19 @@ function InvoiceTable({ rows, onOpen, empty }: { rows: InvoiceRow[]; onOpen: (id
       </thead>
       <tbody>
         {rows.map((row) => (
-          <tr key={row.id} tabIndex={0} onClick={() => { window.location.hash = "invoices"; onOpen(row.id); }} onKeyDown={(event) => {
-            if (event.key === "Enter") onOpen(row.id);
-          }}>
+          <tr
+            key={row.id}
+            className={fresh.includes(row.id) ? "is-weaving" : undefined}
+            tabIndex={0}
+            onClick={() => { window.location.hash = "invoices"; onOpen(row.id); }}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") onOpen(row.id);
+            }}
+          >
             <td>{row.orderId || "—"}</td>
             <td>{row.memo || "—"}</td>
-            <td>{amountLabel(row)}</td>
-            <td>{paymentLabel(row.merchantStatus)}</td>
+            <td className="num">{amountLabel(row)}</td>
+            <td><span className={`pay-label pay-${(row.merchantStatus || "new").toLowerCase()}`}>{paymentLabel(row.merchantStatus)}</span></td>
           </tr>
         ))}
       </tbody>
