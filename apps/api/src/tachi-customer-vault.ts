@@ -2,6 +2,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSy
 import { dirname, join, resolve } from "node:path";
 import { TachiSdkAdapter, type TachiAdapter } from "@satsloom/tachi-adapter";
 import { satsloomDataDir } from "./data-dir.ts";
+import { scheduleDurableSync } from "./durable-sync.ts";
 import { tachiFundJobsDir } from "./tachi-fund.ts";
 
 /**
@@ -151,6 +152,7 @@ function persist(required: boolean): void {
     writeFileSync(tmp, `${JSON.stringify(record, null, 2)}\n`, "utf8");
     chmodSync(tmp, 0o600);
     renameSync(tmp, file);
+    scheduleDurableSync();
   } catch (error) {
     if (required) throw error;
     console.error("[tachi-customer-vault] failed to persist customer vault:", error instanceof Error ? error.message : String(error));

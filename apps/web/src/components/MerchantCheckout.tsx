@@ -1,0 +1,209 @@
+import React, { useEffect, useState } from "react";
+import QRCode from "qrcode";
+import { apiBase, apiFetch, parseCheckoutHash } from "../lib/api";
+import { formatSats, paymentLabel } from "../lib/payment-label";
+import {
+  buildDepositRecipients,
+  connectUniSat,
+  detectWallets,
+  payWithUniSat,
+  walletErrorMessage,
+  type UniSatLike,
+} from "../lib/wallet";
+
+type InvoiceView = {
+  id: string;
+  amountSats: string;
+  memo?: string;
+  orderId?: string;
+  redirectUrl?: string;
+  storeName?: string;
+  expiresAt: string;
+  merchantStatus: string;
+  settlement?: { txid?: string; explorerUrl?: string; bitcoinExplorerUrl?: string; vtxoId?: string } | null;
+};
+
+function btcAmount(sats: string): string {
+  const n = Number(sats);
+  return Number.isFinite(n) ? (n / 100_000_000).toFixed(8) : "0";
+}
+
+export function MerchantCheckout() {
+  const route = parseCheckoutHash();
+  const [invoice, setInvoice] = useState<InvoiceView | null>(null);
+  const [error, setError] = useState("");
+  const [payError, setPayError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [remaining, setRemaining] = useState(0);
+  const [address, setAddress] = useState("");
+  const [redirectLeft, setRedirectLeft] = useState<number | null>(null);
+  const token = route?.token ?? "";
+
+  const load = async () => {
+    if (!route) return;
+    const body = await apiFetch<InvoiceView>(`/api/invoices/${route.invoiceId}`);
+    setInvoice(body.data);
+    setError("");
+  };
+
+  useEffect(() => {
+    if (!route) {
+      setError("This link is missing a payment.");
+      return;
+    }
+    load().catch((cause) => setError(cause instanceof Error ? cause.message : String(cause)));
+    const events = new EventSource(`${apiBase()}/api/invoices/${route.invoiceId}/events`);
+    const refresh = () => { load().catch(() => {}); };
+    events.addEventListener("invoice.settled", refresh);
+    events.addEventListener("invoice.refunded", refresh);
+    const poll = window.setInterval(refresh, 4000);
+    return () => {
+      events.close();
+      window.clearInterval(poll);
+    };
+  }, [route?.invoiceId]);
+
+  useEffect(() => {
+    if (!invoice?.expiresAt || invoice.merchantStatus === "Settled" || invoice.merchantStatus === "Refunded") return;
+    const tick = () => setRemaining(Math.max(0, Math.ceil((Date.parse(invoice.expiresAt) - Date.now()) / 1000)));
+    tick();
+    const id = window.setInterval(tick, 1000);
+    return () => window.clearInterval(id);
+  }, [invoice?.expiresAt, invoice?.merchantStatus]);
+
+  useEffect(() => {
+    if (invoice?.merchantStatus !== "Settled" || !invoice.redirectUrl) {
+      setRedirectLeft(null);
+      return;
+    }
+    setRedirectLeft(8);
+    const id = window.setInterval(() => {
+      setRedirectLeft((current) => {
+        if (current === null) return null;
+        if (current <= 1) {
+          window.location.assign(invoice.redirectUrl!);
+          return 0;
+        }
+        return current - 1;
+      });
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [invoice?.merchantStatus, invoice?.redirectUrl]);
+
+  useEffect(() => {
+    const canvas = document.getElementById("pay-qr") as HTMLCanvasElement | null;
+    if (!canvas || !invoice) return;
+    const payload = address
+      ? `bitcoin:${address}?amount=${btcAmount(invoice.amountSats)}`
+      : `${window.location.origin}/#checkout/${invoice.id}`;
+    QRCode.toCanvas(canvas, payload, { width: 220, margin: 1, color: { dark: "#17130A", light: "#FFFFFF" } }).catch(() => {});
+  }, [address, invoice?.id, invoice?.amountSats]);
+
+  const pay = async () => {
+    if (!invoice) return;
+    setBusy(true);
+    setPayError("");
+    const headers: Record<string, string> = token ? { authorization: `Checkout ${token}` } : {};
+    try {
+      let payAddress = address;
+      if (!payAddress) {
+        const started = await apiFetch(`/api/tachi/invoices/${invoice.id}/pay-vault`, { method: "POST", headers, body: "{}" });
+        payAddress = started.data.vaultAddress ?? "";
+        setAddress(payAddress);
+      }
+      if (!payAddress) throw new Error("No payment address yet.");
+      const wallets = detectWallets(window);
+      const amountSats = Number(invoice.amountSats);
+      if (wallets.unisat) {
+        const unisat = (window as unknown as { unisat?: UniSatLike }).unisat;
+        if (!unisat) throw new Error("UniSat is not installed.");
+        await connectUniSat(unisat);
+        await payWithUniSat(unisat, { vaultAddress: payAddress, amountSats });
+      } else if (wallets.xverse) {
+        const satsConnect = await import("sats-connect");
+        const response = await satsConnect.request("sendTransfer", {
+          recipients: buildDepositRecipients(payAddress, amountSats),
+        });
+        if (response.status === "error") throw new Error(response.error.message);
+      }
+      await load();
+    } catch (cause) {
+      setPayError(walletErrorMessage(cause));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const payInstant = async () => {
+    if (!invoice) return;
+    setBusy(true);
+    setPayError("");
+    const headers: Record<string, string> = token ? { authorization: `Checkout ${token}` } : {};
+    try {
+      const started = await apiFetch(`/api/tachi/invoices/${invoice.id}/pay-instant`, { method: "POST", headers, body: "{}" });
+      for (let i = 0; i < 40; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+        const payment = await apiFetch(`/api/tachi/invoices/${invoice.id}/pay-instant/${started.data.id}`);
+        if (payment.data.status === "paid" || payment.data.status === "failed") {
+          if (payment.data.status === "failed") setPayError(payment.data.error ?? "Payment failed.");
+          break;
+        }
+      }
+      await load();
+    } catch (cause) {
+      setPayError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const label = paymentLabel(invoice?.merchantStatus);
+  const done = invoice?.merchantStatus === "Settled" || invoice?.merchantStatus === "Refunded";
+  const clock = `${String(Math.floor(remaining / 60)).padStart(2, "0")}:${String(remaining % 60).padStart(2, "0")}`;
+
+  return (
+    <div className="co-page">
+      <main className="co-card">
+        {error && <p className="co-error" role="alert">{error}</p>}
+        {invoice && (
+          <>
+            <p className="co-store">{invoice.storeName || "SatsLoom"}</p>
+            <p className="co-amount">{formatSats(invoice.amountSats)} <span>sats</span></p>
+            {invoice.memo && <p className="co-memo">{invoice.memo}</p>}
+            <p className="co-status-line">
+              <span className={`pay-label pay-${(invoice.merchantStatus || "new").toLowerCase()}`}>{label}</span>
+              {!done && <span className="co-clock">{remaining > 0 ? clock : "Expired"}</span>}
+            </p>
+            {done ? (
+              <section className="co-receipt">
+                <h2>{label}</h2>
+                {invoice.redirectUrl && redirectLeft !== null && <p>Returning to the store in {redirectLeft}s.</p>}
+              </section>
+            ) : (
+              <>
+                <canvas id="pay-qr" aria-label="Payment QR" />
+                <div className="co-choice">
+                  <button type="button" className="co-primary" disabled={busy} onClick={pay}>{busy ? "Paying…" : "Pay from my wallet"}</button>
+                  <p>Send this amount from Xverse or UniSat.</p>
+                </div>
+                <div className="co-choice">
+                  <button type="button" className="co-text" disabled={busy} onClick={payInstant}>Pay instantly with Tachi</button>
+                  <p>Uses the store’s funded vault. Confirms in seconds.</p>
+                </div>
+              </>
+            )}
+            {payError && <p className="co-error" role="alert">{payError}</p>}
+            <details className="mc-details">
+              <summary>Payment details</summary>
+              {invoice.orderId && <p>Order {invoice.orderId}</p>}
+              {address && <p><code>{address}</code></p>}
+              {invoice.settlement?.explorerUrl && <p><a href={invoice.settlement.explorerUrl} target="_blank" rel="noreferrer">View on Tachi</a></p>}
+              {invoice.settlement?.bitcoinExplorerUrl && <p><a href={invoice.settlement.bitcoinExplorerUrl} target="_blank" rel="noreferrer">View on Bitcoin</a></p>}
+              {invoice.settlement?.txid && <p>Reference {invoice.settlement.txid}</p>}
+            </details>
+          </>
+        )}
+      </main>
+    </div>
+  );
+}

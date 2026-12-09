@@ -1,14 +1,38 @@
-# Demo walkthrough
+# Demo script — Acme Coffee, about five minutes
 
-This walkthrough demonstrates local application state only. No Bitcoin or Tachi settlement occurs.
+Signet coins have no value. This walkthrough is a real merchant payment on Bitcoin signet when the API is running with `SATSLOOM_TACHI_FUND_ENABLED=true` and the merchant and customer vaults are funded. If those vaults are not on this machine, the same clicks still show the console, the checkout, and the status labels; say so, and do not pretend a button moved sats. The automated tests cover settlement and refund against the Tachi adapter with a stub daemon for that case.
 
-1. Run `npm ci`, `npm test`, then `npm run dev`.
-2. Open `http://localhost:5174` and note the simulation-only banner and the absence of live settlement metrics.
-3. Create a demo invoice. The checkout page has no payment address or QR code; it explicitly states that no sats are received.
-4. Click **Simulate invoice confirmation**. The invoice state changes in the local API, and an SSE event reports that application-state change.
-5. Select a sample route, invalidate it, then settle. The response records a simulated fallback route and `simulation: true`; no funds move.
-6. Open the x402 sandbox. It demonstrates a 402 challenge, a demo state transition, and a signed simulation receipt. An invoice ID alone does not unlock the sample resource.
-7. Inspect operations and webhook screens. Values are demo data; outgoing webhooks require operator allow-list/secret configuration.
-8. Optionally run `npm run spike:tachi` only after reviewing its configuration. The spike is separate from the public API's simulated settlement flow and may contact a regtest endpoint.
+Set `SATSLOOM_STORE_NAME="Acme Coffee"` before starting the API.
 
-Never present these demo results as customer payment, production availability, or verified Bitcoin settlement.
+## 0. Open the store (20 seconds)
+
+1. `npm ci`, then `npm run dev`.
+2. Open `http://localhost:5174`. The page is one headline and **Open merchant console**.
+3. The console is Dashboard, Invoices, and Settings. Leave the operator token empty. Customers are not asked for it.
+
+## 1. Merchant creates Order #1042 (45 seconds)
+
+1. Open **Invoices**, then **New invoice**. Enter `2100`, description `Drip coffee`, order ID `1042`.
+2. Create the invoice. Copy the checkout link. The list shows **Waiting for payment**.
+
+## 2. Customer pays (2 minutes)
+
+1. Open the checkout link. It shows Acme Coffee, 2,100 sats, Drip coffee, a countdown, a QR, and **Pay**.
+2. **Pay** asks Xverse or UniSat to send exactly 2,100 sats, or shows the address in the QR if no wallet is installed.
+3. **Pay instantly** uses the store's funded signet vault. The page changes to **Paid** when the transfer commits. Payment details holds the explorer link.
+
+## 3. Merchant sees it settled (45 seconds)
+
+1. On the dashboard, Paid includes 2,100 sats. The invoice reads **Paid**.
+2. Open it. Payment details lists the transfer or the deposit, with explorer links.
+3. A configured webhook receives `invoice.settled` with `"simulation": false`.
+
+## 4. Refund (1 minute)
+
+1. On a **Paid** instant payment, click **Refund**. The invoice becomes **Refunded**.
+2. If the merchant VTXO holds exactly the invoice amount, the daemon fee cannot be paid from it. The console shows that error and the invoice stays **Settled**. Say that. Do not call it refunded.
+3. A pay-to-vault invoice cannot be refunded here: the customer's wallet key is not on the server. The API answers with `executed: false` and leaves the invoice Settled. Refund that customer from your own signet wallet if you need to return the deposit.
+
+## What not to open unless asked
+
+`#lab` is the old route simulator (Lightning invoice button, route fabric, exit drill). `#product` is the architecture page. Neither one is how Acme Coffee takes payment.

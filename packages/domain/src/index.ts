@@ -23,6 +23,22 @@ export type FallbackEvent = {
   occurredAt: string;
 };
 
+export type InvoiceTimelineEvent = {
+  id: string;
+  type: string;
+  at: string;
+  simulation: boolean;
+};
+
+/** Outpoint of a Tachi VTXO the merchant can spend to refund an instant payment. */
+export type TachiCredit = {
+  rail: "tachi-pay-instant" | "tachi-pay-vault";
+  fundingTxid: string;
+  fundingVout: number;
+  vtxoId: string;
+  amountSats: string;
+};
+
 export type InvoiceAggregate = {
   invoice: Invoice;
   lifecycle: InvoiceLifecycle;
@@ -31,7 +47,64 @@ export type InvoiceAggregate = {
   settlement?: Settlement;
   fallbackHistory: FallbackEvent[];
   purpose?: "x402-demo" | "x402-live";
+  /** sha256 of the customer checkout token. Never returned by invoice reads. */
+  checkoutTokenHash?: string;
+  events?: InvoiceTimelineEvent[];
+  /** Sats attributed to this invoice. A shortfall is a partial payment and does not settle. */
+  amountReceivedSats?: bigint;
+  /** Present once a Tachi payment has credited the merchant, so a refund can spend that VTXO. */
+  tachiCredit?: TachiCredit;
 };
+
+export type MerchantInvoiceStatus = "New" | "Processing" | "Settled" | "Expired" | "Refunded" | "Invalid";
+
+const PROCESSING_LIFECYCLES: ReadonlySet<InvoiceLifecycle> = new Set([
+  "PAYMENT_PENDING",
+  "PAYMENT_CONFIRMED",
+  "ROUTE_SELECTED",
+  "SETTLING",
+  "FALLBACK_SELECTED",
+]);
+
+function receivedSats(aggregate: InvoiceAggregate): bigint {
+  const raw = aggregate.amountReceivedSats as bigint | string | undefined;
+  if (typeof raw === "bigint") return raw;
+  if (typeof raw === "string" && /^\d+$/.test(raw)) return BigInt(raw);
+  return 0n;
+}
+
+/**
+ * BTCPay-style status for the merchant console.
+ *
+ * Expired is derived from `expiresAt` while the invoice is still unpaid, so a
+ * 15-minute invoice becomes Expired without a separate write. A partial
+ * receipt (some sats, not the invoice amount) stays Processing until expiry
+ * and then becomes Invalid — it is never Settled. A full payment that lands
+ * after expiry is still Settled; callers flag it `settlement.late`.
+ */
+export function merchantInvoiceStatus(
+  aggregate: InvoiceAggregate,
+  now = Date.now(),
+  extras?: { partial?: boolean },
+): MerchantInvoiceStatus {
+  if (aggregate.lifecycle === "REFUNDED" || aggregate.invoice.status === "refunded") return "Refunded";
+  if (aggregate.lifecycle === "SETTLED") return "Settled";
+  if (
+    aggregate.lifecycle === "SETTLEMENT_FAILED" ||
+    aggregate.lifecycle === "INSUFFICIENT_LIQUIDITY" ||
+    aggregate.lifecycle === "REFUND_REQUIRED" ||
+    aggregate.invoice.status === "failed"
+  ) {
+    return "Invalid";
+  }
+  const expired = aggregate.lifecycle === "QUOTE_EXPIRED" || Date.parse(aggregate.invoice.expiresAt) <= now;
+  const received = receivedSats(aggregate);
+  const partial = extras?.partial === true || (received > 0n && received < aggregate.invoice.amountSats);
+  if (partial) return expired ? "Invalid" : "Processing";
+  if (PROCESSING_LIFECYCLES.has(aggregate.lifecycle)) return "Processing";
+  if (expired) return "Expired";
+  return "New";
+}
 
 export type SettlementExecution = {
   txid?: string;

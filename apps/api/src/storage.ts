@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { InvoiceAggregate } from "@satsloom/domain";
 import type { RouteQuote, Settlement } from "@satsloom/shared";
+import { scheduleDurableSync } from "./durable-sync.ts";
 
 export type WebhookLog = {
   id: string;
@@ -79,6 +80,7 @@ export class PersistentStore {
 
       for (const [id, aggregate] of Object.entries(data.aggregates ?? {})) {
         if (aggregate.invoice?.amountSats !== undefined) aggregate.invoice.amountSats = BigInt(aggregate.invoice.amountSats);
+        if (aggregate.amountReceivedSats !== undefined) aggregate.amountReceivedSats = BigInt(aggregate.amountReceivedSats);
         if (aggregate.decision?.scoringInputs?.feeSats !== undefined) {
           aggregate.decision.scoringInputs.feeSats = BigInt(aggregate.decision.scoringInputs.feeSats);
         }
@@ -182,6 +184,7 @@ export class PersistentStore {
     try {
       fs.writeFileSync(temporaryPath, json, { encoding: "utf8", mode: 0o600 });
       fs.renameSync(temporaryPath, this.filePath);
+      scheduleDurableSync();
     } catch (error) {
       try { fs.rmSync(temporaryPath, { force: true }); } catch { /* best-effort cleanup */ }
       console.error("[Storage] Failed to atomically persist demo state:", error);

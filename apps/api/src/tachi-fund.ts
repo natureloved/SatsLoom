@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import { generateMnemonic } from "@tachibtc/taurus-wallet-aggregator";
 import { TachiSdkAdapter, type TachiAdapter } from "@satsloom/tachi-adapter";
 import { satsloomDataDir } from "./data-dir.ts";
+import { scheduleDurableSync } from "./durable-sync.ts";
 
 /**
  * Opt-in "Fund Tachi vault" flow.
@@ -157,6 +158,7 @@ function persistEntry(entry: JobEntry, required: boolean): void {
     writeFileSync(tmp, `${JSON.stringify(record, null, 2)}\n`, "utf8");
     chmodSync(tmp, 0o600);
     renameSync(tmp, jobFilePath(dir, entry.job.id));
+    scheduleDurableSync();
   } catch (error) {
     if (required) throw error;
     console.error(`[tachi-fund] failed to persist job ${entry.job.id}:`, error instanceof Error ? error.message : String(error));

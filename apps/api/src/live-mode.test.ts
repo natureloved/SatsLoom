@@ -124,6 +124,49 @@ describe("live mode (DEMO_MODE=false, NODE_ENV=production)", () => {
     expect(withToken.json().error).toMatch("No merchant vault exists yet");
   });
 
+  it("lets a checkout token pay one invoice and rejects it for another", async () => {
+    const created = await app.inject({
+      method: "POST",
+      url: "/api/invoices",
+      payload: { amountSats: "2100", memo: "checkout token", orderId: "ord-live" },
+    });
+    const token = created.json().data.checkoutToken as string;
+    const invoiceId = created.json().data.id as string;
+    expect(token).toMatch(/^[A-Za-z0-9_-]{32,}$/);
+    expect(created.json().data.checkoutUrl).toBe(`/#checkout/${invoiceId}/${token}`);
+    const fetched = await app.inject({ method: "GET", url: `/api/invoices/${invoiceId}` });
+    expect(fetched.json().data.checkoutToken).toBeUndefined();
+    expect(JSON.stringify(fetched.json())).not.toContain(token);
+
+    const other = await createInvoice("900");
+    const wrongInvoice = await app.inject({
+      method: "POST",
+      url: `/api/tachi/invoices/${other}/pay-instant`,
+      headers: { authorization: `Checkout ${token}` },
+      payload: {},
+    });
+    expect(wrongInvoice.statusCode).toBe(401);
+
+    const withCheckout = await app.inject({
+      method: "POST",
+      url: `/api/tachi/invoices/${invoiceId}/pay-vault`,
+      headers: { authorization: `Checkout ${token}` },
+      payload: {},
+    });
+    expect(withCheckout.statusCode).toBe(409);
+    expect(withCheckout.json().error).toMatch("No merchant vault exists yet");
+
+    const listed = await app.inject({ method: "GET", url: "/api/invoices" });
+    expect(listed.statusCode).toBe(401);
+    const listedAsOperator = await app.inject({
+      method: "GET",
+      url: "/api/invoices",
+      headers: { authorization: "Bearer live-mode-test-token" },
+    });
+    expect(listedAsOperator.statusCode).toBe(200);
+    expect(listedAsOperator.json().data.invoices.some((row: { id: string }) => row.id === invoiceId)).toBe(true);
+  });
+
   it("reports no merchant vault yet instead of a demo stub", async () => {
     const vault = await app.inject({ method: "GET", url: "/api/tachi/merchant-vault" });
     expect(vault.statusCode).toBe(404);

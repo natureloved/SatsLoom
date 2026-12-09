@@ -1,0 +1,44 @@
+# Render free web service for the SatsLoom API.
+#
+# No disk survives sleep on the free instance. Set DATABASE_URL to a Neon or
+# Supabase Postgres URL (see README). The API creates its table on startup
+# and reloads invoices, vault files, and in-flight pay-to-vault watchers
+# from that database after every boot.
+#
+# Dashboard alternative, if the blueprint is awkward: New > Web Service >
+# Docker, root directory the repo, Dockerfile path Dockerfile.api, plan Free,
+# health check path /api/health, then the same env vars.
+services:
+  - type: web
+    name: satsloom-api
+    runtime: docker
+    dockerfilePath: ./Dockerfile.api
+    dockerContext: .
+    plan: free
+    region: frankfurt
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: SATSLOOM_DEMO_MODE
+        value: "false"
+      - key: SATSLOOM_TACHI_FUND_ENABLED
+        value: "true"
+      - key: SATSLOOM_DATA_DIR
+        value: /tmp/satsloom
+      - key: SATSLOOM_DATA_FILE
+        value: /tmp/satsloom/satsloom.json
+      - key: SATSLOOM_STORE_NAME
+        value: SatsLoom
+      - key: DATABASE_URL
+        sync: false
+      - key: WEB_ORIGIN
+        sync: false
+      - key: SATSLOOM_ADMIN_TOKEN
+        sync: false
+      - key: SATSLOOM_PROOF_SECRET
+        sync: false
+      - key: SATSLOOM_WEBHOOK_SECRET
+        sync: false
+      - key: SATSLOOM_WEBHOOK_ALLOWED_ORIGINS
+        sync: false

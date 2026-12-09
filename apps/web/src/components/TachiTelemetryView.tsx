@@ -45,7 +45,7 @@ export function TachiTelemetryView({ onTachiTx }: { onTachiTx?: (label: string, 
         // Read the body as text first: a 404 from a proxy or a CDN edge answers with plain text or
         // HTML, and response.json() would then throw a raw parser error instead of the useful message.
         const raw = await response.text();
-        let body: { error?: string; data?: { error?: string } } = {};
+        let body: { error?: string; data?: TelemetryResponse & { error?: string } } = {};
         try {
           body = raw ? JSON.parse(raw) : {};
         } catch {
@@ -54,7 +54,7 @@ export function TachiTelemetryView({ onTachiTx }: { onTachiTx?: (label: string, 
           );
         }
         if (!response.ok) throw new Error(body.error ?? body.data?.error ?? `Telemetry request failed (${response.status})`);
-        if (!cancelled) setTelemetry(body.data);
+        if (!cancelled && body.data) setTelemetry(body.data);
       })
       .catch((cause) => {
         if (!cancelled) setError(cause instanceof Error ? cause.message : String(cause));

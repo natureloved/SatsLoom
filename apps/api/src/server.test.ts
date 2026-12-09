@@ -215,6 +215,41 @@ describe("invoice API workflow", () => {
     expect(Array.isArray(webhooks.json().data)).toBe(true);
   });
 
+  it("answers a lightweight health ping without an admin token", async () => {
+    const health = await app.inject({ method: "GET", url: "/api/health" });
+    expect(health.statusCode).toBe(200);
+    expect(health.json().data.ok).toBe(true);
+    expect(health.json().data.service).toBe("satsloom-api");
+    expect(health.json().data.storage).toBe("memory");
+    expect(health.json().data.sharedDatabase).toBe(false);
+  });
+
+  it("counts a settled invoice in overview paid totals and lists each invoice once", async () => {
+    const before = await app.inject({ method: "GET", url: "/api/overview" });
+    const beforeSats = BigInt(before.json().data.settledSats);
+    const beforeCount = before.json().data.settledCount as number;
+    const orderId = `ord-${crypto.randomUUID().slice(0, 8)}`;
+    const created = await app.inject({
+      method: "POST",
+      url: "/api/invoices",
+      payload: { amountSats: "850", memo: "Espresso", orderId },
+    });
+    const invoiceId = created.json().data.id as string;
+    expect((await app.inject({ method: "POST", url: `/api/invoices/${invoiceId}/simulate-payment`, payload: {} })).statusCode).toBe(200);
+    expect((await app.inject({ method: "POST", url: `/api/invoices/${invoiceId}/settle`, payload: {} })).statusCode).toBe(200);
+
+    const overview = await app.inject({ method: "GET", url: "/api/overview" });
+    expect(BigInt(overview.json().data.settledSats) - beforeSats).toBe(850n);
+    expect(overview.json().data.revenueSats).toBe(overview.json().data.settledSats);
+    expect(overview.json().data.settledCount).toBe(beforeCount + 1);
+
+    const list = await app.inject({ method: "GET", url: "/api/invoices?limit=200" });
+    const rows = list.json().data.invoices as Array<{ id: string; merchantStatus: string; orderId?: string }>;
+    expect(rows.find((row) => row.id === invoiceId)?.merchantStatus).toBe("Settled");
+    expect(new Set(rows.map((row) => row.id)).size).toBe(rows.length);
+    expect(rows.filter((row) => row.orderId === orderId)).toHaveLength(1);
+  });
+
   it("guards live payout endpoint when no live node is configured", async () => {
     const res = await app.inject({
       method: "POST",

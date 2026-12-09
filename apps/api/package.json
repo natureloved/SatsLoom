@@ -15,7 +15,8 @@
     "@satsloom/router": "0.1.0",
     "@satsloom/shared": "0.1.0",
     "@satsloom/tachi-adapter": "0.1.0",
-    "fastify": "^5.12.5"
+    "fastify": "^5.12.5",
+    "pg": "^8.16.3"
   },
   "engines": {
     "node": ">=22.6.0"

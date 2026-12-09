@@ -24,7 +24,9 @@ The deployed API has **no LND node configured** — its Lightning rail is the fi
 | LND REST backend | ✅ implemented | `SATSLOOM_RAIL=lnd` |
 | Fixture backend for CI | ✅ implemented | `SATSLOOM_RAIL=fixture` |
 | Route scoring on live liquidity | partial | scored from the rail's node view; single route, no multi-path |
-| Refunds, payouts | simulation | records only; no transfer is executed |
+| Instant refund to the customer vault | ✅ when the merchant VTXO covers amount + fee | `POST /api/invoices/:id/refund` spends the payment VTXO back to the customer x-only key |
+| Pay-to-vault refund | not executed | the customer's wallet key is not on this server; the invoice stays Settled and the response says so |
+| Simulated payouts | simulation | demo mode only; Tachi settlements are not written to the payout ledger |
 
 The credit path is deliberately conservative: a rail reporting `paid` without a valid preimage is treated as a bug or an attack and fails closed rather than crediting. The pay-to-vault path is equally strict: a deposit only settles an invoice when its amount equals the invoice amount exactly and its txid has not already been settled, and a registration that would attribute an older payment's VTXO fails loudly instead of crediting the wrong one.
 
@@ -99,19 +101,99 @@ This is deliberate and stays visible. The simulation and live paths run side by 
 - x402: **live** L402 when a node is configured; the signed HMAC demo receipt remains as a fallback when one is not — and is unavailable in live mode.
 - Route quotes: sample capacities when no node is configured; scored from the rail's node view when one is.
 
+## Merchant console
+
+The site opens on a short landing page. **Open merchant console** goes to the store: Dashboard (balance, paid, waiting, recent invoices), Invoices, and Settings. A new invoice returns a checkout link `#checkout/<invoiceId>/<checkoutToken>` and a QR code. The customer page shows the store name, amount, a QR, a countdown, and Pay. Status updates over the invoice SSE stream. A paid invoice shows a receipt and can send the customer back to `redirectUrl`. Route lab, x402, and telemetry are under `#lab`, not in the store.
+
+The checkout token is scoped to that one invoice (`Authorization: Checkout <token>`). It can start a payment for that invoice. It cannot list invoices, refund, or create vaults. `SATSLOOM_ADMIN_TOKEN` stays on operator actions (invoice list in production, refunds, vault funding, top-up). The customer page has no admin-token field.
+
+Tachi payments end at `SETTLED` and count in `GET /api/overview` revenue. They are not written to the payout ledger. Webhook bodies use the event's own `simulation` flag (`false` for a real Tachi settlement) and the event name `invoice.settled`.
+
+`GET /api/invoices` returns invoices newest first. Filter with `status` (`New`, `Processing`, `Settled`, `Expired`, `Refunded`, `Invalid`) and `q` (order id, description, email, id). An unpaid invoice past its 15-minute expiry is Expired. An off-amount deposit is not credited: the invoice stays Processing, then Invalid once it expires. A full payment that commits after expiry is still Settled and flagged `late`.
+
+Refunds: an instant payment can be sent back with `transferToXOnlyKey` from the merchant key to the customer vault key. The daemon fee comes out of the spent VTXO, so a VTXO that holds exactly the invoice amount cannot fund the fee — the API returns that error and leaves the invoice Settled. Pay-to-vault refunds are not executed: the payer's wallet key is not here, and the deposit output index is not recorded, so the API will not guess a transfer. The response says that, with `executed: false`.
+
+Lightning and the route lab stay available at `#lab` and `#product`. They are not the path a merchant uses to take a payment.
+
 ## Deployment
 
-The API is a long-lived process with a persistent volume — it does **not** run on Vercel. A `vercel.json` at the repo root used to route `/api/*` to an `api` service, but the Vercel project's Root Directory is `apps/web`, so Vercel never read that file at all and every `/api/*` path on the public site returned 404 until the API was deployed separately (see `docs/signet-support-plan.md`). The rewrite now lives in `apps/web/vercel.json`, the only place Vercel reads it from.
+The web app stays on Vercel. The API does not: it has to stay a process so pay-to-vault watchers can run. Render's free web service has no card check and no disk that survives sleep, so the API stores its JSON files in hosted Postgres (Neon or Supabase, both free, no card) and reloads them on every boot. `GET /api/health` is public, does not touch the database, and is what an uptime monitor hits so the free instance does not stay asleep.
 
-**API on the Instabox machine** (host `rastadev`, behind its tunnel): the API runs as a long-lived Node process on port 3101, with all server-persisted state under the `.data/` directory on the machine's disk (see `apps/api/src/data-dir.ts`) — the merchant/customer vaults, fund jobs, and payment records. Secrets live in a mode-600 env file on the machine (`SATSLOOM_ADMIN_TOKEN`, `SATSLOOM_PROOF_SECRET`); the local `.data/` files are migrated onto the machine once, per the runbook in `docs/signet-support-plan.md`. `.dockerignore` excludes `apps/api/.data/`, so vault mnemonics are never baked into an image. `fly.toml` is kept in the repo as the Fly.io alternative, currently unused.
+Local dev leaves `DATABASE_URL` unset and keeps the JSON file. Tests do the same.
 
-**Availability — the machine sleeps.** The machine suspends after 30 minutes idle (and at most 8 hours per run), so while it sleeps the public API is unreachable and the site reports no rail configured. Nothing is lost — all state is on the machine's disk, so resuming the machine and restarting the API brings it back. A permanently-on host (Oracle Cloud Always Free, Fly.io) would remove the downtime.
+`render.yaml` is a Render blueprint for that service (`Dockerfile.api`, plan Free, health check `/api/health`). `fly.toml` remains in the repo for a host with a volume; it is not the path below.
 
-**Web on Vercel** (static bundle, `apps/web`): `apps/web/vercel.json` rewrites `/api/(.*)` to the API's public tunnel URL (`/api/$1`), so the site keeps calling same-origin `/api/...` with no code change. The rewrite must live in `apps/web` because that is the project's Root Directory — a `vercel.json` at the repo root is never read by Vercel.
+### 1. Postgres
 
-Locally the same API module listens on a port, so `npm run dev` gets the invoice watcher, the pay-to-vault watcher, and the fixture rail. Any `.env` variable that must be visible to the serverless functions has to be set in Vercel — the local `.env` file that backs `.env.example` is not shipped to the Function.
+Create a free database and copy its **pooled** connection string (TLS on).
 
-Other environment variables are listed in `.env.example`, including `SATSLOOM_PROOF_SECRET` and `SATSLOOM_ADMIN_TOKEN` for the simulation routes, and `SATSLOOM_WEBHOOK_*` which must both be set before any webhook destination is accepted.
+- Neon: New project, then Connect, pooled connection. The host looks like `ep-….neon.tech` and the URL includes `sslmode=require`.
+- Supabase: Project Settings, Database, Connection string, URI, **Transaction pooler** (port 6543). Append `?sslmode=require` if it is missing.
+
+That URL is `DATABASE_URL`. It will hold invoice state and the signet vault files, including mnemonics. Treat the database as a secret. Do not commit the URL.
+
+On startup the API runs `CREATE TABLE IF NOT EXISTS satsloom_documents` itself. There is no migration command.
+
+### 2. Render
+
+In the Render dashboard: New, Web Service, connect this repo. Language Docker. Dockerfile path `Dockerfile.api`. Root directory the repo. Instance type Free. Health check path `/api/health`.
+
+Or, from the repo: Render, New, Blueprint, and point it at `render.yaml`. Fill the secrets the blueprint marks as sync: false.
+
+Environment variables on the service (names only here; set the values in the dashboard):
+
+| Name | Value |
+|---|---|
+| `NODE_ENV` | `production` |
+| `SATSLOOM_DEMO_MODE` | `false` |
+| `SATSLOOM_TACHI_FUND_ENABLED` | `true` |
+| `SATSLOOM_DATA_DIR` | `/tmp/satsloom` |
+| `SATSLOOM_DATA_FILE` | `/tmp/satsloom/satsloom.json` |
+| `SATSLOOM_STORE_NAME` | the name on checkout, for example `Acme Coffee` |
+| `DATABASE_URL` | the Neon or Supabase pooled URL |
+| `WEB_ORIGIN` | the Vercel origin, for example `https://satsloom.vercel.app` |
+| `SATSLOOM_ADMIN_TOKEN` | long random string, operator only |
+| `SATSLOOM_PROOF_SECRET` | long random string |
+
+`PORT` is set by Render. Do not pin it.
+
+Deploy. The URL looks like `https://satsloom-api.onrender.com`. Open `https://satsloom-api.onrender.com/api/health` and confirm `"ok": true` and `"storage": "postgres"`.
+
+A free service sleeps after about 15 minutes without traffic. The first request after sleep can take half a minute while Render starts the process, which then reloads Postgres and resumes any pay-to-vault watcher that was still `watching`.
+
+### 3. Uptime ping
+
+In UptimeRobot (free): new monitor, type HTTP(s), URL `https://<your-service>.onrender.com/api/health`, interval 5 minutes. The path needs no token. A 200 keeps the free instance from sleeping. The body is small and does not query Postgres.
+
+### 4. Point the Vercel web app at Render
+
+Vercel project, Settings, Environment Variables:
+
+- `VITE_API_BASE_URL` = `https://<your-service>.onrender.com`
+
+No `/api` suffix and no trailing slash. Vite reads it at **build** time, so redeploy the web project after saving it. The API's `WEB_ORIGIN` must be that Vercel site's origin (`https://<project>.vercel.app`) or the browser will block the checkout.
+
+Locally, leave `VITE_API_BASE_URL` empty. The dev server proxies `/api` to port 3001.
+
+### Variable names
+
+| Variable | Where | Meaning |
+|---|---|---|
+| `SATSLOOM_ADMIN_TOKEN` | API | Operator bearer token. Not used on the customer checkout. |
+| `SATSLOOM_PROOF_SECRET` | API | Signs demo x402 receipts. |
+| `SATSLOOM_DEMO_MODE` | API | `false` in production. Simulation routes then answer 503. |
+| `SATSLOOM_TACHI_FUND_ENABLED` | API | `true` to enable instant pay, pay-to-vault, and the merchant vault. |
+| `DATABASE_URL` | API | Pooled Neon or Supabase URL. Unset locally; the JSON file is the store. |
+| `SATSLOOM_DATA_FILE` | API | JSON store path. Vault files share its directory. On Render this is a cache hydrated from Postgres. |
+| `SATSLOOM_DATA_DIR` | API | Optional override for that directory. |
+| `SATSLOOM_STORE_NAME` | API | Name on checkout and the console. |
+| `WEB_ORIGIN` | API | Browser origin allowed to call the API. |
+| `SATSLOOM_WEBHOOK_ALLOWED_ORIGINS` | API | Comma-separated https origins. Both this and the secret are required before a webhook is accepted. |
+| `SATSLOOM_WEBHOOK_SECRET` | API | HMAC secret for webhook bodies. |
+| `TACHI_NETWORK` | API | `signet` for the public daemon. |
+| `VITE_API_BASE_URL` | Web build | API origin. Empty uses same-origin `/api`. |
+
+Other names are in `.env.example`. Never commit token values, webhook secrets, or vault mnemonics.
 
 ## Repository layout
 
