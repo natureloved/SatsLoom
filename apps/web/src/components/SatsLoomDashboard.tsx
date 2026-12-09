@@ -399,7 +399,7 @@ export function SatsLoomDashboard({
             onClick={copyVaultAddress}
           >
             <span className="workspace-text">
-              <span className="workspace-label">DEMO SERVICE</span>
+              <span className="workspace-label">DEVELOPER</span>
               <span className="workspace-name">SatsLoom · no wallet connected</span>
               <span className="workspace-subaddress">
                 <code>{vaultAddress || "No deposit address configured"}</code>

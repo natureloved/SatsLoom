@@ -28,7 +28,7 @@ await build({
   target: "node22",
   format: "esm",
   // npm deps stay external for the runtime; @satsloom/* resolve to their TS sources.
-  external: ["fastify", "@noble/*"],
+  external: ["fastify", "pg", "@noble/*"],
   plugins: [
     {
       name: "satsloom-workspace",

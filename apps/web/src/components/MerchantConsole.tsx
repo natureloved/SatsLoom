@@ -1,6 +1,8 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useState } from "react";
 import QRCode from "qrcode";
 import { apiFetch, operatorHeaders, operatorToken, setOperatorToken } from "../lib/api";
+import { formatSats, paymentLabel } from "../lib/payment-label";
+import type { ConsoleSection } from "../lib/routes";
 import { ThemeToggle, useTheme } from "./ThemeProvider";
 
 type InvoiceRow = {
@@ -11,100 +13,93 @@ type InvoiceRow = {
   buyerEmail?: string;
   redirectUrl?: string;
   createdAt: string;
-  expiresAt: string;
   merchantStatus: string;
-  lifecycle: string;
   storeName?: string;
-  settlement?: { txid?: string; explorerUrl?: string; bitcoinExplorerUrl?: string; routeId?: string; simulation?: boolean; late?: boolean; vtxoId?: string } | null;
+  settlement?: { txid?: string; explorerUrl?: string; bitcoinExplorerUrl?: string; routeId?: string; simulation?: boolean; late?: boolean } | null;
   events?: Array<{ id: string; type: string; at: string; simulation: boolean }>;
-  payments?: Array<{ id: string; rail: string; status: string; amountSats: string; txid?: string; explorerUrl?: string; bitcoinExplorerUrl?: string; error?: string | null; unmatchedDeposits?: Array<{ amountSats: string; txid: string; bitcoinExplorerUrl?: string }> }>;
-  checkoutToken?: string;
+  payments?: Array<{ id: string; rail: string; status: string; amountSats: string; txid?: string; explorerUrl?: string; bitcoinExplorerUrl?: string; error?: string | null }>;
   checkoutUrl?: string;
 };
 
 type Overview = {
   storeName?: string;
-  invoiceCount?: number;
   settledCount?: number;
   settledSats?: string;
   pendingCount?: number;
   pendingSats?: string;
-  refundedSats?: string;
   revenueSats?: string;
 };
 
-const STATUSES = ["", "New", "Processing", "Settled", "Expired", "Refunded", "Invalid"];
-
-function sats(value: string | number | undefined): string {
-  const n = Number(value ?? 0);
-  if (!Number.isFinite(n)) return "0";
-  return Math.round(n).toLocaleString("en-US");
-}
+const FILTERS: Array<{ value: string; label: string }> = [
+  { value: "", label: "All" },
+  { value: "waiting", label: "Waiting for payment" },
+  { value: "Settled", label: "Paid" },
+  { value: "Expired", label: "Expired" },
+  { value: "Refunded", label: "Refunded" },
+];
 
 function when(iso?: string): string {
   if (!iso) return "";
   const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return iso;
-  return date.toLocaleString();
+  return Number.isNaN(date.getTime()) ? iso : date.toLocaleString();
 }
 
-export function MerchantConsole() {
+export function MerchantConsole({ section }: { section: ConsoleSection }) {
   const { theme, toggle } = useTheme();
   const [overview, setOverview] = useState<Overview | null>(null);
   const [invoices, setInvoices] = useState<InvoiceRow[]>([]);
-  const [vault, setVault] = useState<{ vaultAddress?: string; spendableSats?: string | null; network?: string } | null>(null);
+  const [vault, setVault] = useState<{ vaultAddress?: string; spendableSats?: string | null } | null>(null);
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState("");
-  const [selectedId, setSelectedId] = useState<string | null>(null);
   const [detail, setDetail] = useState<InvoiceRow | null>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
-  const [amount, setAmount] = useState("2100");
-  const [description, setDescription] = useState("Drip coffee");
-  const [orderId, setOrderId] = useState("1042");
+  const [creating, setCreating] = useState(false);
+  const [amount, setAmount] = useState("");
+  const [description, setDescription] = useState("");
+  const [orderId, setOrderId] = useState("");
   const [buyerEmail, setBuyerEmail] = useState("");
   const [redirectUrl, setRedirectUrl] = useState("");
-  const [issued, setIssued] = useState<InvoiceRow | null>(null);
+  const [issuedLink, setIssuedLink] = useState("");
   const [tokenDraft, setTokenDraft] = useState(operatorToken());
 
-  const load = async () => {
+  const load = async (search = query, filter = status) => {
     const headers = operatorHeaders();
+    const apiStatus = filter === "waiting" ? "" : filter;
     const [overviewBody, listBody] = await Promise.all([
       apiFetch<Overview>("/api/overview", { headers }),
-      apiFetch<{ invoices: InvoiceRow[] }>(`/api/invoices?limit=100${status ? `&status=${encodeURIComponent(status)}` : ""}${query ? `&q=${encodeURIComponent(query)}` : ""}`, { headers }),
+      apiFetch<{ invoices: InvoiceRow[] }>(`/api/invoices?limit=50${apiStatus ? `&status=${encodeURIComponent(apiStatus)}` : ""}${search ? `&q=${encodeURIComponent(search)}` : ""}`, { headers }),
     ]);
     setOverview(overviewBody.data);
-    setInvoices(listBody.data.invoices ?? []);
+    const rows = listBody.data.invoices ?? [];
+    setInvoices(filter === "waiting" ? rows.filter((row) => row.merchantStatus === "New" || row.merchantStatus === "Processing") : rows);
     try {
-      const vaultBody = await apiFetch("/api/tachi/merchant-vault");
-      setVault(vaultBody.data);
+      setVault((await apiFetch("/api/tachi/merchant-vault")).data);
     } catch {
       setVault(null);
     }
   };
 
   useEffect(() => {
+    const search = section === "invoices" ? query : "";
+    const filter = section === "invoices" ? status : "";
     const handle = window.setTimeout(() => {
-      load().catch((cause) => setError(cause instanceof Error ? cause.message : String(cause)));
-    }, 200);
+      load(search, filter).catch((cause) => setError(cause instanceof Error ? cause.message : String(cause)));
+    }, 150);
     return () => window.clearTimeout(handle);
-  }, [status, query]);
+  }, [section, status, query]);
 
   useEffect(() => {
-    if (!issued?.checkoutUrl) return;
     const canvas = document.getElementById("issue-qr") as HTMLCanvasElement | null;
-    if (!canvas) return;
-    const url = `${window.location.origin}/${issued.checkoutUrl.replace(/^\//, "")}`;
-    QRCode.toCanvas(canvas, url, { width: 168, margin: 1, color: { dark: "#17130A", light: "#FFFFFF" } }).catch(() => {});
-  }, [issued?.checkoutUrl]);
+    if (!canvas || !issuedLink) return;
+    QRCode.toCanvas(canvas, issuedLink, { width: 160, margin: 1, color: { dark: "#17130A", light: "#FFFFFF" } }).catch(() => {});
+  }, [issuedLink]);
 
   const openDetail = async (id: string) => {
-    setSelectedId(id);
     setError("");
     try {
-      const body = await apiFetch<InvoiceRow>(`/api/invoices/${id}`, { headers: operatorHeaders() });
-      setDetail(body.data);
+      setDetail((await apiFetch<InvoiceRow>(`/api/invoices/${id}`, { headers: operatorHeaders() })).data);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     }
@@ -114,7 +109,6 @@ export function MerchantConsole() {
     event.preventDefault();
     setBusy(true);
     setError("");
-    setNotice("");
     try {
       const body = await apiFetch<InvoiceRow>("/api/invoices", {
         method: "POST",
@@ -127,11 +121,13 @@ export function MerchantConsole() {
           redirectUrl: redirectUrl.trim() || undefined,
         }),
       });
-      setIssued(body.data);
-      setNotice("Invoice issued. Send the checkout link to the customer.");
-      setSelectedId(body.data.id);
+      const link = body.data.checkoutUrl
+        ? `${window.location.origin}/${body.data.checkoutUrl.replace(/^\//, "")}`
+        : "";
+      setIssuedLink(link);
+      setNotice("Invoice ready. Send the customer this link.");
+      setCreating(false);
       await load();
-      await openDetail(body.data.id);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
@@ -144,12 +140,12 @@ export function MerchantConsole() {
     setBusy(true);
     setError("");
     try {
-      const body = await apiFetch(`/api/invoices/${detail.id}/refund`, {
+      await apiFetch(`/api/invoices/${detail.id}/refund`, {
         method: "POST",
         headers: operatorHeaders(),
         body: JSON.stringify({ reason: "Merchant refund" }),
       });
-      setNotice(body.data?.executed ? "Refund sent on the Tachi ledger." : "Refund recorded.");
+      setNotice("Refunded.");
       await openDetail(detail.id);
       await load();
     } catch (cause) {
@@ -159,167 +155,160 @@ export function MerchantConsole() {
     }
   };
 
-  const checkoutLink = useMemo(() => {
-    if (!issued?.checkoutUrl) return "";
-    return `${window.location.origin}/${issued.checkoutUrl.replace(/^\//, "")}`;
-  }, [issued?.checkoutUrl]);
-
   const store = overview?.storeName || invoices[0]?.storeName || "SatsLoom";
+  const recent = invoices.slice(0, 5);
 
   return (
     <div className="mc-page">
       <header className="mc-top">
-        <div>
-          <p className="mc-kicker">Merchant console</p>
-          <h1>{store}</h1>
-        </div>
-        <div className="mc-top-actions">
-          <a href="#product">Product notes</a>
-          <a href="#lab">Lab</a>
-          <ThemeToggle theme={theme} onToggle={toggle} />
-        </div>
+        <a className="lp-mark" href="#/">SATS<b>LOOM</b></a>
+        <strong className="mc-store">{store}</strong>
+        <ThemeToggle theme={theme} onToggle={toggle} />
       </header>
-
-      <section className="mc-stats" aria-label="Store totals">
-        <article>
-          <span>Vault balance</span>
-          <strong>{vault?.spendableSats != null ? `${sats(vault.spendableSats)} sats` : "No vault yet"}</strong>
-          <small>{vault?.vaultAddress ? `${vault.vaultAddress.slice(0, 18)}… · signet` : "No merchant vault on this API yet"}</small>
-        </article>
-        <article>
-          <span>Settled revenue</span>
-          <strong>{sats(overview?.revenueSats ?? overview?.settledSats)} sats</strong>
-          <small>{overview?.settledCount ?? 0} settled</small>
-        </article>
-        <article>
-          <span>Pending</span>
-          <strong>{sats(overview?.pendingSats)} sats</strong>
-          <small>{overview?.pendingCount ?? 0} open</small>
-        </article>
-        <article>
-          <span>Refunded</span>
-          <strong>{sats(overview?.refundedSats)} sats</strong>
-          <small>{overview?.invoiceCount ?? invoices.length} invoices</small>
-        </article>
-      </section>
+      <nav className="mc-nav" aria-label="Merchant">
+        <a href="#dashboard" aria-current={section === "dashboard" ? "page" : undefined}>Dashboard</a>
+        <a href="#invoices" aria-current={section === "invoices" ? "page" : undefined}>Invoices</a>
+        <a href="#settings" aria-current={section === "settings" ? "page" : undefined}>Settings</a>
+      </nav>
 
       {error && <p className="mc-error" role="alert">{error}</p>}
       {notice && <p className="mc-notice" role="status">{notice}</p>}
 
-      <div className="mc-grid">
-        <form className="mc-panel" onSubmit={createInvoice}>
-          <h2>New invoice</h2>
-          <label>Amount (sats)<input value={amount} onChange={(event) => setAmount(event.target.value)} inputMode="numeric" required /></label>
-          <label>Description<input value={description} onChange={(event) => setDescription(event.target.value)} maxLength={200} required /></label>
-          <label>Order ID<input value={orderId} onChange={(event) => setOrderId(event.target.value)} maxLength={64} /></label>
-          <label>Buyer email<input value={buyerEmail} onChange={(event) => setBuyerEmail(event.target.value)} type="email" placeholder="optional" /></label>
-          <label>Redirect URL<input value={redirectUrl} onChange={(event) => setRedirectUrl(event.target.value)} placeholder="https://store.example/thanks" /></label>
-          <button type="submit" className="mc-primary" disabled={busy}>{busy ? "Working…" : "Create invoice"}</button>
-          {issued && checkoutLink && (
-            <div className="mc-issued">
-              <p>Checkout link</p>
-              <code>{checkoutLink}</code>
-              <button type="button" onClick={() => navigator.clipboard.writeText(checkoutLink)}>Copy link</button>
-              <canvas id="issue-qr" aria-label="Checkout QR" />
-              <a href={issued.checkoutUrl}>Open checkout</a>
+      {section === "dashboard" && (
+        <main className="mc-narrow">
+          <section className="mc-stats" aria-label="Store totals">
+            <article>
+              <span>Balance</span>
+              <strong>{vault?.spendableSats != null ? `${formatSats(vault.spendableSats)}` : "—"}</strong>
+              <small>sats in your vault</small>
+            </article>
+            <article>
+              <span>Paid</span>
+              <strong>{formatSats(overview?.revenueSats ?? overview?.settledSats)}</strong>
+              <small>{overview?.settledCount ?? 0} invoices</small>
+            </article>
+            <article>
+              <span>Waiting</span>
+              <strong>{formatSats(overview?.pendingSats)}</strong>
+              <small>{overview?.pendingCount ?? 0} open</small>
+            </article>
+          </section>
+          <section className="mc-panel">
+            <div className="mc-panel-head">
+              <h2>Recent invoices</h2>
+              <a href="#invoices">View all</a>
             </div>
-          )}
-        </form>
-
-        <section className="mc-panel">
-          <div className="mc-filters">
-            <h2>Invoices</h2>
-            <label className="mc-inline">Search
-              <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Order, email, id" />
-            </label>
-            <label className="mc-inline">Status
-              <select value={status} onChange={(event) => setStatus(event.target.value)}>
-                {STATUSES.map((item) => <option key={item || "all"} value={item}>{item || "All"}</option>)}
-              </select>
-            </label>
-            <button type="button" onClick={() => load().catch((cause) => setError(cause instanceof Error ? cause.message : String(cause)))}>Refresh</button>
-          </div>
-          <div className="mc-table-wrap">
-            <table className="mc-table">
-              <thead>
-                <tr><th>Created</th><th>Order</th><th>Description</th><th>Amount</th><th>Status</th></tr>
-              </thead>
-              <tbody>
-                {invoices.length === 0 && <tr><td colSpan={5}>No invoices match.</td></tr>}
-                {invoices.map((row) => (
-                  <tr
-                    key={row.id}
-                    className={selectedId === row.id ? "is-selected" : ""}
-                    tabIndex={0}
-                    onClick={() => openDetail(row.id)}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter" || event.key === " ") {
-                        event.preventDefault();
-                        openDetail(row.id);
-                      }
-                    }}
-                  >
-                    <td>{when(row.createdAt)}</td>
-                    <td>{row.orderId || "—"}</td>
-                    <td>{row.memo || "—"}</td>
-                    <td>{sats(row.amountSats)}</td>
-                    <td><span className={`co-status co-${row.merchantStatus.toLowerCase()}`}>{row.merchantStatus}</span></td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </section>
-      </div>
-
-      {detail && (
-        <section className="mc-panel mc-detail" aria-label="Invoice detail">
-          <header>
-            <h2>{detail.orderId ? `Order ${detail.orderId}` : detail.id.slice(0, 8)}</h2>
-            <span className={`co-status co-${detail.merchantStatus.toLowerCase()}`}>{detail.merchantStatus}{detail.settlement?.late ? " · late" : ""}</span>
-          </header>
-          <p>{detail.memo} · {sats(detail.amountSats)} sats · {detail.buyerEmail || "no buyer email"}</p>
-          {detail.settlement?.simulation === true && <p className="mc-sim">This settlement was recorded by the lab rail. It did not move signet sats.</p>}
-          {detail.settlement?.explorerUrl && <p><a href={detail.settlement.explorerUrl} target="_blank" rel="noreferrer">Tachi explorer</a></p>}
-          {detail.settlement?.bitcoinExplorerUrl && <p><a href={detail.settlement.bitcoinExplorerUrl} target="_blank" rel="noreferrer">Bitcoin explorer</a></p>}
-          <h3>Payments</h3>
-          <ul>
-            {(detail.payments ?? []).length === 0 && <li>No payment attempt yet.</li>}
-            {(detail.payments ?? []).map((payment) => (
-              <li key={payment.id}>
-                {payment.rail} · {payment.status} · {sats(payment.amountSats)} sats
-                {payment.explorerUrl && <> · <a href={payment.explorerUrl} target="_blank" rel="noreferrer">explorer</a></>}
-                {payment.bitcoinExplorerUrl && <> · <a href={payment.bitcoinExplorerUrl} target="_blank" rel="noreferrer">bitcoin</a></>}
-                {payment.error && <span className="mc-error"> {payment.error}</span>}
-                {(payment.unmatchedDeposits ?? []).map((deposit) => (
-                  <span key={deposit.txid}> · off-amount {deposit.amountSats} sats (not credited)</span>
-                ))}
-              </li>
-            ))}
-          </ul>
-          <h3>Events</h3>
-          <ol className="mc-events">
-            {(detail.events ?? []).map((event) => (
-              <li key={event.id}><time dateTime={event.at}>{when(event.at)}</time> {event.type}{event.simulation ? " · simulation" : ""}</li>
-            ))}
-          </ol>
-          {detail.merchantStatus === "Settled" && detail.settlement?.routeId === "tachi-pay-instant" && detail.settlement.simulation === false && (
-            <button type="button" className="mc-primary" disabled={busy} onClick={refund}>Refund on Tachi</button>
-          )}
-          {detail.settlement?.routeId === "tachi-pay-vault" && detail.settlement.simulation === false && (
-            <p className="mc-sim">Pay-to-vault refunds are not sent from here. The customer paid from their own signet wallet, and this adapter will not guess a transfer back. The invoice stays Settled.</p>
-          )}
-        </section>
+            <InvoiceTable rows={recent} onOpen={openDetail} empty="No invoices yet." />
+          </section>
+        </main>
       )}
 
-      <details className="mc-operator">
-        <summary>Operator token</summary>
-        <p>Customers never see this. It unlocks the invoice list, refunds, and vault actions when the API is in production. Leave it empty for a local demo.</p>
-        <label>Admin token
-          <input type="password" value={tokenDraft} autoComplete="off" onChange={(event) => setTokenDraft(event.target.value)} />
-        </label>
-        <button type="button" onClick={() => { setOperatorToken(tokenDraft.trim()); load().catch((cause) => setError(cause instanceof Error ? cause.message : String(cause))); }}>Save token</button>
-      </details>
+      {section === "invoices" && (
+        <main className="mc-narrow">
+          {!detail && (
+            <section className="mc-panel">
+              <div className="mc-panel-head">
+                <h2>Invoices</h2>
+                <button type="button" className="mc-primary" onClick={() => { setCreating((open) => !open); setIssuedLink(""); }}>New invoice</button>
+              </div>
+              {creating && (
+                <form className="mc-form" onSubmit={createInvoice}>
+                  <label>Amount (sats)<input value={amount} onChange={(event) => setAmount(event.target.value)} inputMode="numeric" required /></label>
+                  <label>Description<input value={description} onChange={(event) => setDescription(event.target.value)} required /></label>
+                  <label>Order ID<input value={orderId} onChange={(event) => setOrderId(event.target.value)} /></label>
+                  <label>Buyer email<input value={buyerEmail} onChange={(event) => setBuyerEmail(event.target.value)} type="email" /></label>
+                  <label>Return URL<input value={redirectUrl} onChange={(event) => setRedirectUrl(event.target.value)} placeholder="https://" /></label>
+                  <button type="submit" className="mc-primary" disabled={busy}>{busy ? "Creating…" : "Create"}</button>
+                </form>
+              )}
+              {issuedLink && (
+                <div className="mc-issued">
+                  <p>Checkout link</p>
+                  <code>{issuedLink}</code>
+                  <button type="button" onClick={() => navigator.clipboard.writeText(issuedLink)}>Copy</button>
+                  <canvas id="issue-qr" aria-label="Checkout QR" />
+                </div>
+              )}
+              <div className="mc-filters">
+                <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search" aria-label="Search invoices" />
+                <select value={status} onChange={(event) => setStatus(event.target.value)} aria-label="Filter by status">
+                  {FILTERS.map((item) => <option key={item.label} value={item.value}>{item.label}</option>)}
+                </select>
+              </div>
+              <InvoiceTable rows={invoices} onOpen={openDetail} empty="No invoices match." />
+            </section>
+          )}
+          {detail && (
+            <section className="mc-panel">
+              <button type="button" className="mc-text" onClick={() => setDetail(null)}>All invoices</button>
+              <h2>{detail.orderId ? `Order ${detail.orderId}` : "Invoice"}</h2>
+              <p className="mc-lead">{detail.memo || "Payment"} · {formatSats(detail.amountSats)} sats</p>
+              <p><span className={`pay-label pay-${detail.merchantStatus.toLowerCase()}`}>{paymentLabel(detail.merchantStatus)}</span></p>
+              {detail.merchantStatus === "Settled" && detail.settlement?.routeId === "tachi-pay-instant" && detail.settlement.simulation === false && (
+                <button type="button" className="mc-primary" disabled={busy} onClick={refund}>Refund</button>
+              )}
+              {detail.settlement?.routeId === "tachi-pay-vault" && detail.settlement.simulation === false && detail.merchantStatus === "Settled" && (
+                <p className="mc-muted">Refund this from your wallet. It stays Paid here.</p>
+              )}
+              <details className="mc-details">
+                <summary>Payment details</summary>
+                <ul>
+                  {(detail.payments ?? []).length === 0 && <li>No payment yet.</li>}
+                  {(detail.payments ?? []).map((payment) => (
+                    <li key={payment.id}>
+                      {formatSats(payment.amountSats)} sats · {payment.status}
+                      {payment.explorerUrl && <> · <a href={payment.explorerUrl} target="_blank" rel="noreferrer">Tachi</a></>}
+                      {payment.bitcoinExplorerUrl && <> · <a href={payment.bitcoinExplorerUrl} target="_blank" rel="noreferrer">Bitcoin</a></>}
+                    </li>
+                  ))}
+                  {detail.settlement?.txid && <li>Reference {detail.settlement.txid}</li>}
+                  {(detail.events ?? []).map((event) => (
+                    <li key={event.id}>{when(event.at)} · {event.type.replaceAll(".", " ")}</li>
+                  ))}
+                </ul>
+              </details>
+            </section>
+          )}
+        </main>
+      )}
+
+      {section === "settings" && (
+        <main className="mc-narrow">
+          <section className="mc-panel">
+            <h2>Settings</h2>
+            <p className="mc-lead">{store}</p>
+            <p className="mc-muted">The store name is set on the API. Customers never see the operator token.</p>
+            <label>Operator token
+              <input type="password" value={tokenDraft} autoComplete="off" onChange={(event) => setTokenDraft(event.target.value)} />
+            </label>
+            <button type="button" className="mc-primary" onClick={() => { setOperatorToken(tokenDraft.trim()); load().catch((cause) => setError(cause instanceof Error ? cause.message : String(cause))); }}>Save</button>
+            <p className="mc-muted"><a href="#lab">Developer</a></p>
+          </section>
+        </main>
+      )}
     </div>
+  );
+}
+
+function InvoiceTable({ rows, onOpen, empty }: { rows: InvoiceRow[]; onOpen: (id: string) => void; empty: string }) {
+  if (rows.length === 0) return <p className="mc-muted">{empty}</p>;
+  return (
+    <table className="mc-table">
+      <thead>
+        <tr><th>Order</th><th>Description</th><th>Amount</th><th>Status</th></tr>
+      </thead>
+      <tbody>
+        {rows.map((row) => (
+          <tr key={row.id} tabIndex={0} onClick={() => { window.location.hash = "invoices"; onOpen(row.id); }} onKeyDown={(event) => {
+            if (event.key === "Enter") onOpen(row.id);
+          }}>
+            <td>{row.orderId || "—"}</td>
+            <td>{row.memo || "—"}</td>
+            <td>{formatSats(row.amountSats)}</td>
+            <td>{paymentLabel(row.merchantStatus)}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
   );
 }

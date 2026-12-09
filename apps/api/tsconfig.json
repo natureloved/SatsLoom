@@ -13,6 +13,7 @@
     "allowImportingTsExtensions": true
   },
   "include": [
+    "src/pg.d.ts",
     "src/server.ts",
     "src/storage.ts",
     "src/tachi-fund.ts",

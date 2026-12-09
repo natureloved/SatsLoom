@@ -25,6 +25,7 @@ import {
 import type { Invoice, Merchant, RouteQuote, Settlement } from "@satsloom/shared";
 import { jsonSafe } from "@satsloom/shared";
 import { checkoutTokenMatches, hashCheckoutToken, newCheckoutToken, presentedCheckoutToken, webhookSimulation } from "./checkout-auth.ts";
+import { databaseUrl, flushDurableSync, hydrateDurableFiles } from "./durable-sync.ts";
 import { PersistentStore, type IdempotencyRecord, type WebhookLog } from "./storage.ts";
 import { executeTachiInstantRefund, PAY_VAULT_REFUND_REASON } from "./tachi-refund.ts";
 import {
@@ -83,6 +84,11 @@ const defaultStoreFile = fileURLToPath(new URL("../data/satsloom.json", import.m
 const storeFile = process.env.NODE_ENV === "test"
   ? undefined
   : process.env.SATSLOOM_DATA_FILE ?? (process.env.VERCEL === "1" ? undefined : defaultStoreFile);
+// Postgres, when configured, is the copy that survives a free-host restart.
+// Hydrate the data directory before the JSON store and the vault files are read.
+if (databaseUrl()) {
+  await hydrateDurableFiles();
+}
 const store = new PersistentStore(storeFile);
 const loaded = store.load();
 
@@ -799,6 +805,7 @@ app.addHook("preHandler", async (request: any, reply) => {
 
 app.addHook("onClose", async () => {
   store.flush(aggregates, quotes, transactions, refunds, payouts, webhookLogs, webhookUrls, idempotencyRecords, liquidity.reservedSats);
+  await flushDurableSync();
 });
 
 app.addHook("onSend", async (request, reply, payload) => {
@@ -813,13 +820,21 @@ app.addHook("onSend", async (request, reply, payload) => {
 app.options("/*", async (_request, reply) => reply.code(204).send());
 
 app.get("/api/health", async (request) => {
-  const descriptor = activeRail.describe();
-  let railHealth;
-  try {
-    railHealth = await activeRail.health();
-  } catch (error) {
-    railHealth = { reachable: false, detail: error instanceof Error ? error.message : String(error) };
-  }
+  // Uptime pings must stay cheap. The rail check is local for the fixture and
+  // bounded so a stuck node cannot hold the ping open.
+  const railHealth = await new Promise<{ reachable: boolean; detail?: string }>((resolve) => {
+    const timer = setTimeout(() => resolve({ reachable: false, detail: "rail health timed out" }), 800);
+    activeRail.health().then(
+      (health) => {
+        clearTimeout(timer);
+        resolve(health as { reachable: boolean; detail?: string });
+      },
+      (error: unknown) => {
+        clearTimeout(timer);
+        resolve({ reachable: false, detail: error instanceof Error ? error.message : String(error) });
+      },
+    );
+  });
   // What can actually settle a payment here. The Lightning rail is a
   // fixture (no LND node is configured), so live settlement is the Tachi
   // flows — instant transfer and pay-to-vault on Bitcoin signet — when the
@@ -841,12 +856,13 @@ app.get("/api/health", async (request) => {
       network: "signet",
       routes: ["pay-instant", "pay-vault"],
     },
-    persisted: Boolean(storeFile),
+    persisted: Boolean(storeFile) || Boolean(databaseUrl()),
+    storage: databaseUrl() ? "postgres" : storeFile ? "json" : "memory",
     rail: railSummary(),
     railHealth,
     railConfigError: railConfigError ?? null,
-    persistence: storeFile ? "single-process-local-json" : "ephemeral-process-memory",
-    sharedDatabase: false,
+    persistence: databaseUrl() ? "postgres" : storeFile ? "single-process-local-json" : "ephemeral-process-memory",
+    sharedDatabase: Boolean(databaseUrl()),
   });
 });
 
@@ -1999,6 +2015,13 @@ export default vercelHandler;
 // A self-hosted run listens on a port and starts the watcher; Vercel invokes the default export
 // above with a plain req/res and must not bind a port or start background timers.
 if (process.env.NODE_ENV !== "test" && !process.env.VERCEL) {
+  const shutdown = () => {
+    void flushDurableSync().finally(() => {
+      void app.close().finally(() => process.exit(0));
+    });
+  };
+  process.once("SIGTERM", shutdown);
+  process.once("SIGINT", shutdown);
   app.listen({ port: Number(process.env.PORT ?? 3001), host: "0.0.0.0" }).then(() => {
     // Restore any fund jobs that were persisted before a restart, so an
     // unfinished run resumes from its recorded stage instead of being lost.
@@ -2008,10 +2031,12 @@ if (process.env.NODE_ENV !== "test" && !process.env.VERCEL) {
     // Restore the merchant vault and any unfinished pay-to-vault payments the
     // same way, so a restart resumes them instead of stranding the vault or
     // losing a payment that is already on its way. The settlement callback is
-    // re-attached, so a resumed payment can still confirm its invoice. If the
-    // vault cannot be restored, the payments are left alone (still persisted
-    // as watching) rather than resumed into a failure: they resume on the
-    // next restart, once the vault is back.
+    // re-attached, so a resumed payment can still confirm its invoice. Files
+    // were hydrated from Postgres before listen() when DATABASE_URL is set,
+    // so a free host that slept still resumes deposit watchers that were
+    // "watching". If the vault cannot be restored, the payments are left
+    // alone (still persisted as watching) rather than resumed into a failure:
+    // they resume on the next restart, once the vault is back.
     void (async () => {
       let vaultRestored = false;
       try {

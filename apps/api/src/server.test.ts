@@ -215,6 +215,15 @@ describe("invoice API workflow", () => {
     expect(Array.isArray(webhooks.json().data)).toBe(true);
   });
 
+  it("answers a lightweight health ping without an admin token", async () => {
+    const health = await app.inject({ method: "GET", url: "/api/health" });
+    expect(health.statusCode).toBe(200);
+    expect(health.json().data.ok).toBe(true);
+    expect(health.json().data.service).toBe("satsloom-api");
+    expect(health.json().data.storage).toBe("memory");
+    expect(health.json().data.sharedDatabase).toBe(false);
+  });
+
   it("guards live payout endpoint when no live node is configured", async () => {
     const res = await app.inject({
       method: "POST",

@@ -9,6 +9,7 @@ import {
   markDepositConsumed,
 } from "./tachi-merchant-vault.ts";
 import { satsloomDataDir } from "./data-dir.ts";
+import { scheduleDurableSync } from "./durable-sync.ts";
 import type { TachiAdapter } from "@satsloom/tachi-adapter";
 
 /**
@@ -160,6 +161,7 @@ function persistEntry(entry: PaymentEntry, required: boolean): void {
     writeFileSync(tmp, `${JSON.stringify(record, null, 2)}\n`, "utf8");
     chmodSync(tmp, 0o600);
     renameSync(tmp, paymentFilePath(dir, entry.payment.id));
+    scheduleDurableSync();
   } catch (error) {
     if (required) throw error;
     console.error(`[tachi-pay-vault] failed to persist payment ${entry.payment.id}:`, error instanceof Error ? error.message : String(error));

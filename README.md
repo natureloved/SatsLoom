@@ -103,7 +103,7 @@ This is deliberate and stays visible. The simulation and live paths run side by 
 
 ## Merchant console
 
-The web app opens on the merchant console (`#invoices`). A merchant creates an invoice (amount, description, order id, optional buyer email and redirect URL) and gets a checkout link `#checkout/<invoiceId>/<checkoutToken>` plus a QR code. The customer page shows the store name, amount, description, countdown, and two pay options: instant settlement from the funded customer vault, or pay-to-vault with Xverse or UniSat. Status updates over the invoice SSE stream. A settled invoice shows a receipt with explorer links and can send the customer back to `redirectUrl`.
+The site opens on a short landing page. **Open merchant console** goes to the store: Dashboard (balance, paid, waiting, recent invoices), Invoices, and Settings. A new invoice returns a checkout link `#checkout/<invoiceId>/<checkoutToken>` and a QR code. The customer page shows the store name, amount, a QR, a countdown, and Pay. Status updates over the invoice SSE stream. A paid invoice shows a receipt and can send the customer back to `redirectUrl`. Route lab, x402, and telemetry are under `#lab`, not in the store.
 
 The checkout token is scoped to that one invoice (`Authorization: Checkout <token>`). It can start a payment for that invoice. It cannot list invoices, refund, or create vaults. `SATSLOOM_ADMIN_TOKEN` stays on operator actions (invoice list in production, refunds, vault funding, top-up). The customer page has no admin-token field.
 
@@ -117,40 +117,63 @@ Lightning and the route lab stay available at `#lab` and `#product`. They are no
 
 ## Deployment
 
-The API is a long-lived Node process with a persistent disk. Do not put it on Vercel: the pay-to-vault watcher and the JSON store need a process that stays up. `Dockerfile.api` and `fly.toml` are the always-on path. The same image runs on Render or Railway if you attach a disk and point `SATSLOOM_DATA_FILE` at it.
+The web app stays on Vercel. The API does not: it has to stay a process so pay-to-vault watchers can run. Render's free web service has no card check and no disk that survives sleep, so the API stores its JSON files in hosted Postgres (Neon or Supabase, both free, no card) and reloads them on every boot. `GET /api/health` is public, does not touch the database, and is what an uptime monitor hits so the free instance does not stay asleep.
 
-The web app calls `VITE_API_BASE_URL` when that build-time variable is set, and same-origin `/api` when it is empty (the Vite dev proxy). `apps/web/vercel.json` does not rewrite `/api` at a tunnel.
+Local dev leaves `DATABASE_URL` unset and keeps the JSON file. Tests do the same.
 
-### Fly.io
+`render.yaml` is a Render blueprint for that service (`Dockerfile.api`, plan Free, health check `/api/health`). `fly.toml` remains in the repo for a host with a volume; it is not the path below.
 
-From the repo root, after `fly auth login`:
+### 1. Postgres
 
-```sh
-fly launch --no-deploy          # first time; accept fly.toml
-fly volumes create satsloom-data --size 1 --region jnb
-fly secrets set SATSLOOM_ADMIN_TOKEN=<redacted> SATSLOOM_PROOF_SECRET=<redacted>
-# optional, only if you deliver webhooks:
-# fly secrets set SATSLOOM_WEBHOOK_SECRET=<redacted>
-fly deploy
-```
+Create a free database and copy its **pooled** connection string (TLS on).
 
-`fly.toml` already sets `NODE_ENV`, `PORT`, `SATSLOOM_DEMO_MODE=false`, `SATSLOOM_TACHI_FUND_ENABLED=true`, `SATSLOOM_DATA_FILE=/app/data/satsloom.json`, and mounts the `satsloom-data` volume at `/app/data`. Vault files live in that same directory (`apps/api/src/data-dir.ts`). Set `WEB_ORIGIN` to the web origin (the file uses the current Vercel origin) so the browser can call the API. Set `SATSLOOM_STORE_NAME` to the name shown on checkout. Copy an existing signet vault directory onto the volume out of band; do not commit it. `.dockerignore` excludes `apps/api/.data/`.
+- Neon: New project, then Connect, pooled connection. The host looks like `ep-….neon.tech` and the URL includes `sslmode=require`.
+- Supabase: Project Settings, Database, Connection string, URI, **Transaction pooler** (port 6543). Append `?sslmode=require` if it is missing.
 
-Health check: `GET /api/health`.
+That URL is `DATABASE_URL`. It will hold invoice state and the signet vault files, including mnemonics. Treat the database as a secret. Do not commit the URL.
 
-### Web
+On startup the API runs `CREATE TABLE IF NOT EXISTS satsloom_documents` itself. There is no migration command.
 
-Build the static app with the API origin:
+### 2. Render
 
-```sh
-VITE_API_BASE_URL=https://<your-app>.fly.dev npm run build --workspace @satsloom/web
-```
+In the Render dashboard: New, Web Service, connect this repo. Language Docker. Dockerfile path `Dockerfile.api`. Root directory the repo. Instance type Free. Health check path `/api/health`.
 
-On Vercel, set `VITE_API_BASE_URL` in the project environment before the build. The value is the API origin with no `/api` suffix and no trailing slash. The API must have `WEB_ORIGIN` equal to the web origin (for example `https://<project>.vercel.app`).
+Or, from the repo: Render, New, Blueprint, and point it at `render.yaml`. Fill the secrets the blueprint marks as sync: false.
 
-### Render or Railway
+Environment variables on the service (names only here; set the values in the dashboard):
 
-Use `Dockerfile.api` as the API service, attach a persistent disk, and set the same variables Fly sets: `NODE_ENV`, `PORT`, `SATSLOOM_DEMO_MODE`, `SATSLOOM_TACHI_FUND_ENABLED`, `SATSLOOM_DATA_FILE` (a path on the disk), `WEB_ORIGIN`, `SATSLOOM_STORE_NAME`, plus the secrets `SATSLOOM_ADMIN_TOKEN` and `SATSLOOM_PROOF_SECRET`. Point the web build's `VITE_API_BASE_URL` at that service.
+| Name | Value |
+|---|---|
+| `NODE_ENV` | `production` |
+| `SATSLOOM_DEMO_MODE` | `false` |
+| `SATSLOOM_TACHI_FUND_ENABLED` | `true` |
+| `SATSLOOM_DATA_DIR` | `/tmp/satsloom` |
+| `SATSLOOM_DATA_FILE` | `/tmp/satsloom/satsloom.json` |
+| `SATSLOOM_STORE_NAME` | the name on checkout, for example `Acme Coffee` |
+| `DATABASE_URL` | the Neon or Supabase pooled URL |
+| `WEB_ORIGIN` | the Vercel origin, for example `https://satsloom.vercel.app` |
+| `SATSLOOM_ADMIN_TOKEN` | long random string, operator only |
+| `SATSLOOM_PROOF_SECRET` | long random string |
+
+`PORT` is set by Render. Do not pin it.
+
+Deploy. The URL looks like `https://satsloom-api.onrender.com`. Open `https://satsloom-api.onrender.com/api/health` and confirm `"ok": true` and `"storage": "postgres"`.
+
+A free service sleeps after about 15 minutes without traffic. The first request after sleep can take half a minute while Render starts the process, which then reloads Postgres and resumes any pay-to-vault watcher that was still `watching`.
+
+### 3. Uptime ping
+
+In UptimeRobot (free): new monitor, type HTTP(s), URL `https://<your-service>.onrender.com/api/health`, interval 5 minutes. The path needs no token. A 200 keeps the free instance from sleeping. The body is small and does not query Postgres.
+
+### 4. Point the Vercel web app at Render
+
+Vercel project, Settings, Environment Variables:
+
+- `VITE_API_BASE_URL` = `https://<your-service>.onrender.com`
+
+No `/api` suffix and no trailing slash. Vite reads it at **build** time, so redeploy the web project after saving it. The API's `WEB_ORIGIN` must be that Vercel site's origin (`https://<project>.vercel.app`) or the browser will block the checkout.
+
+Locally, leave `VITE_API_BASE_URL` empty. The dev server proxies `/api` to port 3001.
 
 ### Variable names
 
@@ -160,7 +183,8 @@ Use `Dockerfile.api` as the API service, attach a persistent disk, and set the s
 | `SATSLOOM_PROOF_SECRET` | API | Signs demo x402 receipts. |
 | `SATSLOOM_DEMO_MODE` | API | `false` in production. Simulation routes then answer 503. |
 | `SATSLOOM_TACHI_FUND_ENABLED` | API | `true` to enable instant pay, pay-to-vault, and the merchant vault. |
-| `SATSLOOM_DATA_FILE` | API | JSON store path. Vault files share its directory. |
+| `DATABASE_URL` | API | Pooled Neon or Supabase URL. Unset locally; the JSON file is the store. |
+| `SATSLOOM_DATA_FILE` | API | JSON store path. Vault files share its directory. On Render this is a cache hydrated from Postgres. |
 | `SATSLOOM_DATA_DIR` | API | Optional override for that directory. |
 | `SATSLOOM_STORE_NAME` | API | Name on checkout and the console. |
 | `WEB_ORIGIN` | API | Browser origin allowed to call the API. |
