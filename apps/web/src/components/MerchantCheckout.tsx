@@ -182,8 +182,14 @@ export function MerchantCheckout() {
             ) : (
               <>
                 <canvas id="pay-qr" aria-label="Payment QR" />
-                <button type="button" className="co-primary" disabled={busy} onClick={pay}>{busy ? "Paying…" : "Pay"}</button>
-                <button type="button" className="co-text" disabled={busy} onClick={payInstant}>Pay instantly</button>
+                <div className="co-choice">
+                  <button type="button" className="co-primary" disabled={busy} onClick={pay}>{busy ? "Paying…" : "Pay from my wallet"}</button>
+                  <p>Send this amount from Xverse or UniSat.</p>
+                </div>
+                <div className="co-choice">
+                  <button type="button" className="co-text" disabled={busy} onClick={payInstant}>Pay instantly with Tachi</button>
+                  <p>Uses the store’s funded vault. Confirms in seconds.</p>
+                </div>
               </>
             )}
             {payError && <p className="co-error" role="alert">{payError}</p>}

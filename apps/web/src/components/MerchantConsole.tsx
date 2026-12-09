@@ -179,8 +179,14 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
           <section className="mc-stats" aria-label="Store totals">
             <article>
               <span>Balance</span>
-              <strong>{vault?.spendableSats != null ? `${formatSats(vault.spendableSats)}` : "—"}</strong>
-              <small>sats in your vault</small>
+              {vault?.spendableSats != null ? (
+                <>
+                  <strong>{formatSats(vault.spendableSats)}</strong>
+                  <small>sats in your vault</small>
+                </>
+              ) : (
+                <a className="mc-vault-empty" href="#settings">Connect your vault in Settings</a>
+              )}
             </article>
             <article>
               <span>Paid</span>
@@ -278,6 +284,20 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
             <h2>Settings</h2>
             <p className="mc-lead">{store}</p>
             <p className="mc-muted">The store name is set on the API. Customers never see the operator token.</p>
+            <h3>Vault</h3>
+            {vault?.vaultAddress ? (
+              <p className="mc-muted"><code>{vault.vaultAddress}</code></p>
+            ) : (
+              <p className="mc-muted">No vault yet. Create one to show a balance and accept wallet payments.</p>
+            )}
+            <button type="button" className="mc-primary" disabled={busy} onClick={() => {
+              setBusy(true);
+              setError("");
+              apiFetch("/api/tachi/merchant-vault", { method: "POST", headers: operatorHeaders(), body: "{}" })
+                .then(() => load())
+                .catch((cause) => setError(cause instanceof Error ? cause.message : String(cause)))
+                .finally(() => setBusy(false));
+            }}>Create vault</button>
             <label>Operator token
               <input type="password" value={tokenDraft} autoComplete="off" onChange={(event) => setTokenDraft(event.target.value)} />
             </label>

@@ -1226,14 +1226,14 @@ app.get("/api/merchant", async (request) => envelope(request.id, merchant));
 
 app.get("/api/overview", async (request) => {
   const all = [...aggregates.values()];
-  const settled = all.filter((item) => item.lifecycle === "SETTLED" && item.settlement?.simulation === false);
-  const refunded = all.filter((item) => item.lifecycle === "REFUNDED" && item.settlement?.simulation === false);
+  const settled = all.filter((item) => item.lifecycle === "SETTLED");
+  const refunded = all.filter((item) => item.lifecycle === "REFUNDED");
   const pending = all.filter((item) => {
     const status = merchantInvoiceStatus(item, Date.now(), { partial: invoiceHasPartial(item.invoice.id) });
     return status === "New" || status === "Processing";
   });
   const settledSats = settled.reduce((sum, item) => sum + item.invoice.amountSats, 0n);
-  const realSettled = settled;
+  const realSettled = settled.filter((item) => item.settlement?.simulation === false);
   return envelope(request.id, {
     storeName: merchant.name,
     invoiceCount: all.length,
@@ -1401,8 +1401,14 @@ app.get("/api/invoices", async (request: any) => {
   const q = typeof query.q === "string" ? query.q.trim().toLowerCase() : "";
   const limitRaw = Number(query.limit ?? 100);
   const limit = Number.isFinite(limitRaw) ? Math.min(200, Math.max(1, Math.floor(limitRaw))) : 100;
+  const seen = new Set<string>();
   const rows = [...aggregates.values()]
     .map((aggregate) => invoiceView(aggregate, false))
+    .filter((row) => {
+      if (seen.has(row.id)) return false;
+      seen.add(row.id);
+      return true;
+    })
     .filter((row) => !statusFilter || String(row.merchantStatus).toLowerCase() === statusFilter)
     .filter((row) => {
       if (!q) return true;
