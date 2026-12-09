@@ -8,7 +8,9 @@ export type WebhookLog = {
   id: string;
   invoiceId: string;
   event: string;
+  /** Origin only. The full destination stays in `deliveryUrl` and is not returned by the log API. */
   url: string;
+  deliveryUrl?: string;
   status: number | "error";
   payload: unknown;
   timestamp: string;

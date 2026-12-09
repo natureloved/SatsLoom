@@ -7665,7 +7665,8 @@ html[data-theme="light"] .code-panel pre {
 .mc-store { font-family: var(--disp); font-size: 18px; }
 .mc-nav {
   display: flex;
-  gap: 18px;
+  flex-wrap: wrap;
+  gap: 12px 18px;
   max-width: 720px;
   margin: 18px auto 8px;
   padding: 0 20px;
@@ -7688,7 +7689,7 @@ html[data-theme="light"] .code-panel pre {
 .mc-lead { margin: 0 0 12px; }
 .mc-form, .mc-issued { display: grid; gap: 10px; margin-bottom: 16px; }
 .mc-form label, .mc-panel > label { display: grid; gap: 6px; color: var(--muted); font-size: 13px; }
-.mc-form input, .mc-filters input, .mc-filters select, .mc-panel > label input {
+.mc-form input, .mc-form select, .mc-filters input, .mc-filters select, .mc-panel > label input, .mc-panel > label select {
   background: var(--ink);
   color: var(--txt);
   border: 1px solid var(--line);
@@ -7735,6 +7736,42 @@ html[data-theme="light"] .code-panel pre {
   border-bottom: 1px solid var(--line);
 }
 .lab-banner a { color: var(--amber); }
+.mc-banner { max-width: 720px; margin: 0 auto 8px; padding: 0 20px; color: var(--amber); font-size: 14px; }
+.mc-links { display: flex; gap: 14px; align-items: center; }
+.mc-links a, .mc-check { color: var(--txt); }
+.mc-panel label.mc-check,
+.mc-form label.mc-check,
+.mc-scopes label.mc-check {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+}
+.mc-list .mc-text { justify-self: start; width: auto; }
+.mc-scopes { border: 0; margin: 0; padding: 0; display: grid; gap: 8px; }
+.mc-scopes legend { color: var(--muted); font-size: 13px; margin-bottom: 4px; }
+.mc-list { list-style: none; margin: 12px 0 0; padding: 0; display: grid; gap: 12px; }
+.mc-list li { display: grid; gap: 2px; padding-top: 12px; border-top: 1px solid var(--line); }
+.mc-list span, .mc-snippet { color: var(--muted); font-size: 13px; }
+.mc-snippet { white-space: pre-wrap; word-break: break-word; background: var(--ink); border-radius: 12px; padding: 12px; font-family: var(--mono); }
+.co-sats { margin: 0; color: var(--muted); font-size: 18px; }
+.co-test { margin: 0; color: var(--amber); font-size: 14px; }
+.co-title { margin: 0; font-family: var(--disp); font-size: 28px; }
+.co-open { width: 100%; display: grid; gap: 10px; text-align: left; }
+.co-open label { display: grid; gap: 6px; color: var(--muted); font-size: 13px; }
+.co-open input { background: var(--ink); color: var(--txt); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; font: inherit; }
+.pos-page { min-height: 100vh; background: var(--ink); color: var(--txt); font-family: var(--body); }
+.pos-main { max-width: 420px; margin: 0 auto; padding: 12px 20px 32px; display: grid; gap: 16px; }
+.pos-amount { margin: 8px 0; text-align: center; font-family: var(--disp); font-size: 48px; line-height: 1.1; }
+.pos-note { width: 100%; background: var(--ink); color: var(--txt); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; font: inherit; }
+.pos-keys { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.pos-keys button { min-height: 72px; font-size: 28px; border-radius: 14px; border: 1px solid var(--line); background: var(--panel); color: var(--txt); font-family: var(--disp); }
+.pos-actions { display: grid; gap: 8px; }
+.pos-charge { min-height: 56px; font-size: 18px; }
+.pos-result { display: grid; justify-items: center; gap: 12px; text-align: center; }
+.store-example { max-width: 720px; margin: 0 auto; padding: 32px 20px 64px; font-family: var(--body); color: var(--txt); }
 @media (max-width: 700px) {
   .mc-stats { grid-template-columns: 1fr; }
+  .pos-amount { font-size: 40px; }
+  .pos-keys button { min-height: 64px; }
 }

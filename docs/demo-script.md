@@ -8,7 +8,7 @@ Set `SATSLOOM_STORE_NAME="Acme Coffee"` before starting the API.
 
 1. `npm ci`, then `npm run dev`.
 2. Open `http://localhost:5174`. The page is one headline and **Open merchant console**.
-3. The console is Dashboard, Invoices, and Settings. Leave the operator token empty. Customers are not asked for it.
+3. The console is Dashboard, Invoices, Payment links, Payouts, and Settings. Leave the operator token empty. Customers are not asked for it.
 
 ## 1. Merchant creates Order #1042 (45 seconds)
 
@@ -32,6 +32,17 @@ Set `SATSLOOM_STORE_NAME="Acme Coffee"` before starting the API.
 1. On a **Paid** instant payment, click **Refund**. The invoice becomes **Refunded**.
 2. If the merchant VTXO holds exactly the invoice amount, the daemon fee cannot be paid from it. The console shows that error and the invoice stays **Settled**. Say that. Do not call it refunded.
 3. A pay-to-vault invoice cannot be refunded here: the customer's wallet key is not on the server. The API answers with `executed: false` and leaves the invoice Settled. Refund that customer from your own signet wallet if you need to return the deposit.
+
+## 5. The rest of the counter (about a minute)
+
+Say each one in a sentence, then move on.
+
+1. **Payment links.** Create a fixed-price link and a “customer enters the amount” link. Open the fixed link. It starts a checkout.
+2. **Point of sale.** From the dashboard, open Point of sale. Type an amount, add a note, charge. The QR is the checkout.
+3. **Prices.** In Settings, choose Nigerian naira or US dollars. The next invoice shows that price and the sats, and says the rate is locked. If the price feed is down, the page says the rate is a stand-in.
+4. **Payouts.** Available, waiting, and not withdrawable. Withdrawing to a `tb1…` address stays **Not sent** — say that nothing was broadcast. A 64-character public key is a Tachi transfer only when a received instant payment can cover the amount and the fee.
+5. **Test mode.** Turn it on. The banner says no bitcoin moves. Mark a checkout paid with the test button. Turn it off before a real payment.
+6. **A website.** Open `/example-store.html`, paste a key from API keys and webhooks, and use Pay with SatsLoom. The WooCommerce plugin is `plugins/woocommerce/satsloom-gateway`.
 
 ## What not to open unless asked
 

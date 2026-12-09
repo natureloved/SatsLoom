@@ -39,6 +39,22 @@ export type TachiCredit = {
   amountSats: string;
 };
 
+export type StoreCurrency = "sats" | "USD" | "NGN";
+
+/** Fiat (or sats) price captured when the invoice was created. It does not move after that. */
+export type LockedPrice = {
+  currency: StoreCurrency;
+  /** Major units for USD and NGN (`10.00`), or sats when currency is sats. */
+  amount: string;
+  amountSats: string;
+  /** Price of 1 BTC in `currency`. Null when the invoice is priced in sats. */
+  btcPrice: string | null;
+  source: string;
+  fallback: boolean;
+  note?: string;
+  lockedAt: string;
+};
+
 export type InvoiceAggregate = {
   invoice: Invoice;
   lifecycle: InvoiceLifecycle;
@@ -54,6 +70,12 @@ export type InvoiceAggregate = {
   amountReceivedSats?: bigint;
   /** Present once a Tachi payment has credited the merchant, so a refund can spend that VTXO. */
   tachiCredit?: TachiCredit;
+  /** Set when the invoice was priced in fiat. The rate stays the one stored here. */
+  pricing?: LockedPrice;
+  /** Practice invoice. A test payment does not move bitcoin. */
+  sandbox?: boolean;
+  /** Payment link that created this invoice, when it came from one. */
+  paymentLinkId?: string;
 };
 
 export type MerchantInvoiceStatus = "New" | "Processing" | "Settled" | "Expired" | "Refunded" | "Invalid";

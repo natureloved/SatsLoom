@@ -1,0 +1,384 @@
+import React, { useEffect, useState } from "react";
+import { apiFetch, operatorHeaders } from "../lib/api";
+import { formatFiat, formatSats } from "../lib/payment-label";
+
+type Currency = "sats" | "USD" | "NGN";
+
+type LinkRow = {
+  id: string;
+  title: string;
+  kind: "fixed" | "open";
+  currency: Currency;
+  amount?: string;
+  note?: string;
+  active: boolean;
+};
+
+type PayoutRow = {
+  id: string;
+  amountSats: string;
+  destination: string;
+  status: "sent" | "not-sent" | "failed";
+  note: string;
+  explorerUrl?: string;
+  createdAt?: string;
+};
+
+type Balance = {
+  availableSats?: string | null;
+  pendingSats?: string;
+  lockedSats?: string | null;
+  vaultAddress?: string | null;
+  note?: string;
+};
+
+type ApiKey = {
+  id: string;
+  label: string;
+  prefix: string;
+  scopes: string[];
+  sandbox: boolean;
+  revokedAt?: string;
+};
+
+type Delivery = {
+  id: string;
+  event: string;
+  status: number | "error";
+  timestamp: string;
+  url?: string;
+};
+
+const SCOPES: Array<{ id: string; label: string }> = [
+  { id: "invoices:write", label: "Create payments" },
+  { id: "invoices:read", label: "View payments" },
+  { id: "links:write", label: "Payment links" },
+  { id: "payouts:read", label: "View payouts" },
+  { id: "payouts:write", label: "Send payouts" },
+  { id: "webhooks:manage", label: "Webhooks" },
+];
+
+function payoutLabel(status: string): string {
+  if (status === "sent") return "Sent";
+  if (status === "failed") return "Failed";
+  return "Not sent";
+}
+
+function shortDest(value: string): string {
+  if (value.length <= 18) return value;
+  return `${value.slice(0, 8)}…${value.slice(-6)}`;
+}
+
+export function PaymentLinksScreen({ currency }: { currency: Currency }) {
+  const [links, setLinks] = useState<LinkRow[]>([]);
+  const [title, setTitle] = useState("");
+  const [kind, setKind] = useState<"fixed" | "open">("fixed");
+  const [amount, setAmount] = useState("");
+  const [note, setNote] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const load = async () => {
+    setLinks((await apiFetch<{ links: LinkRow[] }>("/api/payment-links", { headers: operatorHeaders() })).data.links ?? []);
+  };
+
+  useEffect(() => {
+    load().catch((cause) => setError(cause instanceof Error ? cause.message : String(cause)));
+  }, []);
+
+  const create = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      await apiFetch("/api/payment-links", {
+        method: "POST",
+        headers: operatorHeaders(),
+        body: JSON.stringify({ title, kind, currency, amount: kind === "fixed" ? amount : undefined, note: note || undefined }),
+      });
+      setTitle("");
+      setAmount("");
+      setNote("");
+      await load();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const share = (id: string) => `${window.location.origin}${window.location.pathname}#pay/${id}`;
+
+  return (
+    <main className="mc-narrow">
+      {error && <p className="mc-error" role="alert">{error}</p>}
+      <section className="mc-panel">
+        <h2>Payment links</h2>
+        <p className="mc-muted">Share a link for a product, a tip, or a donation. Opening it starts a payment.</p>
+        <form className="mc-form" onSubmit={create}>
+          <label>Name<input value={title} onChange={(event) => setTitle(event.target.value)} required /></label>
+          <label>Price
+            <select value={kind} onChange={(event) => setKind(event.target.value as "fixed" | "open")}>
+              <option value="fixed">Fixed price</option>
+              <option value="open">Customer enters the amount</option>
+            </select>
+          </label>
+          {kind === "fixed" && <label>Amount<input value={amount} onChange={(event) => setAmount(event.target.value)} inputMode="decimal" required /></label>}
+          <label>Note<input value={note} onChange={(event) => setNote(event.target.value)} /></label>
+          <button type="submit" className="mc-primary" disabled={busy}>{busy ? "Saving…" : "Create link"}</button>
+        </form>
+        {links.length === 0 ? <p className="mc-muted">No links yet.</p> : (
+          <ul className="mc-list">
+            {links.map((link) => (
+              <li key={link.id}>
+                <strong>{link.title}</strong>
+                <span>{link.kind === "open" ? "Customer enters the amount" : link.currency === "sats" ? `${formatSats(link.amount)} sats` : formatFiat(link.currency, link.amount || "0")}{link.active ? "" : " · Stopped"}</span>
+                {link.active && (
+                  <span className="mc-links">
+                    <button type="button" className="mc-text" onClick={() => navigator.clipboard.writeText(share(link.id))}>Copy link</button>
+                    <button type="button" className="mc-text" onClick={() => {
+                      apiFetch(`/api/payment-links/${link.id}/disable`, { method: "POST", headers: operatorHeaders(), body: "{}" })
+                        .then(() => load())
+                        .catch((cause) => setError(cause instanceof Error ? cause.message : String(cause)));
+                    }}>Stop</button>
+                  </span>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+    </main>
+  );
+}
+
+export function PayoutsScreen() {
+  const [balance, setBalance] = useState<Balance | null>(null);
+  const [rows, setRows] = useState<PayoutRow[]>([]);
+  const [amount, setAmount] = useState("");
+  const [destination, setDestination] = useState("");
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const load = async () => {
+    const headers = operatorHeaders();
+    const [balanceBody, history] = await Promise.all([
+      apiFetch<Balance>("/api/merchant/balance", { headers }),
+      apiFetch<PayoutRow[]>("/api/merchant/payouts", { headers }),
+    ]);
+    setBalance(balanceBody.data);
+    setRows(history.data ?? []);
+  };
+
+  useEffect(() => {
+    load().catch((cause) => setError(cause instanceof Error ? cause.message : String(cause)));
+  }, []);
+
+  const withdraw = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const body = await apiFetch<PayoutRow>("/api/merchant/payouts", {
+        method: "POST",
+        headers: operatorHeaders(),
+        body: JSON.stringify({ amountSats: amount.trim(), destination: destination.trim() }),
+      });
+      setNotice(body.data.status === "sent" ? "Sent." : body.data.note);
+      setAmount("");
+      await load();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+      await load().catch(() => {});
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <main className="mc-narrow">
+      {error && <p className="mc-error" role="alert">{error}</p>}
+      {notice && <p className="mc-notice" role="status">{notice}</p>}
+      <section className="mc-stats" aria-label="Vault">
+        <article>
+          <span>Available</span>
+          <strong>{balance?.availableSats != null ? formatSats(balance.availableSats) : "—"}</strong>
+          <small>sats you can send</small>
+        </article>
+        <article>
+          <span>Waiting</span>
+          <strong>{formatSats(balance?.pendingSats)}</strong>
+          <small>not paid yet</small>
+        </article>
+        <article>
+          <span>Not withdrawable</span>
+          <strong>{balance?.lockedSats != null ? formatSats(balance.lockedSats) : "—"}</strong>
+          <small>in the vault, not sent from here</small>
+        </article>
+      </section>
+      <section className="mc-panel">
+        <h2>Withdraw</h2>
+        {!balance?.vaultAddress && <p className="mc-muted"><a href="#settings">Connect your vault in Settings</a></p>}
+        <form className="mc-form" onSubmit={withdraw}>
+          <label>Amount (sats)<input value={amount} onChange={(event) => setAmount(event.target.value)} inputMode="numeric" required /></label>
+          <label>Send to<input value={destination} onChange={(event) => setDestination(event.target.value)} placeholder="Public key or tb1 address" required /></label>
+          <button type="submit" className="mc-primary" disabled={busy}>{busy ? "Sending…" : "Withdraw"}</button>
+        </form>
+        <p className="mc-muted">A public key (64 hex characters) is a Tachi transfer on signet. A Bitcoin address is not paid from here — that needs a quorum signature this service does not do.</p>
+        <h3>History</h3>
+        {rows.length === 0 ? <p className="mc-muted">No withdrawals yet.</p> : (
+          <table className="mc-table">
+            <thead><tr><th>Amount</th><th>To</th><th>Status</th></tr></thead>
+            <tbody>
+              {rows.map((row) => (
+                <tr key={row.id}>
+                  <td>{formatSats(row.amountSats)}</td>
+                  <td>{row.explorerUrl ? <a href={row.explorerUrl} target="_blank" rel="noreferrer">{shortDest(row.destination)}</a> : shortDest(row.destination)}</td>
+                  <td title={row.note}>{payoutLabel(row.status)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </section>
+    </main>
+  );
+}
+
+export function DeveloperScreen() {
+  const [keys, setKeys] = useState<ApiKey[]>([]);
+  const [label, setLabel] = useState("");
+  const [scopes, setScopes] = useState<string[]>(["invoices:write"]);
+  const [secret, setSecret] = useState("");
+  const [deliveries, setDeliveries] = useState<Delivery[]>([]);
+  const [webhookUrl, setWebhookUrl] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const load = async () => {
+    const headers = operatorHeaders();
+    const [keyBody, hookBody, settings] = await Promise.all([
+      apiFetch<{ keys: ApiKey[] }>("/api/keys", { headers }),
+      apiFetch<Delivery[]>("/api/webhooks", { headers }),
+      apiFetch<{ webhookUrl?: string }>("/api/store/settings", { headers }),
+    ]);
+    setKeys(keyBody.data.keys ?? []);
+    setDeliveries(hookBody.data ?? []);
+    setWebhookUrl(settings.data.webhookUrl ?? "");
+  };
+
+  useEffect(() => {
+    load().catch((cause) => setError(cause instanceof Error ? cause.message : String(cause)));
+  }, []);
+
+  const toggle = (id: string) => {
+    setScopes((current) => current.includes(id) ? current.filter((item) => item !== id) : [...current, id]);
+  };
+
+  const create = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      const body = await apiFetch<ApiKey & { secret: string }>("/api/keys", {
+        method: "POST",
+        headers: operatorHeaders(),
+        body: JSON.stringify({ label, scopes }),
+      });
+      setSecret(body.data.secret);
+      setLabel("");
+      await load();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const origin = window.location.origin;
+  const snippet = `<script src="${origin}/pay.js" data-api="${origin}" data-checkout="${origin}" async></script>\n<button class="satsloom-button" data-amount="1500" data-currency="NGN" data-description="Drip coffee" data-key="YOUR_KEY">Pay with SatsLoom</button>`;
+
+  return (
+    <main className="mc-narrow">
+      {error && <p className="mc-error" role="alert">{error}</p>}
+      <section className="mc-panel">
+        <h2>API keys</h2>
+        <p className="mc-muted">The secret is shown once. A test-mode key only works while test mode is on.</p>
+        <form className="mc-form" onSubmit={create}>
+          <label>Name<input value={label} onChange={(event) => setLabel(event.target.value)} required /></label>
+          <fieldset className="mc-scopes">
+            <legend>Can</legend>
+            {SCOPES.map((scope) => (
+              <label key={scope.id} className="mc-check">
+                <input type="checkbox" checked={scopes.includes(scope.id)} onChange={() => toggle(scope.id)} />
+                {scope.label}
+              </label>
+            ))}
+          </fieldset>
+          <button type="submit" className="mc-primary" disabled={busy}>{busy ? "Creating…" : "Create key"}</button>
+        </form>
+        {secret && (
+          <div className="mc-issued">
+            <p>Copy this key now. It will not be shown again.</p>
+            <code>{secret}</code>
+            <button type="button" onClick={() => navigator.clipboard.writeText(secret)}>Copy</button>
+          </div>
+        )}
+        <ul className="mc-list">
+          {keys.map((key) => (
+            <li key={key.id}>
+              <strong>{key.label}</strong>
+              <span>{key.prefix}… · {key.sandbox ? "Test" : "Live"}{key.revokedAt ? " · Revoked" : ""}</span>
+              {!key.revokedAt && (
+                <button type="button" className="mc-text" onClick={() => {
+                  apiFetch(`/api/keys/${key.id}/revoke`, { method: "POST", headers: operatorHeaders(), body: "{}" })
+                    .then(() => load())
+                    .catch((cause) => setError(cause instanceof Error ? cause.message : String(cause)));
+                }}>Revoke</button>
+              )}
+            </li>
+          ))}
+        </ul>
+      </section>
+      <section className="mc-panel">
+        <h2>Webhooks</h2>
+        <form className="mc-form" onSubmit={(event) => {
+          event.preventDefault();
+          setBusy(true);
+          setError("");
+          apiFetch("/api/store/settings", {
+            method: "POST",
+            headers: operatorHeaders(),
+            body: JSON.stringify({ webhookUrl: webhookUrl.trim() }),
+          }).then(() => load()).catch((cause) => setError(cause instanceof Error ? cause.message : String(cause))).finally(() => setBusy(false));
+        }}>
+          <label>Delivery address<input value={webhookUrl} onChange={(event) => setWebhookUrl(event.target.value)} placeholder="https://" /></label>
+          <button type="submit" className="mc-primary" disabled={busy}>Save</button>
+        </form>
+        <p className="mc-muted">The address has to be on the server allow list. Each delivery is signed.</p>
+        {deliveries.length === 0 ? <p className="mc-muted">No deliveries yet.</p> : (
+          <ul className="mc-list">
+            {deliveries.slice().reverse().slice(0, 20).map((row) => (
+              <li key={row.id}>
+                <strong>{row.event}</strong>
+                <span>{String(row.status)} · {new Date(row.timestamp).toLocaleString()}</span>
+                <button type="button" className="mc-text" onClick={() => {
+                  apiFetch(`/api/webhooks/${row.id}/redeliver`, { method: "POST", headers: operatorHeaders(), body: "{}" })
+                    .then(() => load())
+                    .catch((cause) => setError(cause instanceof Error ? cause.message : String(cause)));
+                }}>Send again</button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+      <section className="mc-panel">
+        <h2>Pay button</h2>
+        <p className="mc-muted">Paste this on any site. Use a key that can create payments. <a href="/example-store.html">Example store</a></p>
+        <pre className="mc-snippet">{snippet}</pre>
+      </section>
+    </main>
+  );
+}

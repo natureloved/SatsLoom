@@ -4,6 +4,8 @@ import { DeveloperLab } from "./components/DeveloperLab";
 import { Landing } from "./components/Landing";
 import { MerchantCheckout } from "./components/MerchantCheckout";
 import { MerchantConsole } from "./components/MerchantConsole";
+import { PayLinkPage } from "./components/PayLinkPage";
+import { PointOfSale } from "./components/PointOfSale";
 import { consoleSection, viewFromHash } from "./lib/routes";
 import "./style.css";
 
@@ -17,6 +19,8 @@ export function App() {
 
   const view = viewFromHash(hash);
   if (view === "checkout") return <MerchantCheckout />;
+  if (view === "paylink") return <PayLinkPage />;
+  if (view === "pos") return <PointOfSale />;
   if (view === "lab") return <DeveloperLab />;
   if (view === "console") return <MerchantConsole section={consoleSection(hash)} />;
   return <Landing />;

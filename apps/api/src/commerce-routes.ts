@@ -1,0 +1,434 @@
+import crypto from "node:crypto";
+import type { FastifyInstance } from "fastify";
+import type { StoreCurrency, TachiCredit } from "@satsloom/domain";
+import { canonicalFiat, currentPrices, fiatToSats, priceForCurrency, seedRateCache, type BtcPrices } from "./rates.ts";
+import {
+  addExtraCredit,
+  addMerchantPayout,
+  createApiKey,
+  createPaymentLink,
+  disablePaymentLink,
+  extraCredits,
+  getPaymentLink,
+  getStoreSettings,
+  isApiScope,
+  listApiKeys,
+  listMerchantPayouts,
+  listPaymentLinks,
+  markVtxoSpent,
+  rememberPrices,
+  revokeApiKey,
+  savedPrices,
+  updateStoreSettings,
+  type ApiScope,
+  type MerchantPayout,
+} from "./commerce.ts";
+import { checkStoreKey, type KeyCheck } from "./commerce-auth.ts";
+import {
+  MAINNET_PAYOUT_NOTE,
+  NO_CREDIT_NOTE,
+  ONCHAIN_PAYOUT_NOTE,
+  classifyDestination,
+  merchantPayoutExecutor,
+  readVaultBalances,
+  transferPayout,
+} from "./merchant-payout.ts";
+
+export type IssuedInvoice = {
+  error?: string;
+  invoice?: { id: string; amountSats: bigint; [key: string]: unknown };
+  checkoutToken?: string;
+};
+
+export type CommerceDeps = {
+  envelope: (requestId: string, data: unknown, extra?: Record<string, unknown>) => Record<string, unknown>;
+  demoMode: boolean;
+  storeName: string;
+  bearerToken: (request: any) => string | undefined;
+  requireAdmin: (request: any, reply: any) => boolean;
+  optionalText: (value: unknown, max: number) => string | undefined | null;
+  optionalRedirect: (value: unknown) => string | undefined | null;
+  validatedWebhookUrl: (value: string) => string | null;
+  parseSats: (value: unknown) => bigint | null;
+  issueInvoice: (body: any, options?: { sandbox?: boolean; paymentLinkId?: string }) => Promise<IssuedInvoice>;
+  checkoutPath: (invoiceId: string, token: string) => string;
+  pendingSats: () => bigint;
+  instantCredits: () => TachiCredit[];
+  redeliverWebhook: (id: string) => Promise<unknown | null>;
+  publicWebhookLogs: () => unknown[];
+  hasInvalidIdempotencyKey: (request: any) => boolean;
+  cachedIdempotentResponse: (scope: string, request: any) => { response?: unknown; conflict: boolean };
+  rememberIdempotentResponse: (scope: string, request: any, response: unknown) => void;
+};
+
+function currencyOf(value: unknown): StoreCurrency | null {
+  if (value === "sats" || value === "USD" || value === "NGN") return value;
+  if (value === undefined || value === null || value === "") return null;
+  return null;
+}
+
+function deny(reply: any, check: KeyCheck, envelope: CommerceDeps["envelope"], requestId: string): boolean {
+  if (check.state !== "deny") return false;
+  reply.code(check.status).send(envelope(requestId, null, { error: check.error }));
+  return true;
+}
+
+function newPayout(partial: Omit<MerchantPayout, "id" | "createdAt" | "simulation"> & { simulation?: false }): MerchantPayout {
+  return {
+    ...partial,
+    id: crypto.randomUUID(),
+    simulation: false,
+    createdAt: new Date().toISOString(),
+  };
+}
+
+export function registerCommerceRoutes(app: FastifyInstance, deps: CommerceDeps): void {
+  const saved = savedPrices();
+  if (saved) seedRateCache(saved);
+
+  const guard = (request: any, reply: any, routePath: string, required: boolean): boolean => {
+    const check = checkStoreKey(deps.bearerToken(request), request.method, routePath, required);
+    if (deny(reply, check, deps.envelope, request.id)) return false;
+    if (check.state === "ok") request.storeKey = check.key;
+    return true;
+  };
+
+  const operator = (request: any, reply: any): boolean => {
+    if (deps.demoMode || process.env.NODE_ENV === "test") return true;
+    return deps.requireAdmin(request, reply);
+  };
+
+  app.get("/api/store/settings", async (request: any, reply) => {
+    if (!guard(request, reply, "/api/store/settings", false)) return;
+    if (!operator(request, reply)) return;
+    return deps.envelope(request.id, { ...getStoreSettings(), storeName: deps.storeName });
+  });
+
+  app.post("/api/store/settings", async (request: any, reply) => {
+    if (!guard(request, reply, "/api/store/settings", false)) return;
+    if (!operator(request, reply)) return;
+    const body = request.body ?? {};
+    const next: { currency?: StoreCurrency; sandbox?: boolean; webhookUrl?: string } = {};
+    if (body.currency !== undefined) {
+      const currency = currencyOf(body.currency);
+      if (!currency) return reply.code(400).send(deps.envelope(request.id, null, { error: "currency must be sats, USD, or NGN" }));
+      next.currency = currency;
+    }
+    if (body.sandbox !== undefined) {
+      if (typeof body.sandbox !== "boolean") return reply.code(400).send(deps.envelope(request.id, null, { error: "sandbox must be true or false" }));
+      next.sandbox = body.sandbox;
+    }
+    if (body.webhookUrl !== undefined) {
+      if (body.webhookUrl === "" || body.webhookUrl === null) next.webhookUrl = "";
+      else if (typeof body.webhookUrl !== "string") return reply.code(400).send(deps.envelope(request.id, null, { error: "webhookUrl must be an https URL" }));
+      else {
+        const validated = deps.validatedWebhookUrl(body.webhookUrl.trim());
+        if (!validated) {
+          return reply.code(400).send(deps.envelope(request.id, null, {
+            error: "Webhook URL requires HTTPS, an exact SATSLOOM_WEBHOOK_ALLOWED_ORIGINS match, and SATSLOOM_WEBHOOK_SECRET",
+          }));
+        }
+        next.webhookUrl = validated;
+      }
+    }
+    return deps.envelope(request.id, updateStoreSettings(next));
+  });
+
+  app.get("/api/keys", async (request: any, reply) => {
+    if (!guard(request, reply, "/api/keys", false)) return;
+    if (!operator(request, reply)) return;
+    return deps.envelope(request.id, { keys: listApiKeys() });
+  });
+
+  app.post("/api/keys", async (request: any, reply) => {
+    if (!guard(request, reply, "/api/keys", false)) return;
+    if (!operator(request, reply)) return;
+    const label = deps.optionalText(request.body?.label, 40);
+    if (!label) return reply.code(400).send(deps.envelope(request.id, null, { error: "label is required" }));
+    const rawScopes = Array.isArray(request.body?.scopes) ? request.body.scopes : ["invoices:write"];
+    const scopes: ApiScope[] = [];
+    for (const scope of rawScopes) {
+      if (typeof scope !== "string" || !isApiScope(scope)) {
+        return reply.code(400).send(deps.envelope(request.id, null, { error: "Unknown key permission." }));
+      }
+      if (!scopes.includes(scope)) scopes.push(scope);
+    }
+    if (scopes.length === 0) return reply.code(400).send(deps.envelope(request.id, null, { error: "Choose what this key can do." }));
+    try {
+      const created = createApiKey({ label, scopes, sandbox: getStoreSettings().sandbox });
+      return deps.envelope(request.id, { ...created.key, secret: created.secret });
+    } catch (error) {
+      return reply.code(409).send(deps.envelope(request.id, null, { error: error instanceof Error ? error.message : String(error) }));
+    }
+  });
+
+  app.post("/api/keys/:id/revoke", async (request: any, reply) => {
+    if (!guard(request, reply, "/api/keys/:id/revoke", false)) return;
+    if (!operator(request, reply)) return;
+    const key = revokeApiKey(request.params.id);
+    if (!key) return reply.code(404).send(deps.envelope(request.id, null, { error: "Key not found." }));
+    return deps.envelope(request.id, key);
+  });
+
+  app.get("/api/payment-links", async (request: any, reply) => {
+    if (!guard(request, reply, "/api/payment-links", false)) return;
+    return deps.envelope(request.id, { links: listPaymentLinks() });
+  });
+
+  app.post("/api/payment-links", async (request: any, reply) => {
+    if (!guard(request, reply, "/api/payment-links", false)) return;
+    const title = deps.optionalText(request.body?.title, 80);
+    if (!title) return reply.code(400).send(deps.envelope(request.id, null, { error: "Give the link a name." }));
+    const kind = request.body?.kind === "open" ? "open" : request.body?.kind === "fixed" ? "fixed" : null;
+    if (!kind) return reply.code(400).send(deps.envelope(request.id, null, { error: "kind must be fixed or open" }));
+    if (request.body?.currency !== undefined && currencyOf(request.body.currency) === null) {
+      return reply.code(400).send(deps.envelope(request.id, null, { error: "currency must be sats, USD, or NGN" }));
+    }
+    const currency = currencyOf(request.body?.currency) ?? getStoreSettings().currency;
+    const note = deps.optionalText(request.body?.note, 200);
+    if (note === null) return reply.code(400).send(deps.envelope(request.id, null, { error: "note must be plain text" }));
+    let amount: string | undefined;
+    if (kind === "fixed") {
+      amount = fixedAmount(request.body?.amount, currency) ?? undefined;
+      if (!amount) return reply.code(400).send(deps.envelope(request.id, null, { error: currency === "sats" ? "Enter an amount in sats." : "Enter a price like 10.00" }));
+    }
+    const link = createPaymentLink({ title, kind, currency, amount, note: note || undefined });
+    return deps.envelope(request.id, link);
+  });
+
+  app.post("/api/payment-links/:id/disable", async (request: any, reply) => {
+    if (!guard(request, reply, "/api/payment-links/:id/disable", false)) return;
+    const link = disablePaymentLink(request.params.id);
+    if (!link) return reply.code(404).send(deps.envelope(request.id, null, { error: "Payment link not found." }));
+    return deps.envelope(request.id, link);
+  });
+
+  app.get("/api/pay/links/:id", async (request: any, reply) => {
+    const link = getPaymentLink(request.params.id);
+    if (!link) return reply.code(404).send(deps.envelope(request.id, null, { error: "Payment link not found." }));
+    return deps.envelope(request.id, {
+      id: link.id,
+      title: link.title,
+      kind: link.kind,
+      currency: link.currency,
+      amount: link.amount ?? null,
+      note: link.note ?? null,
+      active: link.active,
+      storeName: deps.storeName,
+      sandbox: getStoreSettings().sandbox,
+    });
+  });
+
+  app.post("/api/pay/links/:id", async (request: any, reply) => {
+    const link = getPaymentLink(request.params.id);
+    if (!link || !link.active) {
+      return reply.code(409).send(deps.envelope(request.id, null, { error: "This link is no longer accepting payments." }));
+    }
+    const amount = link.kind === "fixed" ? link.amount : request.body?.amount;
+    const issued = await deps.issueInvoice(invoiceBody(link.currency, amount, link.title, link.note), {
+      paymentLinkId: link.id,
+    });
+    if (!issued.invoice || !issued.checkoutToken) {
+      return reply.code(400).send(deps.envelope(request.id, null, { error: issued.error ?? "Could not start this payment." }));
+    }
+    return deps.envelope(request.id, {
+      invoiceId: issued.invoice.id,
+      checkoutUrl: deps.checkoutPath(issued.invoice.id, issued.checkoutToken),
+      amountSats: issued.invoice.amountSats.toString(),
+    });
+  });
+
+  app.post("/api/pay/button", async (request: any, reply) => {
+    if (!guard(request, reply, "/api/pay/button", true)) return;
+    if (deps.hasInvalidIdempotencyKey(request)) {
+      return reply.code(400).send(deps.envelope(request.id, null, { error: "Idempotency-Key must be 8-200 safe characters" }));
+    }
+    const cached = deps.cachedIdempotentResponse("pay.button", request);
+    if (cached.conflict) return reply.code(409).send(deps.envelope(request.id, null, { error: "Idempotency-Key was already used with a different request body" }));
+    if (cached.response) return { ...(cached.response as Record<string, unknown>), requestId: request.id };
+
+    if (request.body?.currency !== undefined && currencyOf(request.body.currency) === null) {
+      return reply.code(400).send(deps.envelope(request.id, null, { error: "currency must be sats, USD, or NGN" }));
+    }
+    const currency = currencyOf(request.body?.currency) ?? "sats";
+    const description = deps.optionalText(request.body?.description ?? request.body?.memo, 200);
+    if (description === null) return reply.code(400).send(deps.envelope(request.id, null, { error: "description must be plain text" }));
+    const redirectUrl = deps.optionalRedirect(request.body?.redirectUrl);
+    if (redirectUrl === null) return reply.code(400).send(deps.envelope(request.id, null, { error: "redirectUrl must be an https URL, or http://localhost" }));
+    const orderId = deps.optionalText(request.body?.orderId, 64);
+    if (orderId === null) return reply.code(400).send(deps.envelope(request.id, null, { error: "orderId must be plain text up to 64 characters" }));
+    const issued = await deps.issueInvoice({
+      ...invoiceBody(currency, request.body?.amount ?? request.body?.amountSats, description || "Payment"),
+      orderId: orderId || undefined,
+      redirectUrl: redirectUrl || undefined,
+      buyerEmail: request.body?.buyerEmail,
+    }, { sandbox: request.storeKey?.sandbox });
+    if (!issued.invoice || !issued.checkoutToken) {
+      return reply.code(400).send(deps.envelope(request.id, null, { error: issued.error ?? "Could not start this payment." }));
+    }
+    const response = deps.envelope(request.id, {
+      invoiceId: issued.invoice.id,
+      checkoutUrl: deps.checkoutPath(issued.invoice.id, issued.checkoutToken),
+      amountSats: issued.invoice.amountSats.toString(),
+      sandbox: request.storeKey?.sandbox === true,
+    });
+    deps.rememberIdempotentResponse("pay.button", request, response);
+    return response;
+  });
+
+  app.get("/api/merchant/balance", async (request: any, reply) => {
+    if (!guard(request, reply, "/api/merchant/balance", false)) return;
+    const vault = await readVaultBalances();
+    const pendingSats = deps.pendingSats();
+    const available = vault.spendableSats;
+    let note = "Available is what your key can send on Tachi. Waiting is invoices that are not paid yet. Pay-to-vault deposits are not withdrawn to a Bitcoin address from here.";
+    if (!vault.vaultAddress) note = "Connect your vault in Settings to see a balance.";
+    else if (vault.readError) note = "The vault balance could not be read. Nothing was withdrawn.";
+    return deps.envelope(request.id, {
+      vaultAddress: vault.vaultAddress,
+      spendableSats: available?.toString() ?? null,
+      availableSats: available?.toString() ?? null,
+      lockedSats: vault.lockedSats?.toString() ?? null,
+      pendingSats: pendingSats.toString(),
+      note,
+    }, { simulation: false });
+  });
+
+  app.get("/api/merchant/payouts", async (request: any, reply) => {
+    if (!guard(request, reply, "/api/merchant/payouts", false)) return;
+    return deps.envelope(request.id, listMerchantPayouts(), { simulation: false });
+  });
+
+  app.post("/api/merchant/payouts", async (request: any, reply) => {
+    if (!guard(request, reply, "/api/merchant/payouts", false)) return;
+    const amountSats = deps.parseSats(request.body?.amountSats);
+    if (amountSats === null) return reply.code(400).send(deps.envelope(request.id, null, { error: "Enter an amount in sats." }));
+    const destination = typeof request.body?.destination === "string" ? request.body.destination.trim() : "";
+    const kind = classifyDestination(destination);
+    if (kind === "invalid") {
+      return reply.code(400).send(deps.envelope(request.id, null, {
+        error: "Enter the 64-character public key you control, or a signet address starting with tb1.",
+      }));
+    }
+    if (kind === "signet-address" || kind === "mainnet-address") {
+      const payout = addMerchantPayout(newPayout({
+        amountSats: amountSats.toString(),
+        destination,
+        destinationKind: kind,
+        status: "not-sent",
+        executed: false,
+        note: kind === "mainnet-address" ? MAINNET_PAYOUT_NOTE : ONCHAIN_PAYOUT_NOTE,
+      }));
+      return deps.envelope(request.id, payout, { simulation: false, executed: false });
+    }
+
+    const stub = merchantPayoutExecutor();
+    if (stub) {
+      try {
+        const result = await stub({ amountSats, destination: destination.toLowerCase() });
+        const payout = addMerchantPayout(newPayout({
+          amountSats: amountSats.toString(),
+          destination: destination.toLowerCase(),
+          destinationKind: "x-only",
+          status: "sent",
+          executed: true,
+          note: "Sent on the Tachi ledger to the public key you entered.",
+          transferHash: result.transferHash,
+          explorerUrl: result.explorerUrl,
+          feeSats: result.feeSats,
+        }));
+        return deps.envelope(request.id, payout, { simulation: false, executed: true });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        const payout = addMerchantPayout(newPayout({
+          amountSats: amountSats.toString(),
+          destination: destination.toLowerCase(),
+          destinationKind: "x-only",
+          status: "failed",
+          executed: false,
+          note: message,
+        }));
+        return reply.code(409).send(deps.envelope(request.id, payout, { error: message, simulation: false, executed: false }));
+      }
+    }
+
+    const credits = [...deps.instantCredits(), ...extraCredits().map((credit) => ({
+      rail: "tachi-pay-instant" as const,
+      ...credit,
+    }))];
+    try {
+      const result = await transferPayout({ amountSats, destination, credits });
+      markVtxoSpent(result.spentVtxoId);
+      if (result.change) addExtraCredit(result.change);
+      const payout = addMerchantPayout(newPayout({
+        amountSats: amountSats.toString(),
+        destination: destination.toLowerCase(),
+        destinationKind: "x-only",
+        status: "sent",
+        executed: true,
+        note: "Sent on the Tachi ledger to the public key you entered.",
+        transferHash: result.transferHash,
+        explorerUrl: result.explorerUrl,
+        feeSats: result.feeSats,
+      }));
+      return deps.envelope(request.id, payout, { simulation: false, executed: true });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const payout = addMerchantPayout(newPayout({
+        amountSats: amountSats.toString(),
+        destination: destination.toLowerCase(),
+        destinationKind: "x-only",
+        status: "failed",
+        executed: false,
+        note: message || NO_CREDIT_NOTE,
+      }));
+      return reply.code(409).send(deps.envelope(request.id, payout, { error: message, simulation: false, executed: false }));
+    }
+  });
+
+  app.get("/api/webhooks", async (request: any, reply) => {
+    if (!guard(request, reply, "/api/webhooks", false)) return;
+    const rows = deps.publicWebhookLogs();
+    const simulation = rows.length === 0 || rows.every((row) => {
+      const payload = (row as { payload?: { simulation?: boolean } }).payload;
+      return payload?.simulation !== false;
+    });
+    return deps.envelope(request.id, rows, { simulation });
+  });
+
+  app.post("/api/webhooks/:id/redeliver", async (request: any, reply) => {
+    if (!guard(request, reply, "/api/webhooks/:id/redeliver", false)) return;
+    const delivery = await deps.redeliverWebhook(request.params.id);
+    if (!delivery) return reply.code(404).send(deps.envelope(request.id, null, { error: "Delivery not found, or it was recorded without a destination." }));
+    return deps.envelope(request.id, delivery);
+  });
+}
+
+function fixedAmount(value: unknown, currency: StoreCurrency): string | null {
+  if (currency === "sats") {
+    if (typeof value !== "string" && typeof value !== "number") return null;
+    const text = String(value).trim();
+    if (!/^\d+$/.test(text) || BigInt(text) <= 0n) return null;
+    return text;
+  }
+  if (typeof value === "number" && Number.isFinite(value)) return canonicalFiat(value.toFixed(2));
+  if (typeof value !== "string") return null;
+  return canonicalFiat(value);
+}
+
+function invoiceBody(currency: StoreCurrency, amount: unknown, memo: string, note?: string): Record<string, unknown> {
+  const description = [memo, note].filter(Boolean).join(" — ");
+  if (currency === "sats") return { amountSats: String(amount ?? "").trim(), memo: description, currency: "sats" };
+  const text = typeof amount === "number" ? amount.toFixed(2) : String(amount ?? "");
+  return { currency, amount: text.trim(), memo: description };
+}
+
+export async function quoteFiat(currency: "USD" | "NGN", amount: string): Promise<{ sats: bigint; prices: BtcPrices; canonical: string } | { error: string }> {
+  const canonical = canonicalFiat(amount);
+  if (!canonical) return { error: `Enter a ${currency} price like 10.00` };
+  const prices = await currentPrices();
+  const sats = fiatToSats(canonical, priceForCurrency(prices, currency));
+  if (sats === null) return { error: "That price does not convert to a payable amount of sats." };
+  if (!prices.fallback) rememberPrices(prices);
+  return { sats, prices, canonical };
+}

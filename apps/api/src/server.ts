@@ -13,6 +13,7 @@ import {
   selectSettlementRoute,
   settleInvoice,
   type InvoiceAggregate,
+  type LockedPrice,
 } from "@satsloom/domain";
 import {
   InvoiceWatcher,
@@ -25,6 +26,11 @@ import {
 import type { Invoice, Merchant, RouteQuote, Settlement } from "@satsloom/shared";
 import { jsonSafe } from "@satsloom/shared";
 import { checkoutTokenMatches, hashCheckoutToken, newCheckoutToken, presentedCheckoutToken, webhookSimulation } from "./checkout-auth.ts";
+import { checkStoreKey } from "./commerce-auth.ts";
+import { getStoreSettings, spentVtxoIds } from "./commerce.ts";
+import { quoteFiat, registerCommerceRoutes } from "./commerce-routes.ts";
+import { webhookPoster } from "./webhook-poster.ts";
+import { webhookSignature } from "./webhook-sign.ts";
 import { databaseUrl, flushDurableSync, hydrateDurableFiles } from "./durable-sync.ts";
 import { PersistentStore, type IdempotencyRecord, type WebhookLog } from "./storage.ts";
 import { executeTachiInstantRefund, PAY_VAULT_REFUND_REASON } from "./tachi-refund.ts";
@@ -433,7 +439,8 @@ function customerPayInvoiceId(request: any): string | null {
   const routePath = request.routeOptions?.url ?? "";
   const pay = routePath === "/api/tachi/invoices/:id/pay-instant"
     || routePath === "/api/tachi/invoices/:id/pay-vault"
-    || routePath === "/api/tachi/invoices/:id/pay-vault/:paymentId/retry";
+    || routePath === "/api/tachi/invoices/:id/pay-vault/:paymentId/retry"
+    || routePath === "/api/invoices/:id/test-pay";
   if (!pay || typeof request.params?.id !== "string") return null;
   return request.params.id;
 }
@@ -691,6 +698,9 @@ function invoiceView(aggregate: InvoiceAggregate, detail = false) {
     settlement: aggregate.settlement,
     fallbackHistory: aggregate.fallbackHistory,
     events: aggregate.events ?? [],
+    pricing: aggregate.pricing,
+    sandbox: aggregate.sandbox === true,
+    paymentLinkId: aggregate.paymentLinkId,
     ...(detail ? { payments } : {}),
   };
 }
@@ -715,8 +725,9 @@ async function dispatchWebhook(invoiceId: string, url: string, event: string, pa
     id: crypto.randomUUID(),
     invoiceId,
     event,
-    // Do not expose possible path-based webhook credentials in the public demo log.
+    // The public log keeps the origin only. deliveryUrl is for redelivery and is stripped on read.
     url: (() => { try { return new URL(url).origin; } catch { return "invalid webhook URL"; } })(),
+    deliveryUrl: url,
     status: 0,
     payload: jsonSafe(payload),
     timestamp: new Date().toISOString(),
@@ -726,12 +737,13 @@ async function dispatchWebhook(invoiceId: string, url: string, event: string, pa
     if (!validatedUrl) throw new Error("Webhook destination is no longer allow-listed");
     const simulation = webhookSimulation(payload, demoMode);
     const body = JSON.stringify({ id: log.id, event, invoiceId, timestamp: log.timestamp, data: jsonSafe(payload), simulation });
-    const signature = createHmac("sha256", process.env.SATSLOOM_WEBHOOK_SECRET ?? "").update(body).digest("hex");
-    log.status = await postWebhook(validatedUrl, body, {
+    const signature = webhookSignature(process.env.SATSLOOM_WEBHOOK_SECRET ?? "", body);
+    const poster = webhookPoster() ?? postWebhook;
+    log.status = await poster(validatedUrl, body, {
       "content-type": "application/json",
       "x-satsloom-event": event,
       "x-satsloom-delivery": log.id,
-      "x-satsloom-signature": `sha256=${signature}`,
+      "x-satsloom-signature": signature,
     });
   } catch (error) {
     log.status = "error";
@@ -761,6 +773,8 @@ function publishInvoiceEvent(invoiceId: string, event: string, data: unknown) {
   }
   const url = webhookUrls.get(invoiceId);
   if (url) void dispatchWebhook(invoiceId, url, event, data);
+  const storeUrl = getStoreSettings().webhookUrl;
+  if (storeUrl && storeUrl !== url) void dispatchWebhook(invoiceId, storeUrl, event, data);
 }
 
 app.addHook("onRequest", async (request: any, reply) => {
@@ -785,6 +799,12 @@ app.addHook("preHandler", async (request: any, reply) => {
     if (checkoutTokenMatches(aggregates.get(payInvoiceId)?.checkoutTokenHash, token)) return;
   }
   const routePath = request.routeOptions?.url ?? request.url.split("?")[0];
+  const keyCheck = checkStoreKey(bearerToken(request), request.method, routePath, false);
+  if (keyCheck.state === "deny") {
+    reply.code(keyCheck.status).send(envelope(request.id, null, { error: keyCheck.error }));
+    return reply;
+  }
+  if (keyCheck.state === "ok") return;
   const publicRead = request.method === "GET" && (
     routePath === "/api/health" ||
     routePath === "/api/merchant" ||
@@ -794,11 +814,14 @@ app.addHook("preHandler", async (request: any, reply) => {
     routePath === "/api/invoices/:id/routes" ||
     routePath === "/api/invoices/:id/settlement" ||
     routePath === "/api/invoices/:id/events" ||
-    routePath === "/api/transactions/:txid"
+    routePath === "/api/transactions/:txid" ||
+    routePath === "/api/pay/links/:id"
   );
   const publicWrite = request.method === "POST" && (
     routePath === "/api/invoices" ||
-    routePath === "/api/checkout/session"
+    routePath === "/api/checkout/session" ||
+    routePath === "/api/pay/button" ||
+    routePath === "/api/pay/links/:id"
   );
   if (!publicRead && !publicWrite && !requireAdmin(request, reply)) return reply;
 });
@@ -809,8 +832,14 @@ app.addHook("onClose", async () => {
 });
 
 app.addHook("onSend", async (request, reply, payload) => {
-  const allowedOrigin = allowedBrowserOrigin(request.headers.origin);
-  if (allowedOrigin) reply.header("access-control-allow-origin", allowedOrigin);
+  const urlPath = request.url.split("?")[0];
+  const originHeader = typeof request.headers.origin === "string" ? request.headers.origin : "";
+  if (urlPath === "/api/pay/button" && /^https?:\/\/\S+$/.test(originHeader)) {
+    reply.header("access-control-allow-origin", originHeader);
+  } else {
+    const allowedOrigin = allowedBrowserOrigin(request.headers.origin);
+    if (allowedOrigin) reply.header("access-control-allow-origin", allowedOrigin);
+  }
   reply.header("vary", "Origin");
   reply.header("access-control-allow-methods", "GET,POST,OPTIONS");
   reply.header("access-control-allow-headers", "content-type,idempotency-key,x-idempotency-key,authorization,x-402-payment,x-payment-invoice");
@@ -1064,11 +1093,14 @@ app.get("/api/tachi/merchant-vault", async (request: any, reply) => {
 
 app.post("/api/tachi/invoices/:id/pay-vault", async (request: any, reply) => {
   if (!authorizeInvoicePayer(request, reply, request.params.id)) return;
+  const aggregate = aggregates.get(request.params.id);
+  if (!aggregate) return reply.code(404).send(envelope(request.id, null, { error: "invoice not found" }));
+  if (aggregate.sandbox) {
+    return reply.code(409).send(envelope(request.id, null, { error: "This is a test invoice. Use test payment. No bitcoin moves." }));
+  }
   if (!isTachiFundEnabled()) {
     return reply.code(503).send(envelope(request.id, null, { error: "Tachi merchant settlement is not enabled: set SATSLOOM_TACHI_FUND_ENABLED=true to opt in." }));
   }
-  const aggregate = aggregates.get(request.params.id);
-  if (!aggregate) return reply.code(404).send(envelope(request.id, null, { error: "invoice not found" }));
   if (aggregate.invoice.status !== "pending") {
     return reply.code(409).send(envelope(request.id, null, { error: `Invoice is ${aggregate.invoice.status}; only a pending invoice can be paid through the merchant vault` }));
   }
@@ -1137,11 +1169,14 @@ app.post("/api/tachi/invoices/:id/pay-vault/:paymentId/retry", async (request: a
  */
 app.post("/api/tachi/invoices/:id/pay-instant", async (request: any, reply) => {
   if (!authorizeInvoicePayer(request, reply, request.params.id)) return;
+  const aggregate = aggregates.get(request.params.id);
+  if (!aggregate) return reply.code(404).send(envelope(request.id, null, { error: "invoice not found" }));
+  if (aggregate.sandbox) {
+    return reply.code(409).send(envelope(request.id, null, { error: "This is a test invoice. Use test payment. No bitcoin moves." }));
+  }
   if (!isTachiFundEnabled()) {
     return reply.code(503).send(envelope(request.id, null, { error: "Tachi instant settlement is not enabled: set SATSLOOM_TACHI_FUND_ENABLED=true to opt in." }));
   }
-  const aggregate = aggregates.get(request.params.id);
-  if (!aggregate) return reply.code(404).send(envelope(request.id, null, { error: "invoice not found" }));
   if (aggregate.invoice.status !== "pending") {
     return reply.code(409).send(envelope(request.id, null, { error: `Invoice is ${aggregate.invoice.status}; only a pending invoice can be paid instantly` }));
   }
@@ -1222,10 +1257,15 @@ app.post("/api/tachi/customer-vault/top-up", async (request: any, reply) => {
   }
 });
 
-app.get("/api/merchant", async (request) => envelope(request.id, merchant));
+app.get("/api/merchant", async (request) => envelope(request.id, {
+  ...merchant,
+  currency: getStoreSettings().currency,
+  sandbox: getStoreSettings().sandbox,
+}));
 
 app.get("/api/overview", async (request) => {
-  const all = [...aggregates.values()];
+  const sandbox = getStoreSettings().sandbox;
+  const all = [...aggregates.values()].filter((item) => (item.sandbox === true) === sandbox);
   const settled = all.filter((item) => item.lifecycle === "SETTLED");
   const refunded = all.filter((item) => item.lifecycle === "REFUNDED");
   const pending = all.filter((item) => {
@@ -1257,7 +1297,6 @@ app.get("/api/transactions", async (request) => {
 });
 app.get("/api/refunds", async (request) => envelope(request.id, [...refunds.values()], { simulation: true }));
 app.get("/api/payouts", async (request) => envelope(request.id, [...payouts.values()], { simulation: true }));
-app.get("/api/webhooks", async (request) => envelope(request.id, webhookLogs, { simulation: true }));
 
 /** null = invalid, undefined = omitted. */
 function optionalText(value: unknown, max: number): string | undefined | null {
@@ -1290,8 +1329,32 @@ function optionalRedirect(value: unknown): string | undefined | null {
  * Issues a merchant invoice and a one-invoice checkout token.
  * The token is returned once, in this response. Reads of the invoice never include it.
  */
-function issueMerchantInvoice(body: any): { error?: string; invoice?: Invoice; aggregate?: InvoiceAggregate; checkoutToken?: string; webhookUrl?: string | null } {
-  const amountSats = parseSats(body?.amountSats);
+async function issueMerchantInvoice(body: any, options?: { sandbox?: boolean; paymentLinkId?: string }): Promise<{ error?: string; invoice?: Invoice; aggregate?: InvoiceAggregate; checkoutToken?: string; webhookUrl?: string | null }> {
+  if (body?.currency !== undefined && body?.currency !== "" && body?.currency !== "sats" && body?.currency !== "USD" && body?.currency !== "NGN") {
+    return { error: "currency must be sats, USD, or NGN" };
+  }
+  const currency = body?.currency === "USD" || body?.currency === "NGN" ? body.currency : "sats";
+  let amountSats: bigint | null;
+  let pricing: LockedPrice | undefined;
+  if (currency === "sats") {
+    amountSats = parseSats(body?.amountSats);
+    if (amountSats === null) return { error: "amountSats must be a positive integer within the Bitcoin supply" };
+  } else {
+    const rawAmount = typeof body?.amount === "number" ? body.amount.toFixed(2) : typeof body?.amount === "string" ? body.amount : "";
+    const quoted = await quoteFiat(currency, rawAmount);
+    if ("error" in quoted) return { error: quoted.error };
+    amountSats = quoted.sats;
+    pricing = {
+      currency,
+      amount: quoted.canonical,
+      amountSats: quoted.sats.toString(),
+      btcPrice: String(currency === "USD" ? quoted.prices.usd : quoted.prices.ngn),
+      source: quoted.prices.source,
+      fallback: quoted.prices.fallback,
+      note: quoted.prices.note,
+      lockedAt: new Date().toISOString(),
+    };
+  }
   if (amountSats === null) return { error: "amountSats must be a positive integer within the Bitcoin supply" };
   const description = typeof body?.memo === "string" ? body.memo : typeof body?.description === "string" ? body.description : undefined;
   const memo = optionalText(description, 200);
@@ -1322,6 +1385,9 @@ function issueMerchantInvoice(body: any): { error?: string; invoice?: Invoice; a
   const checkoutToken = newCheckoutToken();
   const aggregate = markQuoted(createInvoiceAggregate(invoice));
   aggregate.checkoutTokenHash = hashCheckoutToken(checkoutToken);
+  aggregate.pricing = pricing;
+  aggregate.sandbox = options?.sandbox ?? getStoreSettings().sandbox;
+  if (options?.paymentLinkId) aggregate.paymentLinkId = options.paymentLinkId;
   aggregates.set(invoice.id, aggregate);
   quotes.set(invoice.id, createDemoQuote(invoice));
   if (webhookUrl) webhookUrls.set(invoice.id, webhookUrl);
@@ -1330,7 +1396,8 @@ function issueMerchantInvoice(body: any): { error?: string; invoice?: Invoice; a
     amountSats: invoice.amountSats.toString(),
     orderId: invoice.orderId,
     memo: invoice.memo,
-    simulation: demoMode,
+    sandbox: aggregate.sandbox === true,
+    simulation: demoMode || aggregate.sandbox === true,
   });
   persist();
   return { invoice, aggregate, checkoutToken, webhookUrl };
@@ -1340,12 +1407,14 @@ app.post("/api/invoices", async (request: any, reply) => {
   // Creating an invoice moves no money, so it is not simulation-gated:
   // it works in demo mode and in production. Only the payment itself is
   // real or simulated, and the envelope says which.
+  const keyCheck = checkStoreKey(bearerToken(request), "POST", "/api/invoices", false);
+  if (keyCheck.state === "deny") return reply.code(keyCheck.status).send(envelope(request.id, null, { error: keyCheck.error }));
   if (hasInvalidIdempotencyKey(request)) return reply.code(400).send(envelope(request.id, null, { error: "Idempotency-Key must be 8-200 safe characters" }));
   const cached = cachedIdempotentResponse("invoice.create", request);
   if (cached.conflict) return reply.code(409).send(envelope(request.id, null, { error: "Idempotency-Key was already used with a different request body" }));
   if (cached.response) return { ...(cached.response as Record<string, unknown>), requestId: request.id };
 
-  const issued = issueMerchantInvoice(request.body);
+  const issued = await issueMerchantInvoice(request.body, { sandbox: keyCheck.state === "ok" ? keyCheck.key.sandbox : undefined });
   if (!issued.invoice || !issued.aggregate || !issued.checkoutToken) {
     return reply.code(400).send(envelope(request.id, null, { error: issued.error ?? "Could not create invoice" }));
   }
@@ -1357,6 +1426,8 @@ app.post("/api/invoices", async (request: any, reply) => {
     checkoutToken: issued.checkoutToken,
     checkoutUrl: `/#checkout/${issued.invoice.id}/${issued.checkoutToken}`,
     paymentUrl: `/#checkout/${issued.invoice.id}`,
+    pricing: issued.aggregate?.pricing,
+    sandbox: issued.aggregate?.sandbox === true,
   }, { simulation: demoMode });
   rememberIdempotentResponse("invoice.create", request, response);
   return response;
@@ -1364,15 +1435,17 @@ app.post("/api/invoices", async (request: any, reply) => {
 
 app.post("/api/checkout/session", async (request: any, reply) => {
   // Like invoice creation: opening a checkout session moves no money.
+  const keyCheck = checkStoreKey(bearerToken(request), "POST", "/api/checkout/session", false);
+  if (keyCheck.state === "deny") return reply.code(keyCheck.status).send(envelope(request.id, null, { error: keyCheck.error }));
   if (hasInvalidIdempotencyKey(request)) return reply.code(400).send(envelope(request.id, null, { error: "Idempotency-Key must be 8-200 safe characters" }));
   const cached = cachedIdempotentResponse("checkout.session", request);
   if (cached.conflict) return reply.code(409).send(envelope(request.id, null, { error: "Idempotency-Key was already used with a different request body" }));
   if (cached.response) return { ...(cached.response as Record<string, unknown>), requestId: request.id };
 
-  const issued = issueMerchantInvoice({
+  const issued = await issueMerchantInvoice({
     ...request.body,
     memo: typeof request.body?.memo === "string" ? request.body.memo : `Order ${request.body?.orderId ?? ""}`.trim(),
-  });
+  }, { sandbox: keyCheck.state === "ok" ? keyCheck.key.sandbox : undefined });
   if (!issued.invoice || !issued.checkoutToken) {
     return reply.code(400).send(envelope(request.id, null, { error: issued.error ?? "Could not open checkout" }));
   }
@@ -1395,8 +1468,13 @@ app.post("/api/checkout/session", async (request: any, reply) => {
   return response;
 });
 
-app.get("/api/invoices", async (request: any) => {
+app.get("/api/invoices", async (request: any, reply) => {
+  const keyCheck = checkStoreKey(bearerToken(request), "GET", "/api/invoices", false);
+  if (keyCheck.state === "deny") return reply.code(keyCheck.status).send(envelope(request.id, null, { error: keyCheck.error }));
   const query = request.query ?? {};
+  const books = query.books === "all" || query.books === "test" || query.books === "live"
+    ? query.books
+    : (getStoreSettings().sandbox ? "test" : "live");
   const statusFilter = typeof query.status === "string" && query.status.trim() ? query.status.trim().toLowerCase() : "";
   const q = typeof query.q === "string" ? query.q.trim().toLowerCase() : "";
   const limitRaw = Number(query.limit ?? 100);
@@ -1409,6 +1487,7 @@ app.get("/api/invoices", async (request: any) => {
       seen.add(row.id);
       return true;
     })
+    .filter((row) => books === "all" || (books === "test" ? row.sandbox === true : row.sandbox !== true))
     .filter((row) => !statusFilter || String(row.merchantStatus).toLowerCase() === statusFilter)
     .filter((row) => {
       if (!q) return true;
@@ -1423,6 +1502,44 @@ app.get("/api/invoices", async (request: any) => {
 app.get("/api/invoices/:id", async (request: any, reply) => {
   const aggregate = aggregates.get(request.params.id);
   return aggregate ? envelope(request.id, invoiceView(aggregate, true)) : reply.code(404).send(envelope(request.id, null, { error: "invoice not found" }));
+});
+
+app.post("/api/invoices/:id/test-pay", async (request: any, reply) => {
+  const keyCheck = checkStoreKey(bearerToken(request), "POST", "/api/invoices/:id/test-pay", false);
+  if (keyCheck.state === "deny") return reply.code(keyCheck.status).send(envelope(request.id, null, { error: keyCheck.error }));
+  const aggregate = aggregates.get(request.params.id);
+  if (!aggregate) return reply.code(404).send(envelope(request.id, null, { error: "invoice not found" }));
+  if (aggregate.sandbox !== true) {
+    return reply.code(409).send(envelope(request.id, null, { error: "This is a live invoice. Test payment only works on a test-mode invoice.", executed: false }));
+  }
+  if (aggregate.lifecycle === "SETTLED") return envelope(request.id, invoiceView(aggregate, true), { simulation: true, idempotent: true, executed: false });
+  if (aggregate.lifecycle === "REFUNDED" || aggregate.invoice.status === "refunded") {
+    return reply.code(409).send(envelope(request.id, null, { error: "Invoice was refunded", simulation: true, executed: false }));
+  }
+  if (Date.parse(aggregate.invoice.expiresAt) <= Date.now()) {
+    return reply.code(409).send(envelope(request.id, null, { error: "Invoice expired", simulation: true, executed: false }));
+  }
+  aggregate.invoice.status = "confirmed";
+  aggregate.lifecycle = "SETTLED";
+  aggregate.amountReceivedSats = aggregate.invoice.amountSats;
+  aggregate.settlement = {
+    id: crypto.randomUUID(),
+    invoiceId: aggregate.invoice.id,
+    routeId: "sandbox",
+    status: "settled",
+    txid: `sandbox-${aggregate.invoice.id.slice(0, 8)}`,
+    simulation: true,
+  };
+  publishInvoiceEvent(aggregate.invoice.id, "invoice.settled", {
+    invoiceId: aggregate.invoice.id,
+    amountSats: aggregate.invoice.amountSats.toString(),
+    orderId: aggregate.invoice.orderId,
+    routeId: "sandbox",
+    sandbox: true,
+    simulation: true,
+  });
+  persist();
+  return envelope(request.id, invoiceView(aggregate, true), { simulation: true, executed: false });
 });
 
 app.post("/api/invoices/:id/simulate-payment", async (request: any, reply) => {
@@ -2004,6 +2121,60 @@ app.post("/api/live/payouts", async (request: any, reply) => {
       error: `Lightning payout failed: ${(error as Error).message}`,
     }));
   }
+});
+
+function publicWebhookLogs() {
+  return webhookLogs.map(({ deliveryUrl: _deliveryUrl, ...rest }) => rest);
+}
+
+async function redeliverWebhook(id: string) {
+  const existing = webhookLogs.find((log) => log.id === id);
+  if (!existing?.deliveryUrl) return null;
+  await dispatchWebhook(existing.invoiceId, existing.deliveryUrl, existing.event, existing.payload);
+  const created = webhookLogs[webhookLogs.length - 1];
+  if (!created) return null;
+  const { deliveryUrl: _deliveryUrl, ...rest } = created;
+  return rest;
+}
+
+registerCommerceRoutes(app, {
+  envelope,
+  demoMode,
+  storeName: merchant.name,
+  bearerToken,
+  requireAdmin,
+  optionalText,
+  optionalRedirect,
+  validatedWebhookUrl,
+  parseSats,
+  issueInvoice: (body, options) => issueMerchantInvoice(body, options),
+  checkoutPath: (invoiceId, token) => `/#checkout/${invoiceId}/${token}`,
+  pendingSats: () => {
+    const sandbox = getStoreSettings().sandbox;
+    return [...aggregates.values()]
+      .filter((item) => (item.sandbox === true) === sandbox)
+      .filter((item) => {
+        const status = merchantInvoiceStatus(item, Date.now(), { partial: invoiceHasPartial(item.invoice.id) });
+        return status === "New" || status === "Processing";
+      })
+      .reduce((sum, item) => sum + item.invoice.amountSats, 0n);
+  },
+  instantCredits: () => {
+    const spent = spentVtxoIds();
+    const credits = [];
+    for (const aggregate of aggregates.values()) {
+      const credit = aggregate.tachiCredit;
+      if (!credit || credit.rail !== "tachi-pay-instant" || aggregate.lifecycle !== "SETTLED") continue;
+      if (spent.has(credit.vtxoId)) continue;
+      credits.push(credit);
+    }
+    return credits;
+  },
+  redeliverWebhook,
+  publicWebhookLogs,
+  hasInvalidIdempotencyKey,
+  cachedIdempotentResponse,
+  rememberIdempotentResponse,
 });
 
 // Vercel's Node runtime invokes a default-exported handler and never calls listen(), so the same

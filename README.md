@@ -72,7 +72,7 @@ Requirements: Node.js 22.6 or newer and npm.
 
 ```sh
 npm ci
-npm test          # 157 tests, fixture rail pinned in vitest.config.ts
+npm test          # fixture rail pinned in vitest.config.ts
 npm run typecheck
 npm run build
 npm run dev       # API :3001, web :5174
@@ -103,7 +103,17 @@ This is deliberate and stays visible. The simulation and live paths run side by 
 
 ## Merchant console
 
-The site opens on a short landing page. **Open merchant console** goes to the store: Dashboard (balance, paid, waiting, recent invoices), Invoices, and Settings. A new invoice returns a checkout link `#checkout/<invoiceId>/<checkoutToken>` and a QR code. The customer page shows the store name, amount, a QR, a countdown, and Pay. Status updates over the invoice SSE stream. A paid invoice shows a receipt and can send the customer back to `redirectUrl`. Route lab, x402, and telemetry are under `#lab`, not in the store.
+The site opens on a short landing page. **Open merchant console** goes to the store: Dashboard, Invoices, Payment links, Payouts, and Settings. Point of sale and API keys sit one click off that bar, so the bar stays short. A new invoice returns a checkout link `#checkout/<invoiceId>/<checkoutToken>` and a QR code. The customer page shows the store name, the amount in the store currency and in sats, a QR, a countdown, and Pay. Status updates over the invoice SSE stream. A paid invoice shows a receipt and can send the customer back to `redirectUrl`. Route lab, x402, and telemetry are under `#lab`, not in the store.
+
+Prices can be sats, US dollars, or Nigerian naira. A fiat invoice is converted once, from a public Bitcoin price (CoinGecko, then mempool.space). If both are down, a stand-in rate is used and the checkout says so. That rate stays on the invoice.
+
+Payment links (`#pay/<id>`) are a fixed price or an amount the customer types. Opening one creates an invoice. Point of sale (`#pos`) is a keypad that shows a QR on the till.
+
+Payouts show what the vault key can spend, what is still waiting on a customer, and what sits on the vault address and is not withdrawn from here. A 64-character public key is sent with a real Tachi transfer when this server recorded an instant-payment outpoint that covers the amount and the daemon fee. A Bitcoin address is saved as **Not sent**: moving those coins on-chain needs a quorum signature this service does not perform, and nothing is broadcast.
+
+Test mode (Settings) marks new invoices as practice. Checkout offers **Mark as paid (test)** and does not start a Tachi payment. API keys created in test mode start with `sl_test_` and only work while test mode is on. Live keys start with `sl_live_`.
+
+Any site can paste `pay.js` (see `/example-store.html`). WooCommerce is `plugins/woocommerce/satsloom-gateway`. Request and webhook details are in [docs/api.md](docs/api.md).
 
 The checkout token is scoped to that one invoice (`Authorization: Checkout <token>`). It can start a payment for that invoice. It cannot list invoices, refund, or create vaults. `SATSLOOM_ADMIN_TOKEN` stays on operator actions (invoice list in production, refunds, vault funding, top-up). The customer page has no admin-token field.
 
@@ -192,6 +202,8 @@ Locally, leave `VITE_API_BASE_URL` empty. The dev server proxies `/api` to port 
 | `SATSLOOM_WEBHOOK_SECRET` | API | HMAC secret for webhook bodies. |
 | `TACHI_NETWORK` | API | `signet` for the public daemon. |
 | `VITE_API_BASE_URL` | Web build | API origin. Empty uses same-origin `/api`. |
+
+Fiat prices need no key. The API asks CoinGecko, then mempool.space, and otherwise locks a labelled stand-in rate on the invoice.
 
 Other names are in `.env.example`. Never commit token values, webhook secrets, or vault mnemonics.
 

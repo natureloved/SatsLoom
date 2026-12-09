@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import QRCode from "qrcode";
 import { apiBase, apiFetch, parseCheckoutHash } from "../lib/api";
-import { formatSats, paymentLabel } from "../lib/payment-label";
+import { formatFiat, formatSats, paymentLabel } from "../lib/payment-label";
 import {
   buildDepositRecipients,
   connectUniSat,
@@ -20,6 +20,8 @@ type InvoiceView = {
   storeName?: string;
   expiresAt: string;
   merchantStatus: string;
+  sandbox?: boolean;
+  pricing?: { currency: string; amount: string; fallback?: boolean; note?: string } | null;
   settlement?: { txid?: string; explorerUrl?: string; bitcoinExplorerUrl?: string; vtxoId?: string } | null;
 };
 
@@ -134,6 +136,21 @@ export function MerchantCheckout() {
     }
   };
 
+  const testPay = async () => {
+    if (!invoice) return;
+    setBusy(true);
+    setPayError("");
+    const headers: Record<string, string> = token ? { authorization: `Checkout ${token}` } : {};
+    try {
+      await apiFetch(`/api/invoices/${invoice.id}/test-pay`, { method: "POST", headers, body: "{}" });
+      await load();
+    } catch (cause) {
+      setPayError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const payInstant = async () => {
     if (!invoice) return;
     setBusy(true);
@@ -168,7 +185,16 @@ export function MerchantCheckout() {
         {invoice && (
           <>
             <p className="co-store">{invoice.storeName || "SatsLoom"}</p>
-            <p className="co-amount">{formatSats(invoice.amountSats)} <span>sats</span></p>
+            {invoice.sandbox && <p className="co-test">Test payment. No bitcoin moves.</p>}
+            {invoice.pricing && invoice.pricing.currency !== "sats" && (
+              <p className="co-amount">{formatFiat(invoice.pricing.currency, invoice.pricing.amount)}</p>
+            )}
+            <p className={invoice.pricing && invoice.pricing.currency !== "sats" ? "co-sats" : "co-amount"}>
+              {formatSats(invoice.amountSats)} <span>sats</span>
+            </p>
+            {invoice.pricing && invoice.pricing.currency !== "sats" && (
+              <p className="co-memo">{invoice.pricing.fallback ? (invoice.pricing.note || "Price feed was down. This stand-in rate is locked.") : "Rate locked for this payment."}</p>
+            )}
             {invoice.memo && <p className="co-memo">{invoice.memo}</p>}
             <p className="co-status-line">
               <span className={`pay-label pay-${(invoice.merchantStatus || "new").toLowerCase()}`}>{label}</span>
@@ -179,6 +205,11 @@ export function MerchantCheckout() {
                 <h2>{label}</h2>
                 {invoice.redirectUrl && redirectLeft !== null && <p>Returning to the store in {redirectLeft}s.</p>}
               </section>
+            ) : invoice.sandbox ? (
+              <>
+                <canvas id="pay-qr" aria-label="Payment QR" />
+                <button type="button" className="co-primary" disabled={busy} onClick={testPay}>{busy ? "Marking…" : "Mark as paid (test)"}</button>
+              </>
             ) : (
               <>
                 <canvas id="pay-qr" aria-label="Payment QR" />
