@@ -152,6 +152,8 @@ describe("pay-to-vault merchant settlement", () => {
     const done = await waitForPayment(payment.id, 10_000);
     expect(done.status).toBe("failed");
     expect(done.deposit).toBeNull();
+    expect(done.unmatchedDeposits?.map((deposit) => deposit.amountSats).sort()).toEqual(["10001", "9999"]);
+    expect(done.error).toMatch(/not credited/);
   });
 
   it("fails loudly when the registration would attribute an older payment's VTXO", async () => {
@@ -257,7 +259,8 @@ describe("pay-to-vault merchant settlement", () => {
     // The invoice itself is confirmed, with the registration as its settlement.
     const invoice = await app.inject({ method: "GET", url: `/api/invoices/${invoiceId}` });
     expect(invoice.json().data.status).toBe("confirmed");
-    expect(invoice.json().data.lifecycle).toBe("PAYMENT_CONFIRMED");
+    expect(invoice.json().data.lifecycle).toBe("SETTLED");
+    expect(invoice.json().data.merchantStatus).toBe("Settled");
     expect(invoice.json().data.settlement.routeId).toBe("tachi-pay-vault");
     expect(invoice.json().data.settlement.status).toBe("settled");
     expect(invoice.json().data.settlement.txid).toBe("c".repeat(64));

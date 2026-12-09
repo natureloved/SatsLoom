@@ -9,6 +9,7 @@ import {
   confirmPayment,
   createInvoiceAggregate,
   markQuoted,
+  merchantInvoiceStatus,
   selectSettlementRoute,
   settleInvoice,
   type InvoiceAggregate,
@@ -23,7 +24,9 @@ import {
 } from "@satsloom/rails";
 import type { Invoice, Merchant, RouteQuote, Settlement } from "@satsloom/shared";
 import { jsonSafe } from "@satsloom/shared";
+import { checkoutTokenMatches, hashCheckoutToken, newCheckoutToken, presentedCheckoutToken, webhookSimulation } from "./checkout-auth.ts";
 import { PersistentStore, type IdempotencyRecord, type WebhookLog } from "./storage.ts";
+import { executeTachiInstantRefund, PAY_VAULT_REFUND_REASON } from "./tachi-refund.ts";
 import {
   continueTachiFundJob,
   getTachiFundJob,
@@ -35,6 +38,7 @@ import {
 import {
   ensureMerchantVault,
   getMerchantVault,
+  getMerchantVaultRuntime,
   restoreMerchantVault,
 } from "./tachi-merchant-vault.ts";
 import {
@@ -46,12 +50,14 @@ import {
 } from "./tachi-customer-vault.ts";
 import {
   getTachiPayInstantPayment,
+  listTachiPayInstantPayments,
   restoreTachiPayInstantPayments,
   startTachiPayInstantPayment,
   type TachiPayInstantPayment,
 } from "./tachi-pay-instant.ts";
 import {
   getTachiPayVaultPayment,
+  listTachiPayVaultPayments,
   restoreTachiPayVaultPayments,
   retryTachiPayVaultPayment,
   startTachiPayVaultPayment,
@@ -125,9 +131,10 @@ const watcher = new InvoiceWatcher({
   },
 });
 
+const storeName = (process.env.SATSLOOM_STORE_NAME ?? "SatsLoom").trim().slice(0, 80) || "SatsLoom";
 const merchant: Merchant = {
   id: "merchant-demo",
-  name: "SatsLoom Demo Merchant",
+  name: storeName,
   settlementPolicy: {
     maxFeeSats: 1_000n,
     maxSettlementSeconds: 600,
@@ -249,13 +256,73 @@ async function onRailObservation(observation: PaymentObservation) {
 }
 
 /**
+ * Credits a committed Tachi payment as a settled invoice.
+ *
+ * The lifecycle ends at SETTLED so merchant revenue includes it. The payment
+ * is a settlement, not a payout: nothing is written to the payout ledger.
+ * A second call is a no-op. If the invoice had already expired, the payment
+ * is still settled (the sats arrived) and flagged `late`.
+ */
+function markTachiInvoiceSettled(
+  aggregate: InvoiceAggregate,
+  settlement: { routeId: string; txid: string; vtxoId: string; explorerUrl: string; bitcoinExplorerUrl?: string },
+  credit: { rail: "tachi-pay-instant" | "tachi-pay-vault"; fundingTxid: string; fundingVout: number; vtxoId: string } | null,
+) {
+  if (aggregate.lifecycle === "SETTLED" || aggregate.lifecycle === "REFUNDED") return;
+  const late = Number.isFinite(Date.parse(aggregate.invoice.expiresAt)) && Date.parse(aggregate.invoice.expiresAt) <= Date.now();
+  try {
+    confirmPayment(aggregate);
+  } catch (error) {
+    app.log?.warn?.({ err: error, invoiceId: aggregate.invoice.id }, "confirmPayment failed after a committed Tachi payment; settling because the sats are already in the merchant vault");
+    aggregate.invoice.status = "confirmed";
+  }
+  aggregate.lifecycle = "SETTLED";
+  aggregate.invoice.status = "confirmed";
+  aggregate.amountReceivedSats = aggregate.invoice.amountSats;
+  aggregate.settlement = {
+    id: aggregate.settlement?.id ?? crypto.randomUUID(),
+    invoiceId: aggregate.invoice.id,
+    routeId: settlement.routeId,
+    status: "settled",
+    txid: settlement.txid,
+    vtxoId: settlement.vtxoId,
+    explorerUrl: settlement.explorerUrl,
+    bitcoinExplorerUrl: settlement.bitcoinExplorerUrl,
+    simulation: false,
+    late,
+  };
+  if (credit?.fundingTxid && credit.vtxoId) {
+    aggregate.tachiCredit = {
+      rail: credit.rail,
+      fundingTxid: credit.fundingTxid,
+      fundingVout: credit.fundingVout,
+      vtxoId: credit.vtxoId,
+      amountSats: aggregate.invoice.amountSats.toString(),
+    };
+  }
+  if (settlement.txid) transactions.set(settlement.txid, aggregate.settlement);
+  publishInvoiceEvent(aggregate.invoice.id, "invoice.settled", {
+    invoiceId: aggregate.invoice.id,
+    amountSats: aggregate.invoice.amountSats.toString(),
+    orderId: aggregate.invoice.orderId,
+    routeId: settlement.routeId,
+    txid: settlement.txid,
+    vtxoId: settlement.vtxoId,
+    explorerUrl: settlement.explorerUrl,
+    bitcoinExplorerUrl: settlement.bitcoinExplorerUrl,
+    late,
+    verified: true,
+    simulation: false,
+  });
+}
+
+/**
  * The one place a pay-to-vault settlement is credited — the Tachi counterpart
  * to onRailObservation. The watcher reports a registered deposit, this turns
- * it into a confirmed invoice with the registration as its settlement
+ * it into a settled invoice with the registration as its settlement
  * evidence. It never invents money: the VTXO id and broadcast hash come from
- * the adapter's registerDeposit, and the invoice is only confirmed once they
- * exist. A second call for the same payment is a no-op (the invoice is
- * already confirmed and the settlement already recorded).
+ * the adapter's registerDeposit, and the invoice is only settled once they
+ * exist. A second call for the same payment is a no-op.
  */
 async function onTachiPayVaultSettled(payment: TachiPayVaultPayment) {
   const aggregate = aggregates.get(payment.invoiceId);
@@ -266,55 +333,13 @@ async function onTachiPayVaultSettled(payment: TachiPayVaultPayment) {
   if (!payment.registration) {
     throw new Error(`pay-to-vault payment ${payment.id} has no registration; it cannot settle invoice ${payment.invoiceId}`);
   }
-  try {
-    confirmPayment(aggregate);
-  } catch (error) {
-    // The invoice may have expired while signet was slow (the pay-vault
-    // intent extends the expiry to the watch deadline, so this should not
-    // happen). The merchant already holds the VTXO — losing the payment
-    // would be worse than forcing the state — so record it as confirmed
-    // and say so loudly instead of dropping a real settlement.
-    app.log?.warn?.({ err: error, invoiceId: payment.invoiceId, paymentId: payment.id }, "pay-to-vault confirmPayment failed; forcing PAYMENT_CONFIRMED because the VTXO is registered");
-    aggregate.invoice.status = "confirmed";
-    aggregate.lifecycle = "PAYMENT_CONFIRMED";
-  }
-  aggregate.settlement = {
-    id: crypto.randomUUID(),
-    invoiceId: payment.invoiceId,
+  markTachiInvoiceSettled(aggregate, {
     routeId: "tachi-pay-vault",
-    status: "settled",
     txid: payment.registration.broadcastHash,
     vtxoId: payment.registration.vtxoId,
     explorerUrl: payment.registration.explorerUrl,
-    simulation: false,
-  };
-  payouts.set(payment.invoiceId, {
-    id: crypto.randomUUID(),
-    invoiceId: payment.invoiceId,
-    paymentId: payment.id,
-    amountSats: BigInt(payment.amountSats),
-    depositTxid: payment.deposit?.txid,
-    registrationHash: payment.registration.broadcastHash,
-    vtxoId: payment.registration.vtxoId,
-    status: "credited",
-    verification: "tachi-vtxo-registered",
-    rail: "tachi-pay-vault",
-    network: payment.network,
-    simulation: false,
-    createdAt: new Date().toISOString(),
-  });
-  publishInvoiceEvent(payment.invoiceId, "payment.received", {
-    invoiceId: payment.invoiceId,
-    paymentId: payment.id,
-    amountSats: payment.amountSats,
-    depositTxid: payment.deposit?.txid,
-    registrationHash: payment.registration.broadcastHash,
-    vtxoId: payment.registration.vtxoId,
-    rail: "tachi-pay-vault",
-    network: payment.network,
-    verified: true,
-    simulation: false,
-  });
+    bitcoinExplorerUrl: payment.deposit?.bitcoinExplorerUrl,
+  }, null);
   persist();
   app.log?.info?.({ invoiceId: payment.invoiceId, paymentId: payment.id, vtxoId: payment.registration.vtxoId }, "pay-to-vault invoice settled into merchant vault");
 }
@@ -337,54 +362,19 @@ async function onTachiPayInstantSettled(payment: TachiPayInstantPayment) {
   if (!payment.transfer) {
     throw new Error(`instant payment ${payment.id} has no transfer; it cannot settle invoice ${payment.invoiceId}`);
   }
-  try {
-    confirmPayment(aggregate);
-  } catch (error) {
-    // The transfer already committed and the merchant already holds the
-    // VTXO — losing the payment would be worse than forcing the state — so
-    // record it as confirmed and say so loudly instead of dropping a real
-    // settlement.
-    app.log?.warn?.({ err: error, invoiceId: payment.invoiceId, paymentId: payment.id }, "instant payment confirmPayment failed; forcing PAYMENT_CONFIRMED because the transfer committed");
-    aggregate.invoice.status = "confirmed";
-    aggregate.lifecycle = "PAYMENT_CONFIRMED";
-  }
-  aggregate.settlement = {
-    id: crypto.randomUUID(),
-    invoiceId: payment.invoiceId,
+  // The payment output is vout 0 (recipient, then change). That outpoint is
+  // what a later refund spends. The merchant VTXO is owned by the merchant's
+  // x-only key, so the merchant adapter can sign the return transfer.
+  markTachiInvoiceSettled(aggregate, {
     routeId: "tachi-pay-instant",
-    status: "settled",
     txid: payment.transfer.hash,
     vtxoId: payment.transfer.merchantVtxoId,
     explorerUrl: payment.transfer.explorerUrl,
-    simulation: false,
-  };
-  payouts.set(payment.invoiceId, {
-    id: crypto.randomUUID(),
-    invoiceId: payment.invoiceId,
-    paymentId: payment.id,
-    amountSats: BigInt(payment.amountSats),
-    transferHash: payment.transfer.hash,
-    vtxoId: payment.transfer.merchantVtxoId,
-    epoch: payment.transfer.epoch,
-    feeSats: BigInt(payment.transfer.feeSats),
-    status: "credited",
-    verification: "tachi-transfer-committed",
+  }, {
     rail: "tachi-pay-instant",
-    network: payment.network,
-    simulation: false,
-    createdAt: new Date().toISOString(),
-  });
-  publishInvoiceEvent(payment.invoiceId, "payment.received", {
-    invoiceId: payment.invoiceId,
-    paymentId: payment.id,
-    amountSats: payment.amountSats,
-    transferHash: payment.transfer.hash,
+    fundingTxid: payment.transfer.hash,
+    fundingVout: 0,
     vtxoId: payment.transfer.merchantVtxoId,
-    epoch: payment.transfer.epoch,
-    rail: "tachi-pay-instant",
-    network: payment.network,
-    verified: true,
-    simulation: false,
   });
   persist();
   app.log?.info?.({ invoiceId: payment.invoiceId, paymentId: payment.id, vtxoId: payment.transfer.merchantVtxoId, epoch: payment.transfer.epoch }, "instant payment settled into merchant vault");
@@ -397,18 +387,49 @@ export function isValidAdminToken(providedToken: string | undefined, expectedTok
   return provided.length === expected.length && timingSafeEqual(provided, expected);
 }
 
+function bearerToken(request: any): string | undefined {
+  const authorization = typeof request.headers.authorization === "string" ? request.headers.authorization : "";
+  return authorization.match(/^Bearer\s+(.+)$/i)?.[1];
+}
+
 function requireAdmin(request: any, reply: any): boolean {
   if (!adminToken) {
     reply.code(503).send(envelope(request.id, null, { error: "Administrative API is disabled: configure SATSLOOM_ADMIN_TOKEN" }));
     return false;
   }
-  const authorization = typeof request.headers.authorization === "string" ? request.headers.authorization : "";
-  const match = authorization.match(/^Bearer\s+(.+)$/i);
-  if (!isValidAdminToken(match?.[1])) {
+  if (!isValidAdminToken(bearerToken(request))) {
     reply.code(401).header("www-authenticate", "Bearer").send(envelope(request.id, null, { error: "A valid administrative Bearer token is required" }));
     return false;
   }
   return true;
+}
+
+/**
+ * Paying one invoice needs that invoice's checkout token, or the operator
+ * token. The checkout token cannot list invoices, refund, or move any other
+ * invoice. Demo mode (local) still allows the pay routes without a token so
+ * the existing operator tooling keeps working; production does not.
+ */
+function authorizeInvoicePayer(request: any, reply: any, invoiceId: string): boolean {
+  if (process.env.NODE_ENV === "test") return true;
+  const token = presentedCheckoutToken(typeof request.headers.authorization === "string" ? request.headers.authorization : undefined);
+  if (checkoutTokenMatches(aggregates.get(invoiceId)?.checkoutTokenHash, token)) return true;
+  if (adminToken && isValidAdminToken(bearerToken(request))) return true;
+  if (demoMode) return true;
+  reply.code(401).header("www-authenticate", "Checkout").send(envelope(request.id, null, {
+    error: "A checkout token for this invoice is required (Authorization: Checkout <token>).",
+  }));
+  return false;
+}
+
+function customerPayInvoiceId(request: any): string | null {
+  if (request.method !== "POST") return null;
+  const routePath = request.routeOptions?.url ?? "";
+  const pay = routePath === "/api/tachi/invoices/:id/pay-instant"
+    || routePath === "/api/tachi/invoices/:id/pay-vault"
+    || routePath === "/api/tachi/invoices/:id/pay-vault/:paymentId/retry";
+  if (!pay || typeof request.params?.id !== "string") return null;
+  return request.params.id;
 }
 
 /**
@@ -610,14 +631,61 @@ async function postWebhook(url: string, body: string, headers: Record<string, st
   });
 }
 
-function invoiceView(aggregate: InvoiceAggregate) {
+function invoicePayments(invoiceId: string) {
+  const instant = listTachiPayInstantPayments().filter((payment) => payment.invoiceId === invoiceId);
+  const vault = listTachiPayVaultPayments().filter((payment) => payment.invoiceId === invoiceId);
+  return [
+    ...instant.map((payment) => ({
+      id: payment.id,
+      rail: "tachi-pay-instant" as const,
+      status: payment.status,
+      amountSats: payment.amountSats,
+      txid: payment.transfer?.hash,
+      vtxoId: payment.transfer?.merchantVtxoId,
+      explorerUrl: payment.transfer?.explorerUrl,
+      epoch: payment.transfer?.epoch,
+      simulation: false,
+      error: payment.error,
+      createdAt: payment.createdAt,
+    })),
+    ...vault.map((payment) => ({
+      id: payment.id,
+      rail: "tachi-pay-vault" as const,
+      status: payment.status,
+      amountSats: payment.amountSats,
+      txid: payment.registration?.broadcastHash ?? payment.deposit?.txid,
+      vtxoId: payment.registration?.vtxoId,
+      explorerUrl: payment.registration?.explorerUrl ?? payment.deposit?.explorerUrl,
+      bitcoinExplorerUrl: payment.deposit?.bitcoinExplorerUrl,
+      unmatchedDeposits: payment.unmatchedDeposits ?? [],
+      simulation: false,
+      error: payment.error,
+      createdAt: payment.createdAt,
+    })),
+  ].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+}
+
+function invoiceHasPartial(invoiceId: string): boolean {
+  return listTachiPayVaultPayments().some(
+    (payment) => payment.invoiceId === invoiceId && (payment.unmatchedDeposits?.length ?? 0) > 0,
+  );
+}
+
+function invoiceView(aggregate: InvoiceAggregate, detail = false) {
+  const payments = detail ? invoicePayments(aggregate.invoice.id) : undefined;
+  const merchantStatus = merchantInvoiceStatus(aggregate, Date.now(), { partial: invoiceHasPartial(aggregate.invoice.id) });
   return {
     ...aggregate.invoice,
+    amountReceivedSats: (aggregate.amountReceivedSats ?? 0n).toString(),
+    storeName: merchant.name,
     simulation: demoMode,
     lifecycle: aggregate.lifecycle,
+    merchantStatus,
     decision: aggregate.decision,
     settlement: aggregate.settlement,
     fallbackHistory: aggregate.fallbackHistory,
+    events: aggregate.events ?? [],
+    ...(detail ? { payments } : {}),
   };
 }
 
@@ -650,7 +718,8 @@ async function dispatchWebhook(invoiceId: string, url: string, event: string, pa
   try {
     const validatedUrl = validatedWebhookUrl(url);
     if (!validatedUrl) throw new Error("Webhook destination is no longer allow-listed");
-    const body = JSON.stringify({ id: log.id, event, invoiceId, timestamp: log.timestamp, data: jsonSafe(payload), simulation: true });
+    const simulation = webhookSimulation(payload, demoMode);
+    const body = JSON.stringify({ id: log.id, event, invoiceId, timestamp: log.timestamp, data: jsonSafe(payload), simulation });
     const signature = createHmac("sha256", process.env.SATSLOOM_WEBHOOK_SECRET ?? "").update(body).digest("hex");
     log.status = await postWebhook(validatedUrl, body, {
       "content-type": "application/json",
@@ -668,6 +737,17 @@ async function dispatchWebhook(invoiceId: string, url: string, event: string, pa
 }
 
 function publishInvoiceEvent(invoiceId: string, event: string, data: unknown) {
+  const aggregate = aggregates.get(invoiceId);
+  if (aggregate) {
+    const events = aggregate.events ?? [];
+    events.push({
+      id: crypto.randomUUID(),
+      type: event,
+      at: new Date().toISOString(),
+      simulation: webhookSimulation(data, demoMode),
+    });
+    aggregate.events = events.slice(-100);
+  }
   const clients = eventClients.get(invoiceId);
   if (clients) {
     const message = `event: ${event}\ndata: ${JSON.stringify(jsonSafe(data))}\n\n`;
@@ -685,19 +765,23 @@ app.addHook("onRequest", async (request: any, reply) => {
 
 /**
  * Production write gate. Outside demo mode, every mutation needs the admin
- * token — except creating an invoice and opening a checkout session.
- * Those two move no money (they only record an invoice a customer may
- * then pay through a Tachi route), and the public site issues invoices
- * from the browser, where no admin token exists. They stay rate-limited
- * by the onRequest hook above. Everything that spends, watches, or
- * registers — fund, merchant vault, pay-vault, pay-instant, top-up, and
- * all simulation-only routes — stays admin-gated.
+ * token — except creating an invoice, opening a checkout session, and
+ * paying an invoice with that invoice's checkout token. Creating an
+ * invoice moves no money. Paying one moves only that invoice, and only
+ * for a caller holding its checkout token. Fund, vault creation, top-up,
+ * refunds, and simulation-only routes stay admin-gated.
  */
 app.addHook("preHandler", async (request: any, reply) => {
   if (process.env.NODE_ENV === "test" || demoMode || request.method === "OPTIONS") return;
+  const payInvoiceId = customerPayInvoiceId(request);
+  if (payInvoiceId) {
+    const token = presentedCheckoutToken(typeof request.headers.authorization === "string" ? request.headers.authorization : undefined);
+    if (checkoutTokenMatches(aggregates.get(payInvoiceId)?.checkoutTokenHash, token)) return;
+  }
   const routePath = request.routeOptions?.url ?? request.url.split("?")[0];
   const publicRead = request.method === "GET" && (
     routePath === "/api/health" ||
+    routePath === "/api/merchant" ||
     routePath.startsWith("/api/tachi/") ||
     routePath === "/api/x402/resource" ||
     routePath === "/api/invoices/:id" ||
@@ -829,14 +913,14 @@ app.get("/api/tachi/telemetry", async (request) => envelope(request.id, {
     enabled: isTachiFundEnabled(),
     customerVault: "GET /api/tachi/customer-vault — the demo customer vault, its spendable balance, and its top-up state",
     topUp: "POST /api/tachi/customer-vault/top-up (env-gated, admin token) — one 50,000-sat L1 deposit from the completed fund run, then register; yields one spendable VTXO",
-    start: "POST /api/tachi/invoices/:id/pay-instant (env-gated, admin token)",
+    start: "POST /api/tachi/invoices/:id/pay-instant (env-gated; checkout token for that invoice, or the operator token)",
     status: "GET /api/tachi/invoices/:id/pay-instant/:paymentId",
     scope: "Instant merchant settlement: an owner-signed Tachi transfer from the funded customer vault to the merchant's x-only key, commit awaited, invoice marked paid. No block confirmation on the payment leg. The change VTXO is owned by the customer vault's own x-only key, so it becomes the next payment's input — one top-up funds payments until its balance runs out. The merchant VTXO is owned by the merchant's key, so the merchant can re-spend it with their own signature.",
   },
   payVault: {
     enabled: isTachiFundEnabled(),
     merchantVault: "POST /api/tachi/merchant-vault (env-gated, admin token) — one persistent vault for the demo merchant",
-    start: "POST /api/tachi/invoices/:id/pay-vault (env-gated, admin token)",
+    start: "POST /api/tachi/invoices/:id/pay-vault (env-gated; checkout token for that invoice, or the operator token)",
     status: "GET /api/tachi/invoices/:id/pay-vault/:paymentId",
     scope: "Merchant settlement as BTC signet payment into the merchant's Tachi vault: the customer deposits L1 BTC to the vault address, the API registers it as a VTXO and marks the invoice paid. This is not a Tachi transfer to a third party — it is the slower route, kept for top-ups and for customers without a funded Tachi vault.",
   },
@@ -949,11 +1033,21 @@ app.post("/api/tachi/merchant-vault", async (request: any, reply) => {
 app.get("/api/tachi/merchant-vault", async (request: any, reply) => {
   const vault = getMerchantVault();
   if (!vault) return reply.code(404).send(envelope(request.id, null, { error: "No merchant vault exists yet; create one first (POST /api/tachi/merchant-vault)" }));
-  return envelope(request.id, vault);
+  let spendableSats: string | null = null;
+  const runtime = getMerchantVaultRuntime();
+  if (runtime) {
+    try {
+      const vtxos = await runtime.adapter.listUnspentVtxos(runtime.vaultId);
+      spendableSats = vtxos.reduce((sum, vtxo) => sum + vtxo.amountSats, 0n).toString();
+    } catch (error) {
+      app.log?.warn?.({ err: error }, "merchant vault balance unreadable");
+    }
+  }
+  return envelope(request.id, { ...vault, spendableSats });
 });
 
 app.post("/api/tachi/invoices/:id/pay-vault", async (request: any, reply) => {
-  if (process.env.NODE_ENV !== "test" && !requireAdmin(request, reply)) return;
+  if (!authorizeInvoicePayer(request, reply, request.params.id)) return;
   if (!isTachiFundEnabled()) {
     return reply.code(503).send(envelope(request.id, null, { error: "Tachi merchant settlement is not enabled: set SATSLOOM_TACHI_FUND_ENABLED=true to opt in." }));
   }
@@ -961,6 +1055,9 @@ app.post("/api/tachi/invoices/:id/pay-vault", async (request: any, reply) => {
   if (!aggregate) return reply.code(404).send(envelope(request.id, null, { error: "invoice not found" }));
   if (aggregate.invoice.status !== "pending") {
     return reply.code(409).send(envelope(request.id, null, { error: `Invoice is ${aggregate.invoice.status}; only a pending invoice can be paid through the merchant vault` }));
+  }
+  if (Date.parse(aggregate.invoice.expiresAt) <= Date.now()) {
+    return reply.code(409).send(envelope(request.id, null, { error: "Invoice expired before a payment was started. Issue a new invoice." }));
   }
   if (!getMerchantVault()) {
     return reply.code(409).send(envelope(request.id, null, { error: "No merchant vault exists yet; create one first (POST /api/tachi/merchant-vault)" }));
@@ -988,7 +1085,7 @@ app.get("/api/tachi/invoices/:id/pay-vault/:paymentId", async (request: any, rep
 });
 
 app.post("/api/tachi/invoices/:id/pay-vault/:paymentId/retry", async (request: any, reply) => {
-  if (process.env.NODE_ENV !== "test" && !requireAdmin(request, reply)) return;
+  if (!authorizeInvoicePayer(request, reply, request.params.id)) return;
   if (!isTachiFundEnabled()) {
     return reply.code(503).send(envelope(request.id, null, { error: "Tachi merchant settlement is not enabled: set SATSLOOM_TACHI_FUND_ENABLED=true to opt in." }));
   }
@@ -1023,7 +1120,7 @@ app.post("/api/tachi/invoices/:id/pay-vault/:paymentId/retry", async (request: a
  * re-spend it with their own signature.
  */
 app.post("/api/tachi/invoices/:id/pay-instant", async (request: any, reply) => {
-  if (process.env.NODE_ENV !== "test" && !requireAdmin(request, reply)) return;
+  if (!authorizeInvoicePayer(request, reply, request.params.id)) return;
   if (!isTachiFundEnabled()) {
     return reply.code(503).send(envelope(request.id, null, { error: "Tachi instant settlement is not enabled: set SATSLOOM_TACHI_FUND_ENABLED=true to opt in." }));
   }
@@ -1031,6 +1128,9 @@ app.post("/api/tachi/invoices/:id/pay-instant", async (request: any, reply) => {
   if (!aggregate) return reply.code(404).send(envelope(request.id, null, { error: "invoice not found" }));
   if (aggregate.invoice.status !== "pending") {
     return reply.code(409).send(envelope(request.id, null, { error: `Invoice is ${aggregate.invoice.status}; only a pending invoice can be paid instantly` }));
+  }
+  if (Date.parse(aggregate.invoice.expiresAt) <= Date.now()) {
+    return reply.code(409).send(envelope(request.id, null, { error: "Invoice expired before a payment was started. Issue a new invoice." }));
   }
   if (!getMerchantVault()) {
     return reply.code(409).send(envelope(request.id, null, { error: "No merchant vault exists yet; create one first (POST /api/tachi/merchant-vault)" }));
@@ -1110,24 +1210,115 @@ app.get("/api/merchant", async (request) => envelope(request.id, merchant));
 
 app.get("/api/overview", async (request) => {
   const all = [...aggregates.values()];
-  const settled = all.filter((item) => item.lifecycle === "SETTLED");
-  const pending = all.filter((item) => item.lifecycle !== "SETTLED" && item.lifecycle !== "REFUNDED" &&
-    (item.invoice.status === "pending" || item.invoice.status === "confirmed"));
+  const settled = all.filter((item) => item.lifecycle === "SETTLED" && item.settlement?.simulation === false);
+  const refunded = all.filter((item) => item.lifecycle === "REFUNDED" && item.settlement?.simulation === false);
+  const pending = all.filter((item) => {
+    const status = merchantInvoiceStatus(item, Date.now(), { partial: invoiceHasPartial(item.invoice.id) });
+    return status === "New" || status === "Processing";
+  });
+  const settledSats = settled.reduce((sum, item) => sum + item.invoice.amountSats, 0n);
+  const realSettled = settled;
   return envelope(request.id, {
+    storeName: merchant.name,
     invoiceCount: all.length,
-    settledSats: settled.reduce((sum, item) => sum + item.invoice.amountSats, 0n),
+    settledCount: settled.length,
+    settledSats,
+    pendingCount: pending.length,
     pendingSats: pending.reduce((sum, item) => sum + item.invoice.amountSats, 0n),
+    refundedSats: refunded.reduce((sum, item) => sum + item.invoice.amountSats, 0n),
+    revenueSats: settledSats,
     routingLiquiditySats: 0n,
     simulatedRoutingLiquiditySats: 1_350_000n,
     reservedLiquiditySats: liquidity.reservedSats,
-  }, { simulation: true });
+  }, { simulation: realSettled.length === 0 });
 });
 
 app.get("/api/liquidity", async (request) => envelope(request.id, liquidity, { simulation: true }));
-app.get("/api/transactions", async (request) => envelope(request.id, [...transactions.values()], { simulation: true }));
+app.get("/api/transactions", async (request) => {
+  const rows = [...transactions.values()];
+  const simulation = rows.length === 0 || rows.every((row) => row.simulation !== false);
+  return envelope(request.id, rows, { simulation });
+});
 app.get("/api/refunds", async (request) => envelope(request.id, [...refunds.values()], { simulation: true }));
 app.get("/api/payouts", async (request) => envelope(request.id, [...payouts.values()], { simulation: true }));
 app.get("/api/webhooks", async (request) => envelope(request.id, webhookLogs, { simulation: true }));
+
+/** null = invalid, undefined = omitted. */
+function optionalText(value: unknown, max: number): string | undefined | null {
+  if (value === undefined || value === null || value === "") return undefined;
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim().slice(0, max);
+  if (!trimmed || /[\u0000-\u001f]/.test(trimmed)) return null;
+  return trimmed;
+}
+
+function optionalEmail(value: unknown): string | undefined | null {
+  const text = optionalText(value, 200);
+  if (text === undefined || text === null) return text;
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(text) ? text : null;
+}
+
+function optionalRedirect(value: unknown): string | undefined | null {
+  const text = optionalText(value, 500);
+  if (text === undefined || text === null) return text;
+  let url: URL;
+  try { url = new URL(text); } catch { return null; }
+  const local = url.hostname === "localhost" || url.hostname === "127.0.0.1";
+  if (url.username || url.password) return null;
+  if (url.protocol === "http:" && local) return url.toString();
+  if (url.protocol === "https:") return url.toString();
+  return null;
+}
+
+/**
+ * Issues a merchant invoice and a one-invoice checkout token.
+ * The token is returned once, in this response. Reads of the invoice never include it.
+ */
+function issueMerchantInvoice(body: any): { error?: string; invoice?: Invoice; aggregate?: InvoiceAggregate; checkoutToken?: string; webhookUrl?: string | null } {
+  const amountSats = parseSats(body?.amountSats);
+  if (amountSats === null) return { error: "amountSats must be a positive integer within the Bitcoin supply" };
+  const description = typeof body?.memo === "string" ? body.memo : typeof body?.description === "string" ? body.description : undefined;
+  const memo = optionalText(description, 200);
+  if (memo === null) return { error: "description must be plain text" };
+  const orderId = optionalText(body?.orderId, 64);
+  if (orderId === null) return { error: "orderId must be plain text up to 64 characters" };
+  const buyerEmail = optionalEmail(body?.buyerEmail);
+  if (buyerEmail === null) return { error: "buyerEmail must be an email address" };
+  const redirectUrl = optionalRedirect(body?.redirectUrl);
+  if (redirectUrl === null) return { error: "redirectUrl must be an https URL, or http://localhost" };
+  const rawWebhookUrl = typeof body?.webhookUrl === "string" ? body.webhookUrl.trim() : "";
+  const webhookUrl = rawWebhookUrl ? validatedWebhookUrl(rawWebhookUrl) : null;
+  if (rawWebhookUrl && !webhookUrl) {
+    return { error: "Webhook URL requires HTTPS, an exact SATSLOOM_WEBHOOK_ALLOWED_ORIGINS match, and SATSLOOM_WEBHOOK_SECRET" };
+  }
+  const now = new Date();
+  const invoice: Invoice = {
+    id: crypto.randomUUID(),
+    amountSats,
+    memo: memo || undefined,
+    orderId,
+    buyerEmail,
+    redirectUrl,
+    status: "created",
+    createdAt: now.toISOString(),
+    expiresAt: new Date(now.getTime() + 15 * 60_000).toISOString(),
+  };
+  const checkoutToken = newCheckoutToken();
+  const aggregate = markQuoted(createInvoiceAggregate(invoice));
+  aggregate.checkoutTokenHash = hashCheckoutToken(checkoutToken);
+  aggregates.set(invoice.id, aggregate);
+  quotes.set(invoice.id, createDemoQuote(invoice));
+  if (webhookUrl) webhookUrls.set(invoice.id, webhookUrl);
+  publishInvoiceEvent(invoice.id, "invoice.created", {
+    invoiceId: invoice.id,
+    amountSats: invoice.amountSats.toString(),
+    orderId: invoice.orderId,
+    memo: invoice.memo,
+    simulation: demoMode,
+  });
+  persist();
+  return { invoice, aggregate, checkoutToken, webhookUrl };
+}
 
 app.post("/api/invoices", async (request: any, reply) => {
   // Creating an invoice moves no money, so it is not simulation-gated:
@@ -1138,30 +1329,19 @@ app.post("/api/invoices", async (request: any, reply) => {
   if (cached.conflict) return reply.code(409).send(envelope(request.id, null, { error: "Idempotency-Key was already used with a different request body" }));
   if (cached.response) return { ...(cached.response as Record<string, unknown>), requestId: request.id };
 
-  const amountSats = parseSats(request.body?.amountSats);
-  if (amountSats === null) return reply.code(400).send(envelope(request.id, null, { error: "amountSats must be a positive integer within the Bitcoin supply" }));
-  const memo = typeof request.body?.memo === "string" ? request.body.memo.trim().slice(0, 200) : undefined;
-  const rawWebhookUrl = typeof request.body?.webhookUrl === "string" ? request.body.webhookUrl.trim() : "";
-  const webhookUrl = rawWebhookUrl ? validatedWebhookUrl(rawWebhookUrl) : null;
-  if (rawWebhookUrl && !webhookUrl) {
-    return reply.code(400).send(envelope(request.id, null, { error: "Webhook URL requires HTTPS, an exact SATSLOOM_WEBHOOK_ALLOWED_ORIGINS match, and SATSLOOM_WEBHOOK_SECRET" }));
+  const issued = issueMerchantInvoice(request.body);
+  if (!issued.invoice || !issued.aggregate || !issued.checkoutToken) {
+    return reply.code(400).send(envelope(request.id, null, { error: issued.error ?? "Could not create invoice" }));
   }
-
-  const now = new Date();
-  const invoice: Invoice = {
-    id: crypto.randomUUID(),
-    amountSats,
-    memo: memo || undefined,
-    status: "created",
-    createdAt: now.toISOString(),
-    expiresAt: new Date(now.getTime() + 15 * 60_000).toISOString(),
-  };
-  const aggregate = markQuoted(createInvoiceAggregate(invoice));
-  aggregates.set(invoice.id, aggregate);
-  quotes.set(invoice.id, createDemoQuote(invoice));
-  if (webhookUrl) webhookUrls.set(invoice.id, webhookUrl);
-  persist();
-  const response = envelope(request.id, { ...invoice, lifecycle: aggregate.lifecycle }, { simulation: demoMode });
+  const response = envelope(request.id, {
+    ...issued.invoice,
+    lifecycle: issued.aggregate.lifecycle,
+    merchantStatus: merchantInvoiceStatus(issued.aggregate),
+    storeName: merchant.name,
+    checkoutToken: issued.checkoutToken,
+    checkoutUrl: `/#checkout/${issued.invoice.id}/${issued.checkoutToken}`,
+    paymentUrl: `/#checkout/${issued.invoice.id}`,
+  }, { simulation: demoMode });
   rememberIdempotentResponse("invoice.create", request, response);
   return response;
 });
@@ -1173,36 +1353,24 @@ app.post("/api/checkout/session", async (request: any, reply) => {
   if (cached.conflict) return reply.code(409).send(envelope(request.id, null, { error: "Idempotency-Key was already used with a different request body" }));
   if (cached.response) return { ...(cached.response as Record<string, unknown>), requestId: request.id };
 
-  const amountSats = parseSats(request.body?.amountSats);
-  if (amountSats === null) return reply.code(400).send(envelope(request.id, null, { error: "amountSats must be a positive integer within the Bitcoin supply" }));
-  const now = new Date();
-  const requestedMemo = typeof request.body?.memo === "string" ? request.body.memo : `Order ${request.body?.orderId ?? ""}`.trim();
-  const rawWebhookUrl = typeof request.body?.webhookUrl === "string" ? request.body.webhookUrl.trim() : "";
-  const webhookUrl = rawWebhookUrl ? validatedWebhookUrl(rawWebhookUrl) : null;
-  if (rawWebhookUrl && !webhookUrl) {
-    return reply.code(400).send(envelope(request.id, null, { error: "Webhook URL requires HTTPS, an exact SATSLOOM_WEBHOOK_ALLOWED_ORIGINS match, and SATSLOOM_WEBHOOK_SECRET" }));
+  const issued = issueMerchantInvoice({
+    ...request.body,
+    memo: typeof request.body?.memo === "string" ? request.body.memo : `Order ${request.body?.orderId ?? ""}`.trim(),
+  });
+  if (!issued.invoice || !issued.checkoutToken) {
+    return reply.code(400).send(envelope(request.id, null, { error: issued.error ?? "Could not open checkout" }));
   }
-
-  const invoice: Invoice = {
-    id: crypto.randomUUID(),
-    amountSats,
-    memo: requestedMemo.trim().slice(0, 200) || undefined,
-    status: "created",
-    createdAt: now.toISOString(),
-    expiresAt: new Date(now.getTime() + 15 * 60_000).toISOString(),
-  };
-  const aggregate = markQuoted(createInvoiceAggregate(invoice));
-  aggregates.set(invoice.id, aggregate);
-  quotes.set(invoice.id, createDemoQuote(invoice));
-  if (webhookUrl) webhookUrls.set(invoice.id, webhookUrl);
-  persist();
+  const invoice = issued.invoice;
   const response = envelope(request.id, {
     checkoutSessionId: crypto.randomUUID(),
     invoiceId: invoice.id,
     amountSats: invoice.amountSats.toString(),
     memo: invoice.memo,
+    orderId: invoice.orderId,
     paymentStatus: invoice.status,
     paymentUrl: `/#checkout/${invoice.id}`,
+    checkoutUrl: `/#checkout/${invoice.id}/${issued.checkoutToken}`,
+    checkoutToken: issued.checkoutToken,
     qrPayload: null,
     simulation: demoMode,
     invoice,
@@ -1211,9 +1379,28 @@ app.post("/api/checkout/session", async (request: any, reply) => {
   return response;
 });
 
+app.get("/api/invoices", async (request: any) => {
+  const query = request.query ?? {};
+  const statusFilter = typeof query.status === "string" && query.status.trim() ? query.status.trim().toLowerCase() : "";
+  const q = typeof query.q === "string" ? query.q.trim().toLowerCase() : "";
+  const limitRaw = Number(query.limit ?? 100);
+  const limit = Number.isFinite(limitRaw) ? Math.min(200, Math.max(1, Math.floor(limitRaw))) : 100;
+  const rows = [...aggregates.values()]
+    .map((aggregate) => invoiceView(aggregate, false))
+    .filter((row) => !statusFilter || String(row.merchantStatus).toLowerCase() === statusFilter)
+    .filter((row) => {
+      if (!q) return true;
+      const haystack = [row.id, row.orderId, row.memo, row.buyerEmail, row.merchantStatus].filter(Boolean).join(" ").toLowerCase();
+      return haystack.includes(q);
+    })
+    .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+    .slice(0, limit);
+  return envelope(request.id, { invoices: rows, count: rows.length });
+});
+
 app.get("/api/invoices/:id", async (request: any, reply) => {
   const aggregate = aggregates.get(request.params.id);
-  return aggregate ? envelope(request.id, invoiceView(aggregate)) : reply.code(404).send(envelope(request.id, null, { error: "invoice not found" }));
+  return aggregate ? envelope(request.id, invoiceView(aggregate, true)) : reply.code(404).send(envelope(request.id, null, { error: "invoice not found" }));
 });
 
 app.post("/api/invoices/:id/simulate-payment", async (request: any, reply) => {
@@ -1246,7 +1433,7 @@ app.get("/api/invoices/:id/events", async (request: any, reply: any) => {
   const eventOrigin = allowedBrowserOrigin(request.headers.origin);
   if (eventOrigin) headers["access-control-allow-origin"] = eventOrigin;
   response.writeHead(200, headers);
-  response.write(`event: snapshot\ndata: ${JSON.stringify(jsonSafe(invoiceView(aggregate)))}\n\n`);
+  response.write(`event: snapshot\ndata: ${JSON.stringify(jsonSafe(invoiceView(aggregate, true)))}\n\n`);
   const clients = eventClients.get(aggregate.invoice.id) ?? new Set<any>();
   clients.add(response);
   eventClients.set(aggregate.invoice.id, clients);
@@ -1322,11 +1509,44 @@ app.post("/api/invoices/:id/settle", async (request: any, reply) => {
 });
 
 app.post("/api/invoices/:id/refund", async (request: any, reply) => {
-  if (!requireSimulation(request, reply)) return;
   const aggregate = aggregates.get(request.params.id);
   if (!aggregate) return reply.code(404).send(envelope(request.id, null, { error: "invoice not found" }));
+  const reason = typeof request.body?.reason === "string" ? request.body.reason.slice(0, 200) : "Merchant requested refund";
+  const tachiSettled = aggregate.settlement?.simulation === false &&
+    (aggregate.settlement.routeId === "tachi-pay-instant" || aggregate.settlement.routeId === "tachi-pay-vault");
+  if (tachiSettled) {
+    const existing = refunds.get(aggregate.invoice.id);
+    if (existing?.executed === true) return envelope(request.id, existing, { simulation: false, idempotent: true });
+    // Pay-to-vault cannot be reversed with this adapter. Instant payments can:
+    // the merchant's x-only key spends the payment VTXO back to the customer key.
+    if (aggregate.settlement?.routeId !== "tachi-pay-instant" || !aggregate.tachiCredit) {
+      return reply.code(409).send(envelope(request.id, null, { error: PAY_VAULT_REFUND_REASON, simulation: false, executed: false }));
+    }
+    try {
+      const result = await executeTachiInstantRefund(aggregate.tachiCredit);
+      aggregate.invoice.status = "refunded";
+      aggregate.lifecycle = "REFUNDED";
+      const refund = {
+        id: crypto.randomUUID(),
+        invoiceId: aggregate.invoice.id,
+        status: "refunded",
+        reason,
+        createdAt: new Date().toISOString(),
+        ...result,
+        amountSats: aggregate.invoice.amountSats,
+      };
+      refunds.set(aggregate.invoice.id, refund);
+      publishInvoiceEvent(aggregate.invoice.id, "invoice.refunded", { invoiceId: aggregate.invoice.id, refund, simulation: false });
+      persist();
+      return envelope(request.id, refund, { simulation: false, executed: true, idempotent: false });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      return reply.code(409).send(envelope(request.id, null, { error: message, simulation: false, executed: false }));
+    }
+  }
+  if (!requireSimulation(request, reply)) return;
   const existing = refunds.get(aggregate.invoice.id);
-  if (existing) return envelope(request.id, existing, { simulation: true, idempotent: true });
+  if (existing) return envelope(request.id, existing, { simulation: existing.simulation !== false, idempotent: true });
   if (aggregate.lifecycle === "SETTLED") {
     return reply.code(409).send(envelope(request.id, null, { error: "A settled invoice cannot be refunded by this simulation endpoint" }));
   }

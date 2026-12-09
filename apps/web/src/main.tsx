@@ -3,14 +3,9 @@ import { createRoot } from "react-dom/client";
 import { CustomerCheckoutModal } from "./components/QRCodeModal";
 import { ThemeToggle, useTheme } from "./components/ThemeProvider";
 import { LiveSignetCheckout, type LiveInvoiceResponse } from "./components/LiveSignetCheckout";
-import { PayInstantCheckout } from "./components/PayInstantCheckout";
-import { PayVaultCheckout } from "./components/PayVaultCheckout";
-import { RouteVisualizer } from "./components/RouteVisualizer";
-import { SatsShop } from "./components/SatsShop";
-import { X402Sandbox } from "./components/X402Sandbox";
-import { TachiTelemetryView } from "./components/TachiTelemetryView";
-import { OperationsView } from "./components/OperationsView";
 import { SatsLoomDashboard } from "./components/SatsLoomDashboard";
+import { MerchantCheckout } from "./components/MerchantCheckout";
+import { MerchantConsole } from "./components/MerchantConsole";
 import "./style.css";
 
 const API = "";
@@ -34,7 +29,7 @@ const LAB_ROUTES = [
 
 const TICKER_ITEMS = [
   "<b>LIVE</b> · invoices settle as BTC signet payments into the merchant's Tachi vault",
-  "paid invoices are credited only when the node reveals the <b>preimage</b>",
+  "merchant invoices settle on the <b>Tachi</b> signet ledger",
   "x402 challenges return a <i>BOLT11 invoice</i> instead of a demo receipt",
   "every settlement here is a <b>confirmed payment on signet</b>",
   "route scoring uses the rail's <b>actual</b> node liquidity",
@@ -55,30 +50,24 @@ const X402_LINES = [
   { cls: "dim", txt: "      ── resource unlocked · 50 sats were actually paid ──" },
 ];
 
+function viewFromHash(hash: string): "merchant" | "checkout" | "lab" | "product" {
+  if (hash.startsWith("#checkout/")) return "checkout";
+  if (hash === "#lab") return "lab";
+  if (hash === "#product") return "product";
+  return "merchant";
+}
+
 export function App() {
   const { theme, toggle: toggleTheme } = useTheme();
   // Navigation & Interactive UI state
-  const [currentView, setCurrentView] = useState<"landing" | "dashboard">("landing");
+  const [currentView, setCurrentView] = useState<"merchant" | "checkout" | "lab" | "product">(() => viewFromHash(window.location.hash));
   const [scrolled, setScrolled] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
-  const [terminalOpen, setTerminalOpen] = useState(false);
-  const [activeTab, setActiveTab] = useState<"dashboard" | "shop" | "x402" | "telemetry" | "operations">("dashboard");
   const [toastMsg, setToastMsg] = useState("");
   const [toastShow, setToastShow] = useState(false);
 
-  // Hash route sync
   useEffect(() => {
-    if (window.location.hash === "#dashboard") setCurrentView("dashboard");
-    if (window.location.hash.startsWith("#checkout/")) setCurrentView("landing");
-    const handleHash = () => {
-      if (window.location.hash === "#dashboard") {
-        setCurrentView("dashboard");
-      } else if (window.location.hash.startsWith("#checkout/")) {
-        setCurrentView("landing");
-      } else if (!window.location.hash) {
-        setCurrentView("landing");
-      }
-    };
+    const handleHash = () => setCurrentView(viewFromHash(window.location.hash));
     window.addEventListener("hashchange", handleHash);
     return () => window.removeEventListener("hashchange", handleHash);
   }, []);
@@ -88,7 +77,7 @@ export function App() {
 
   // Scramble headings
   const [scramble1, setScramble1] = useState("Bitcoin payment");
-  const [scramble2, setScramble2] = useState("flow simulator.");
+  const [scramble2, setScramble2] = useState("for your store.");
 
   // Decorative SVG & static demo trace
   const svgRef = useRef<SVGSVGElement | null>(null);
@@ -204,7 +193,7 @@ export function App() {
     };
 
     runScramble("Bitcoin payment", setScramble1, 300);
-    runScramble("flow simulator.", setScramble2, 750);
+    runScramble("for your store.", setScramble2, 750);
   }, []);
 
   // Static demo trace. It describes capabilities and limits rather than inventing live settlements.
@@ -220,7 +209,7 @@ export function App() {
 
   // Decorative SVG animation only; it does not represent payment packets or balances.
   useEffect(() => {
-    if (currentView !== "landing") return;
+    if (currentView !== "product") return;
     const svg = svgRef.current;
     if (!svg) return;
     const NS = "http://www.w3.org/2000/svg";
@@ -311,7 +300,7 @@ export function App() {
 
   // Flow step observer
   useEffect(() => {
-    if (currentView !== "landing") return;
+    if (currentView !== "product") return;
     const steps = document.querySelectorAll(".step");
     if (!steps.length) return;
     const fio = new IntersectionObserver(
@@ -331,7 +320,7 @@ export function App() {
 
   // Section reveal observer
   useEffect(() => {
-    if (currentView !== "landing") return;
+    if (currentView !== "product") return;
     const io = new IntersectionObserver(
       (entries) => {
         entries.forEach((e) => {
@@ -370,7 +359,7 @@ export function App() {
   };
 
   useEffect(() => {
-    if (currentView !== "landing") return;
+    if (currentView !== "product") return;
     const term = document.querySelector(".x-term");
     if (!term) return;
     const xio = new IntersectionObserver(
@@ -489,27 +478,6 @@ export function App() {
       setShowLiveCheckout(true);
       throw cause;
     }
-  }, []);
-
-  useEffect(() => {
-    const match = window.location.hash.match(/^#checkout\/([A-Za-z0-9-]+)$/);
-    if (!match) return;
-    let cancelled = false;
-    const invoiceId = decodeURIComponent(match[1]);
-    fetch(`/api/invoices/${encodeURIComponent(invoiceId)}`)
-      .then(async (response) => {
-        const body = await response.json();
-        if (!response.ok) throw new Error(body.error ?? body.data?.error ?? "Checkout invoice not found");
-        if (!cancelled) {
-          setCurrentView("landing");
-          setInvoice(normalizeInvoice(body.data));
-          setShowCheckoutModal(true);
-        }
-      })
-      .catch((cause) => {
-        if (!cancelled) setError(cause instanceof Error ? cause.message : String(cause));
-      });
-    return () => { cancelled = true; };
   }, []);
 
   const refresh = async (id: string) => {
@@ -679,7 +647,15 @@ export function App() {
     "Inspect verified state",
   ];
 
-  if (currentView === "dashboard") {
+  if (currentView === "checkout") {
+    return <MerchantCheckout />;
+  }
+
+  if (currentView === "merchant") {
+    return <MerchantConsole />;
+  }
+
+  if (currentView === "lab") {
     return (
       <>
         <SatsLoomDashboard
@@ -703,13 +679,13 @@ export function App() {
               createInvoice();
             }
           }}
-          onOpenLiveReceive={(amt, memo) => issueLiveInvoice(amt, memo)}
+          onOpenLiveReceive={(amt, memo) => { void issueLiveInvoice(amt, memo); }}
           onOpenSend={() => {
             createInvoice();
           }}
           onBackToHome={() => {
-            setCurrentView("landing");
-            window.location.hash = "";
+            setCurrentView("merchant");
+            window.location.hash = "invoices";
             window.scrollTo({ top: 0, behavior: "instant" });
           }}
           onCreateInvoice={createInvoice}
@@ -727,226 +703,6 @@ export function App() {
         <div id="toast" className={toastShow ? "show" : ""}>
           {toastMsg}
         </div>
-
-        {/* ================= MODAL TERMINAL SUITE ================= */}
-        {terminalOpen && (
-          <div className="terminal-modal-backdrop" onClick={() => setTerminalOpen(false)}>
-            <div className="terminal-modal-window" onClick={(e) => e.stopPropagation()}>
-              <div className="terminal-modal-header">
-                <div className="terminal-modal-title">
-                  <svg width="22" height="22" viewBox="0 0 32 32" fill="none">
-                    <rect x="1" y="1" width="30" height="30" stroke="var(--logo-frame)" strokeWidth="1.5" />
-                    <path d="M6 10h20M6 16h20M6 22h20" stroke="#F7931A" strokeWidth="2" />
-                    <path d="M11 5v22M21 5v22" stroke="var(--logo-glyph)" strokeWidth="2" />
-                  </svg>
-                  <span>SatsLoom — Merchant Terminal &amp; App Suite</span>
-                </div>
-                <button className="terminal-modal-close" onClick={() => setTerminalOpen(false)}>
-                  ✕
-                </button>
-              </div>
-
-              <div className="terminal-modal-body">
-                <div className="terminal-tabs">
-                  <button
-                    className={`terminal-tab-btn ${activeTab === "dashboard" ? "active" : ""}`}
-                    onClick={() => setActiveTab("dashboard")}
-                  >
-                    ⚡ Merchant Terminal
-                  </button>
-                  <button
-                    className={`terminal-tab-btn ${activeTab === "shop" ? "active" : ""}`}
-                    onClick={() => setActiveTab("shop")}
-                  >
-                    🛒 SatsShop Demo
-                  </button>
-                  <button
-                    className={`terminal-tab-btn ${activeTab === "x402" ? "active" : ""}`}
-                    onClick={() => setActiveTab("x402")}
-                  >
-                    🤖 x402 AI Agent Sandbox
-                  </button>
-                  <button
-                    className={`terminal-tab-btn ${activeTab === "telemetry" ? "active" : ""}`}
-                    onClick={() => setActiveTab("telemetry")}
-                  >
-                    🔬 Tachi Telemetry
-                  </button>
-                  <button
-                    className={`terminal-tab-btn ${activeTab === "operations" ? "active" : ""}`}
-                    onClick={() => setActiveTab("operations")}
-                  >
-                    📊 Operations &amp; Liquidity
-                  </button>
-                </div>
-
-                {error && (
-                  <div className="global-error-banner" role="alert" style={{ marginBottom: "16px" }}>
-                    <span>⚠️ {error}</span>
-                    <button className="error-close-btn" onClick={() => setError("")}>
-                      ✕
-                    </button>
-                  </div>
-                )}
-
-                {activeTab === "dashboard" && (
-                  <div className="dashboard-view">
-                    <div className="create-invoice-card">
-                      <div className="card-header-row">
-                        <div>
-                          <h3>Generate Merchant Invoice</h3>
-                          <p className="subtext">Create simulated invoices; no payment address or live route quote is issued</p>
-                        </div>
-                      </div>
-
-                      <div className="invoice-form-grid">
-                        <label className="form-field">
-                          <span>Amount (Sats)</span>
-                          <input
-                            type="number"
-                            value={amount}
-                            onChange={(e) => setAmount(e.target.value)}
-                            min="1"
-                            placeholder="e.g. 50000"
-                          />
-                        </label>
-
-                        <label className="form-field memo-field">
-                          <span>Memo / Description</span>
-                          <input
-                            type="text"
-                            value={memo}
-                            onChange={(e) => setMemo(e.target.value)}
-                            maxLength={200}
-                            placeholder="Invoice description or Order ID"
-                          />
-                        </label>
-
-                        <label className="form-field webhook-field">
-                          <span>Allow-listed HTTPS webhook (optional)</span>
-                          <input
-                            type="url"
-                            value={webhookUrl}
-                            onChange={(e) => setWebhookUrl(e.target.value)}
-                            placeholder="https://merchant.example/webhook"
-                          />
-                        </label>
-
-                        <div className="form-action">
-                          <button className="btn-primary generate-btn" onClick={createInvoice} disabled={busy}>
-                            {busy ? "Generating..." : "⚡ Generate Invoice"}
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-
-                    {invoice && (
-                      <div className="active-invoice-panel" style={{ marginTop: "24px" }}>
-                        <div className="active-invoice-header">
-                          <div>
-                            <span className="active-label">Active Invoice Session</span>
-                            <h2>{Number(invoice.amountSats).toLocaleString()} SATS</h2>
-                            <p className="invoice-meta-sub">
-                              ID: <code>{invoice.id}</code> • Status:{" "}
-                              <strong className={`status-pill ${invoice.status}`}>{invoice.status.toUpperCase()}</strong> · simulated • Lifecycle:{" "}
-                              <strong>{settlement?.lifecycle ?? invoice.lifecycle}</strong>
-                            </p>
-                          </div>
-
-                          <div className="invoice-header-actions">
-                            <button className="btn-qr-view" onClick={() => setShowCheckoutModal(true)}>
-                              📄 View Demo Checkout
-                            </button>
-                            <button
-                              className="btn-pay-action"
-                              onClick={simulatePayment}
-                              disabled={busy || invoice.status !== "pending"}
-                            >
-                              ⚡ Simulate Payment
-                            </button>
-                            <button
-                              className="btn-refund-action"
-                              onClick={issueRefund}
-                              disabled={busy || (invoice.status !== "confirmed" && invoice.status !== "refunded") || settled}
-                            >
-                              ↩ Issue Refund
-                            </button>
-                          </div>
-                        </div>
-
-                        <div className="sse-stream-indicator">
-                          <span className={`stream-dot ${eventsConnected ? "connected" : "connecting"}`}></span>
-                          <span>
-                            Server-Sent Events:{" "}
-                            {eventsConnected ? "Demo event stream connected" : "Connecting to demo event stream..."}
-                          </span>
-                        </div>
-
-                        {routes && (
-                          <RouteVisualizer
-                            routes={routes.routes}
-                            selectedRouteId={settlement?.decision?.selectedRouteId ?? invoice.decision?.selectedRouteId}
-                            onSelect={selectRoute}
-                            onInvalidateAndSettle={invalidateAndSettle}
-                            onSettle={settlePreferredRoute}
-                            disabled={busy || invoice.status !== "confirmed"}
-                            settled={settled}
-                            fallbackHistory={settlement?.fallbackHistory}
-                          />
-                        )}
-
-                        {settlement?.settlement && (
-                          <div className="settlement-receipt-card">
-                            <div className="receipt-header">
-                              <span className="receipt-title">Simulated Settlement Record</span>
-                              <span className="simulation-tag">Simulation · no funds moved</span>
-                            </div>
-                            <div className="receipt-grid">
-                              <div>
-                                <span className="receipt-label">Demo settlement ID:</span>
-                                {settlement.settlement.explorerUrl && settlement.settlement.txid ? (
-                                  <a href={settlement.settlement.explorerUrl} target="_blank" rel="noreferrer">{settlement.settlement.txid} ↗</a>
-                                ) : (
-                                  <code>{settlement.settlement.txid ?? "Pending"}</code>
-                                )}
-                              </div>
-                              <div>
-                                <span className="receipt-label">Route Executed:</span>
-                                <strong>{settlement.settlement.routeId}</strong>
-                              </div>
-                              <div>
-                                <span className="receipt-label">Lifecycle Stage:</span>
-                                <strong className="receipt-success">{settlement.lifecycle}</strong>
-                              </div>
-                              <div>
-                                <span className="receipt-label">Settlement Status:</span>
-                                <strong className="receipt-success">{settlement.settlement.status.toUpperCase()}</strong>
-                              </div>
-                            </div>
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {activeTab === "shop" && <SatsShop onBuyProduct={handleBuyShopProduct} />}
-                {activeTab === "x402" && <X402Sandbox />}
-                {activeTab === "telemetry" && <TachiTelemetryView onTachiTx={(label, url) => showToast(`${label} ${url}`)} />}
-                {activeTab === "operations" && (
-                  <OperationsView
-                    transactions={transactions}
-                    refunds={refunds}
-                    payouts={payouts}
-                    liquidity={liquidity}
-                    onQueuePayout={queuePayout}
-                    busy={busy}
-                  />
-                )}
-              </div>
-            </div>
-          </div>
-        )}
 
         {/* Customer QR Checkout Modal */}
         {showCheckoutModal && invoice && (
@@ -987,7 +743,7 @@ export function App() {
                 <LiveSignetCheckout
                   request={liveInvoice}
                   rail={health?.rail ?? null}
-                  onIssue={(amountSats, memo) => issueLiveInvoice(amountSats, memo).catch(() => {})}
+                  onIssue={(amountSats, memo) => { void issueLiveInvoice(amountSats, memo).catch(() => {}); }}
                   onClose={() => setShowLiveCheckout(false)}
                   onPaid={(paymentHash) => {
                     setLivePaidCount((n) => n + 1);
@@ -1047,8 +803,8 @@ export function App() {
             <button
               className="nav-cta-secondary"
               onClick={() => {
-                setCurrentView("dashboard");
-                window.location.hash = "dashboard";
+                setCurrentView("merchant");
+                window.location.hash = "invoices";
               }}
             >
               Dashboard ⚡
@@ -1095,8 +851,8 @@ export function App() {
         <button
           onClick={() => {
             setMenuOpen(false);
-            setCurrentView("dashboard");
-            window.location.hash = "dashboard";
+            setCurrentView("merchant");
+            window.location.hash = "invoices";
           }}
           style={{ color: "var(--amber)", marginTop: "12px", borderBottom: "none" }}
         >
@@ -1135,8 +891,8 @@ export function App() {
                 <button
                   className="btn ghost"
                   onClick={() => {
-                    setCurrentView("dashboard");
-                    window.location.hash = "dashboard";
+                    setCurrentView("merchant");
+                    window.location.hash = "invoices";
                   }}
                 >
                   Dashboard ⚡
@@ -1282,18 +1038,11 @@ export function App() {
               </p>
             </div>
 
-            <PayInstantCheckout onPaid={(label, url) => showToast(`${label} ${url}`)} />
-
-            <div className="sec-head" style={{ marginTop: 32 }}>
-              <div className="kicker">// 01b · PAY BY BITCOIN DEPOSIT (SLOWER — WAITS FOR A BLOCK)</div>
-              <p className="sub rv">
-                No funded Tachi vault? Pay the invoice amount in L1 BTC to the merchant's vault
-                instead — the API watches the address and registers the deposit as a VTXO once a
-                signet block confirms it (~10 minutes). Same vault, same explorer proof, slower leg.
-              </p>
-            </div>
-
-            <PayVaultCheckout onPaid={(label, url) => showToast(`${label} ${url}`)} />
+            <p className="sub rv">
+              Create the invoice in the merchant console. The customer opens the checkout link and
+              pays instantly or from Xverse or UniSat. That page does not ask for an operator token.
+            </p>
+            <p><a className="btn primary" href="#invoices" onClick={() => setCurrentView("merchant")}>Open the merchant console</a></p>
 
             <div className="live-panel panel rv d1">
               <div className="live-panel-head">
@@ -1431,7 +1180,7 @@ export function App() {
                 <LiveSignetCheckout
                   request={liveInvoice}
                   rail={health?.rail ?? null}
-                  onIssue={(amountSats, memo) => issueLiveInvoice(amountSats, memo).catch(() => {})}
+                  onIssue={(amountSats, memo) => { void issueLiveInvoice(amountSats, memo).catch(() => {}); }}
                   onClose={() => setShowLiveCheckout(false)}
                   onPaid={(paymentHash) => {
                     setLivePaidCount((n) => n + 1);
@@ -1519,7 +1268,7 @@ export function App() {
             <div className="sec-head">
               <div className="kicker">// 02 · PRIMITIVES</div>
               <h2 className="lm"><span>The threads we weave with.</span></h2>
-              <p className="sub rv">Architecture concepts and a separate opt-in Tachi SDK spike. No vault, deposit, or Bitcoin settlement is active in the public demo.</p>
+              <p className="sub rv">The merchant console settles invoices on Bitcoin signet through Tachi. This section is the architecture behind that, plus the separate route lab.</p>
             </div>
             <div className="stack">
               <article className="pcard" style={{ ["--i" as any]: 0 }}>
@@ -1553,13 +1302,13 @@ export function App() {
                 <div className="pcard-head">
                   <span className="pc-num">PRIM·02</span>
                   <span className="pc-name">VTXO Settlement</span>
-                  <div className="pc-tags"><i>INTEGRATION TARGET</i><i>NOT EXECUTED</i></div>
+                  <div className="pc-tags"><i>SIGNET</i><i>TACHI</i></div>
                 </div>
                 <div className="pcard-grid">
                   <div>
-                    <h3>VTXO settlement is not implemented.</h3>
+                    <h3>VTXO settlement is how a Tachi payment is credited.</h3>
                     <p className="desc">
-                      VTXO handling is an integration target, not a live settlement path here. The API currently records simulated invoice and route state only; it does not create, transfer, or redeem VTXOs.
+                      Instant checkout transfers sats to the merchant&apos;s x-only key and the API marks the invoice Settled when the transfer commits. Pay-to-vault registers the customer&apos;s signet deposit as a VTXO in the merchant vault. The route lab below is a separate simulation and does not move those sats.
                     </p>
                   </div>
                   <div>
@@ -1903,10 +1652,10 @@ This sandbox demonstrates a 402 challenge and a short-lived signed demo receipt.
               <div className="spec"><dt>Frontend</dt><dd><b>React / Vite</b></dd></div>
               <div className="spec"><dt>Settlement</dt><dd><b>BTC signet · Tachi vault</b> · Lightning also live</dd></div>
               <div className="spec"><dt>Route model</dt><dd>Rail node view · <b>live</b></dd></div>
-              <div className="spec"><dt>Payment proof</dt><dd><b>sha256(preimage) == payment hash</b></dd></div>
-              <div className="spec"><dt>Persistence</dt><dd>Local JSON / Vercel process memory</dd></div>
-              <div className="spec"><dt>Interfaces</dt><dd>REST · SSE · <b>L402</b></dd></div>
-              <div className="spec"><dt>License</dt><dd>Not declared in this repository</dd></div>
+              <div className="spec"><dt>Payment proof</dt><dd><b>Tachi transfer commit</b> · Lightning preimage when that rail is configured</dd></div>
+              <div className="spec"><dt>Persistence</dt><dd>JSON file on a persistent volume</dd></div>
+              <div className="spec"><dt>Interfaces</dt><dd>REST · SSE · checkout link</dd></div>
+              <div className="spec"><dt>License</dt><dd>MIT</dd></div>
             </dl>
           </div>
         </section>
@@ -1926,7 +1675,7 @@ This sandbox demonstrates a 402 challenge and a short-lived signed demo receipt.
                 </svg>
                 SATS<b>LOOM</b>
               </a>
-              <p>TypeScript web and API demo. Payment mutations are simulated; production Bitcoin settlement and shared persistence are not implemented.</p>
+              <p>Self-hosted merchant payments for Bitcoin signet. Invoices settle through Tachi: an instant vault transfer, or a pay-to-vault deposit from the customer&apos;s wallet.</p>
             </div>
             <div className="foot-col">
               <h5>Protocol</h5>
@@ -1938,11 +1687,11 @@ This sandbox demonstrates a 402 challenge and a short-lived signed demo receipt.
             <div className="foot-col">
               <h5>Builders</h5>
               <a
-                href="#dashboard"
+                href="#invoices"
                 onClick={(e) => {
                   e.preventDefault();
-                  setCurrentView("dashboard");
-                  window.location.hash = "dashboard";
+                  setCurrentView("merchant");
+                  window.location.hash = "invoices";
                 }}
               >
                 Dashboard
@@ -1983,260 +1732,6 @@ This sandbox demonstrates a 402 challenge and a short-lived signed demo receipt.
       <div id="toast" className={toastShow ? "show" : ""}>
         {toastMsg}
       </div>
-
-      {/* ================= MERCHANT APP / TERMINAL MODAL OVERLAY ================= */}
-      {terminalOpen && (
-        <div className="terminal-modal-backdrop" onClick={() => setTerminalOpen(false)}>
-          <div className="terminal-modal-window" onClick={(e) => e.stopPropagation()}>
-            <div className="terminal-modal-header">
-              <div className="terminal-modal-title">
-                <svg width="22" height="22" viewBox="0 0 32 32" fill="none">
-                  <rect x="1" y="1" width="30" height="30" stroke="var(--logo-frame)" strokeWidth="1.5" />
-                  <path d="M6 10h20M6 16h20M6 22h20" stroke="#F7931A" strokeWidth="2" />
-                  <path d="M11 5v22M21 5v22" stroke="var(--logo-glyph)" strokeWidth="2" />
-                </svg>
-                <span>SatsLoom — Merchant Terminal & App Suite</span>
-              </div>
-              <button className="terminal-modal-close" onClick={() => setTerminalOpen(false)}>
-                ✕
-              </button>
-            </div>
-
-            <div className="terminal-modal-body">
-              <div className="terminal-tabs">
-                <button
-                  className={`terminal-tab-btn ${activeTab === "dashboard" ? "active" : ""}`}
-                  onClick={() => setActiveTab("dashboard")}
-                >
-                  ⚡ Merchant Terminal
-                </button>
-                <button
-                  className={`terminal-tab-btn ${activeTab === "shop" ? "active" : ""}`}
-                  onClick={() => setActiveTab("shop")}
-                >
-                  🛒 SatsShop Demo
-                </button>
-                <button
-                  className={`terminal-tab-btn ${activeTab === "x402" ? "active" : ""}`}
-                  onClick={() => setActiveTab("x402")}
-                >
-                  🤖 x402 AI Agent Sandbox
-                </button>
-                <button
-                  className={`terminal-tab-btn ${activeTab === "telemetry" ? "active" : ""}`}
-                  onClick={() => setActiveTab("telemetry")}
-                >
-                  🔬 Tachi Telemetry
-                </button>
-                <button
-                  className={`terminal-tab-btn ${activeTab === "operations" ? "active" : ""}`}
-                  onClick={() => setActiveTab("operations")}
-                >
-                  📊 Operations & Liquidity
-                </button>
-              </div>
-
-              {error && (
-                <div className="global-error-banner" role="alert" style={{ marginBottom: "16px" }}>
-                  <span>⚠️ {error}</span>
-                  <button className="error-close-btn" onClick={() => setError("")}>
-                    ✕
-                  </button>
-                </div>
-              )}
-
-              {activeTab === "dashboard" && (
-                <div className="dashboard-view">
-                  {/* Overview Stats */}
-                  <div className="metric-cards-grid" style={{ marginBottom: "24px" }}>
-                    <div className="stat-card">
-                      <span className="stat-label">Demo Invoices</span>
-                      <div className="stat-value">{overview?.invoiceCount ?? 0}</div>
-                      <span className="stat-sub">In current API instance only</span>
-                    </div>
-                    <div className="stat-card accent">
-                      <span className="stat-label">Simulated Settlements</span>
-                      <div className="stat-value">
-                        {Number(overview?.settledSats ?? 0).toLocaleString()} <span className="unit">sats</span>
-                      </div>
-                      <span className="stat-sub">Demo state only · no funds received</span>
-                    </div>
-                    <div className="stat-card warning">
-                      <span className="stat-label">Simulated Pending Amount</span>
-                      <div className="stat-value">
-                        {Number(overview?.pendingSats ?? 0).toLocaleString()} <span className="unit">sats</span>
-                      </div>
-                      <span className="stat-sub">No payment has been detected</span>
-                    </div>
-                    <div className="stat-card info">
-                      <span className="stat-label">Sample Routing Capacity</span>
-                      <div className="stat-value">
-                        {Number(overview?.simulatedRoutingLiquiditySats ?? 1350000).toLocaleString()} <span className="unit">sats</span>
-                      </div>
-                      <span className="stat-sub">Illustrative only · not live liquidity</span>
-                    </div>
-                  </div>
-
-                  {/* Create Invoice Card */}
-                  <div className="create-invoice-card">
-                    <div className="card-header-row">
-                      <div>
-                        <h3>Generate Demo Invoice</h3>
-                        <p className="subtext">No payment address or live route quote is issued</p>
-                      </div>
-                    </div>
-
-                    <div className="invoice-form-grid">
-                      <label className="form-field">
-                        <span>Amount (Sats)</span>
-                        <input
-                          type="number"
-                          value={amount}
-                          onChange={(e) => setAmount(e.target.value)}
-                          min="1"
-                          placeholder="e.g. 50000"
-                        />
-                      </label>
-
-                      <label className="form-field memo-field">
-                        <span>Memo / Description</span>
-                        <input
-                          type="text"
-                          value={memo}
-                          onChange={(e) => setMemo(e.target.value)}
-                          maxLength={200}
-                          placeholder="Invoice description or Order ID"
-                        />
-                      </label>
-
-                      <label className="form-field webhook-field">
-                        <span>Allow-listed HTTPS webhook (optional)</span>
-                        <input
-                          type="url"
-                          value={webhookUrl}
-                          onChange={(e) => setWebhookUrl(e.target.value)}
-                          placeholder="https://merchant.example/webhook"
-                        />
-                      </label>
-
-                      <div className="form-action">
-                        <button className="btn-primary generate-btn" onClick={createInvoice} disabled={busy}>
-                          {busy ? "Generating..." : "⚡ Generate Invoice"}
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Active Invoice Inspector */}
-                  {invoice && (
-                    <div className="active-invoice-panel" style={{ marginTop: "24px" }}>
-                      <div className="active-invoice-header">
-                        <div>
-                          <span className="active-label">Active Invoice Session</span>
-                          <h2>{Number(invoice.amountSats).toLocaleString()} SATS</h2>
-                          <p className="invoice-meta-sub">
-                            ID: <code>{invoice.id}</code> • Status:{" "}
-                            <strong className={`status-pill ${invoice.status}`}>{invoice.status.toUpperCase()}</strong> · simulated • Lifecycle:{" "}
-                            <strong>{settlement?.lifecycle ?? invoice.lifecycle}</strong>
-                          </p>
-                        </div>
-
-                        <div className="invoice-header-actions">
-                          <button className="btn-qr-view" onClick={() => setShowCheckoutModal(true)}>
-                            📄 View Demo Checkout
-                          </button>
-                          <button
-                            className="btn-pay-action"
-                            onClick={simulatePayment}
-                            disabled={busy || invoice.status !== "pending"}
-                          >
-                            ⚡ Simulate Payment
-                          </button>
-                          <button
-                            className="btn-refund-action"
-                            onClick={issueRefund}
-                            disabled={busy || (invoice.status !== "confirmed" && invoice.status !== "refunded") || settled}
-                          >
-                            ↩ Issue Refund
-                          </button>
-                        </div>
-                      </div>
-
-                      <div className="sse-stream-indicator">
-                        <span className={`stream-dot ${eventsConnected ? "connected" : "connecting"}`}></span>
-                        <span>
-                          Server-Sent Events:{" "}
-                          {eventsConnected ? "Demo event stream connected" : "Connecting to demo event stream..."}
-                        </span>
-                      </div>
-
-                      {/* Settlement Route Comparator */}
-                      {routes && (
-                        <RouteVisualizer
-                          routes={routes.routes}
-                          selectedRouteId={settlement?.decision?.selectedRouteId ?? invoice.decision?.selectedRouteId}
-                          onSelect={selectRoute}
-                          onInvalidateAndSettle={invalidateAndSettle}
-                          onSettle={settlePreferredRoute}
-                          disabled={busy || invoice.status !== "confirmed"}
-                          settled={settled}
-                          fallbackHistory={settlement?.fallbackHistory}
-                        />
-                      )}
-
-                      {/* Settlement Verification Receipt */}
-                      {settlement?.settlement && (
-                        <div className="settlement-receipt-card">
-                          <div className="receipt-header">
-                            <span className="receipt-title">Simulated Settlement Record</span>
-                            <span className="simulation-tag">Simulation · no funds moved</span>
-                          </div>
-                          <div className="receipt-grid">
-                            <div>
-                              <span className="receipt-label">Demo settlement ID:</span>
-                              {settlement.settlement.explorerUrl && settlement.settlement.txid ? (
-                                <a href={settlement.settlement.explorerUrl} target="_blank" rel="noreferrer">{settlement.settlement.txid} ↗</a>
-                              ) : (
-                                <code>{settlement.settlement.txid ?? "Pending"}</code>
-                              )}
-                            </div>
-                            <div>
-                              <span className="receipt-label">Route Executed:</span>
-                              <strong>{settlement.settlement.routeId}</strong>
-                            </div>
-                            <div>
-                              <span className="receipt-label">Lifecycle Stage:</span>
-                              <strong className="receipt-success">{settlement.lifecycle}</strong>
-                            </div>
-                            <div>
-                              <span className="receipt-label">Settlement Status:</span>
-                              <strong className="receipt-success">{settlement.settlement.status.toUpperCase()}</strong>
-                            </div>
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {activeTab === "shop" && <SatsShop onBuyProduct={handleBuyShopProduct} />}
-              {activeTab === "x402" && <X402Sandbox />}
-              {activeTab === "telemetry" && <TachiTelemetryView onTachiTx={(label, url) => showToast(`${label} ${url}`)} />}
-              {activeTab === "operations" && (
-                <OperationsView
-                  transactions={transactions}
-                  refunds={refunds}
-                  payouts={payouts}
-                  liquidity={liquidity}
-                  onQueuePayout={queuePayout}
-                  busy={busy}
-                />
-              )}
-            </div>
-          </div>
-        </div>
-      )}
 
       {/* Customer QR Checkout Modal */}
       {showCheckoutModal && invoice && (

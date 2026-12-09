@@ -1,0 +1,268 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { app } from "./server.js";
+import { CUSTOMER_VAULT_ADDRESS, clearCustomerVault, restoreCustomerVault, setTachiCustomerVaultAdapterFactory } from "./tachi-customer-vault.ts";
+import { clearMerchantVault, ensureMerchantVault, setTachiMerchantVaultAdapterFactory, type TachiAdapter } from "./tachi-merchant-vault.ts";
+import { clearTachiPayInstantPayments, getTachiPayInstantPayment } from "./tachi-pay-instant.ts";
+import { clearTachiPayVaultPayments, getTachiPayVaultPayment } from "./tachi-pay-vault.ts";
+
+let tmpDir = "";
+
+beforeEach(() => {
+  tmpDir = mkdtempSync(join(tmpdir(), "satsloom-merchant-"));
+  process.env.SATSLOOM_TACHI_FUND_ENABLED = "true";
+  process.env.SATSLOOM_TACHI_MERCHANT_VAULT_FILE = join(tmpDir, "merchant-vault.json");
+  process.env.SATSLOOM_TACHI_CUSTOMER_VAULT_FILE = join(tmpDir, "customer-vault.json");
+  process.env.SATSLOOM_TACHI_INSTANT_PAYMENTS_DIR = join(tmpDir, "instant");
+  process.env.SATSLOOM_TACHI_PAY_VAULT_PAYMENTS_DIR = join(tmpDir, "vault-payments");
+  process.env.SATSLOOM_TACHI_PAY_VAULT_POLL_MS = "10";
+  process.env.SATSLOOM_TACHI_PAY_VAULT_DEADLINE_MS = "1500";
+  clearMerchantVault();
+  clearCustomerVault();
+  clearTachiPayInstantPayments();
+  clearTachiPayVaultPayments();
+});
+
+afterEach(() => {
+  setTachiMerchantVaultAdapterFactory(null);
+  setTachiCustomerVaultAdapterFactory(null);
+  clearMerchantVault();
+  clearCustomerVault();
+  clearTachiPayInstantPayments();
+  clearTachiPayVaultPayments();
+  delete process.env.SATSLOOM_TACHI_FUND_ENABLED;
+  rmSync(tmpDir, { recursive: true, force: true });
+});
+
+const MERCHANT_XONLY = "9".repeat(64);
+const CUSTOMER_XONLY = "a".repeat(64);
+
+function merchantAdapter(transfer?: (args: { amountSats: bigint; fundingVout: number; vtxoId: string; recipientXOnlyHex: string }) => Promise<unknown>): TachiAdapter {
+  return {
+    network: "signet",
+    getExplorerUrl: (txid: string) => `https://signet.tachibtcscan.com/tx/${txid}`,
+    createVault: async () => ({ id: "tb1p_stub_merchant_vault", address: "tb1p_stub_merchant_vault", csvDelay: 1008 }),
+    getFundingAddress: () => "tb1q_stub_merchant_funding",
+    getVaultXOnlyKey: () => MERCHANT_XONLY,
+    listUnspentVtxos: async () => [{ id: "d".repeat(64), amountSats: 5000n }],
+    listConfirmedVaultDeposits: async () => [{ txid: "b".repeat(64), amountSats: 10_000n }],
+    registerDeposit: async () => ({ broadcastHash: "c".repeat(64), vtxoId: "d".repeat(64), vtxo: {}, feeSats: 1n }),
+    transferToXOnlyKey: transfer ?? (async () => {
+      throw new Error("refund transfer was not stubbed");
+    }),
+  } as unknown as TachiAdapter;
+}
+
+function customerAdapter(): TachiAdapter {
+  return {
+    network: "signet",
+    getExplorerUrl: (txid: string) => `https://signet.tachibtcscan.com/tx/${txid}`,
+    createVault: async () => ({ id: CUSTOMER_VAULT_ADDRESS, address: CUSTOMER_VAULT_ADDRESS }),
+    getVaultXOnlyKey: () => CUSTOMER_XONLY,
+    transferToMerchantVault: async () => ({
+      transferHash: "c".repeat(64),
+      merchantVtxoId: "d".repeat(64),
+      changeVtxoId: "f".repeat(64),
+      changeVout: 1,
+      epoch: 1976781,
+      feeSats: 1n,
+      inputVtxoId: "b".repeat(64),
+    }),
+  } as unknown as TachiAdapter;
+}
+
+async function importCustomerVault() {
+  const now = new Date().toISOString();
+  writeFileSync(join(tmpDir, "customer-vault.json"), JSON.stringify({
+    version: 1,
+    vault: {
+      vaultAddress: CUSTOMER_VAULT_ADDRESS,
+      fundingAddress: null,
+      network: "signet",
+      explorerUrl: "https://signet.tachibtcscan.com",
+      createdAt: now,
+      updatedAt: now,
+    },
+    mnemonic: "test customer mnemonic",
+    vaultId: CUSTOMER_VAULT_ADDRESS,
+    funding: { txid: "e".repeat(64), vout: 0, vtxoId: "b".repeat(64), amountSats: "50000" },
+    topUp: null,
+  }), { mode: 0o600 });
+  setTachiCustomerVaultAdapterFactory(() => customerAdapter());
+  await restoreCustomerVault();
+}
+
+async function createInvoice(payload: Record<string, unknown>) {
+  const res = await app.inject({ method: "POST", url: "/api/invoices", payload });
+  expect(res.statusCode).toBe(200);
+  return res.json();
+}
+
+describe("merchant invoices", () => {
+  it("issues an invoice with order metadata and a checkout link the read API does not echo", async () => {
+    const first = await createInvoice({ amountSats: "1500", memo: "latte", orderId: "1042", buyerEmail: "ada@example.com", redirectUrl: "https://shop.example/thanks" });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const second = await createInvoice({ amountSats: "2500", description: "croissant", orderId: "1043" });
+    expect(first.data.orderId).toBe("1042");
+    expect(first.data.buyerEmail).toBe("ada@example.com");
+    expect(first.data.redirectUrl).toBe("https://shop.example/thanks");
+    expect(first.data.merchantStatus).toBe("New");
+    expect(first.data.checkoutUrl).toBe(`/#checkout/${first.data.id}/${first.data.checkoutToken}`);
+    expect(first.data.paymentUrl).toBe(`/#checkout/${first.data.id}`);
+
+    const fetched = await app.inject({ method: "GET", url: `/api/invoices/${first.data.id}` });
+    expect(fetched.json().data.checkoutToken).toBeUndefined();
+    expect(fetched.json().data.orderId).toBe("1042");
+    expect(fetched.json().data.events.some((event: { type: string }) => event.type === "invoice.created")).toBe(true);
+
+    const listed = await app.inject({ method: "GET", url: "/api/invoices?q=1042" });
+    expect(listed.statusCode).toBe(200);
+    expect(listed.json().data.invoices.map((row: { id: string }) => row.id)).toEqual([first.data.id]);
+
+    const newest = await app.inject({ method: "GET", url: "/api/invoices?status=New" });
+    const ids = newest.json().data.invoices.map((row: { id: string }) => row.id);
+    expect(ids.indexOf(second.data.id)).toBeLessThan(ids.indexOf(first.data.id));
+
+    const badEmail = await app.inject({ method: "POST", url: "/api/invoices", payload: { amountSats: "100", buyerEmail: "not-an-email" } });
+    expect(badEmail.statusCode).toBe(400);
+    const badRedirect = await app.inject({ method: "POST", url: "/api/invoices", payload: { amountSats: "100", redirectUrl: "http://shop.example/x" } });
+    expect(badRedirect.statusCode).toBe(400);
+  });
+
+  it("settles an instant Tachi payment into revenue, not the payout ledger, and refunds it on the ledger", async () => {
+    setTachiMerchantVaultAdapterFactory(() => merchantAdapter(async (args) => {
+      expect(args.recipientXOnlyHex).toBe(CUSTOMER_XONLY);
+      expect(args.fundingVout).toBe(0);
+      expect(args.vtxoId).toBe("d".repeat(64));
+      expect(args.amountSats).toBe(5000n);
+      return {
+        transferHash: "1".repeat(64),
+        recipientVtxoId: "2".repeat(64),
+        changeVtxoId: null,
+        changeVout: null,
+        epoch: 50,
+        feeSats: 2n,
+        inputVtxoId: args.vtxoId,
+      };
+    }));
+    await ensureMerchantVault();
+    await importCustomerVault();
+
+    const created = await createInvoice({ amountSats: "5000", memo: "Order 1042", orderId: "1042" });
+    const invoiceId = created.data.id as string;
+    const started = await app.inject({ method: "POST", url: `/api/tachi/invoices/${invoiceId}/pay-instant`, payload: {} });
+    expect(started.statusCode).toBe(202);
+    const paymentId = started.json().data.id as string;
+
+    let settledBody: any = null;
+    for (let i = 0; i < 100; i++) {
+      const payment = getTachiPayInstantPayment(paymentId);
+      if (payment?.status === "paid" || payment?.status === "failed") break;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    for (let i = 0; i < 20; i++) {
+      settledBody = (await app.inject({ method: "GET", url: `/api/invoices/${invoiceId}` })).json();
+      if (settledBody.data.lifecycle === "SETTLED") break;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    expect(settledBody.data.lifecycle).toBe("SETTLED");
+    expect(settledBody.data.merchantStatus).toBe("Settled");
+    expect(settledBody.data.settlement.simulation).toBe(false);
+    expect(settledBody.data.settlement.routeId).toBe("tachi-pay-instant");
+    expect(settledBody.data.events.some((event: { type: string; simulation: boolean }) => event.type === "invoice.settled" && event.simulation === false)).toBe(true);
+
+    const overview = await app.inject({ method: "GET", url: "/api/overview" });
+    expect(BigInt(overview.json().data.settledSats)).toBeGreaterThanOrEqual(5000n);
+    expect(overview.json().simulation).toBe(false);
+    const payouts = await app.inject({ method: "GET", url: "/api/payouts" });
+    expect(payouts.json().data.some((row: { invoiceId?: string }) => row.invoiceId === invoiceId)).toBe(false);
+
+    const refund = await app.inject({ method: "POST", url: `/api/invoices/${invoiceId}/refund`, payload: { reason: "wrong drink" } });
+    expect(refund.statusCode).toBe(200);
+    expect(refund.json().simulation).toBe(false);
+    expect(refund.json().data.executed).toBe(true);
+    expect(refund.json().data.method).toBe("tachi-transfer");
+    expect(refund.json().data.explorerUrl).toContain("signet.tachibtcscan.com");
+    const after = await app.inject({ method: "GET", url: `/api/invoices/${invoiceId}` });
+    expect(after.json().data.merchantStatus).toBe("Refunded");
+    expect(after.json().data.lifecycle).toBe("REFUNDED");
+
+    const again = await app.inject({ method: "POST", url: `/api/invoices/${invoiceId}/refund`, payload: {} });
+    expect(again.statusCode).toBe(200);
+    expect(again.json().idempotent).toBe(true);
+    expect(again.json().data.transferHash).toBe(refund.json().data.transferHash);
+  });
+
+  it("does not mark a pay-to-vault invoice refunded when no ledger refund exists", async () => {
+    setTachiMerchantVaultAdapterFactory(() => merchantAdapter());
+    await ensureMerchantVault();
+    const created = await createInvoice({ amountSats: "10000", memo: "drip", orderId: "1044" });
+    const invoiceId = created.data.id as string;
+    const started = await app.inject({ method: "POST", url: `/api/tachi/invoices/${invoiceId}/pay-vault`, payload: {} });
+    expect(started.statusCode).toBe(202);
+    const paymentId = started.json().data.id as string;
+    for (let i = 0; i < 100; i++) {
+      const payment = getTachiPayVaultPayment(paymentId);
+      if (payment?.status === "paid" || payment?.status === "failed") break;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    const invoice = await app.inject({ method: "GET", url: `/api/invoices/${invoiceId}` });
+    expect(invoice.json().data.lifecycle).toBe("SETTLED");
+    const refund = await app.inject({ method: "POST", url: `/api/invoices/${invoiceId}/refund`, payload: { reason: "customer changed their mind" } });
+    expect(refund.statusCode).toBe(409);
+    expect(refund.json().executed).toBe(false);
+    expect(refund.json().simulation).toBe(false);
+    expect(refund.json().error).toMatch(/not refunded on the Tachi ledger/);
+    const still = await app.inject({ method: "GET", url: `/api/invoices/${invoiceId}` });
+    expect(still.json().data.merchantStatus).toBe("Settled");
+  });
+
+  it("keeps an underpayment unsettled and visible", async () => {
+    setTachiMerchantVaultAdapterFactory(() => ({
+      ...merchantAdapter(),
+      listConfirmedVaultDeposits: async () => [{ txid: "e".repeat(64), amountSats: 4000n }],
+    }) as unknown as TachiAdapter);
+    await ensureMerchantVault();
+    const created = await createInvoice({ amountSats: "10000", memo: "partial" });
+    const invoiceId = created.data.id as string;
+    const started = await app.inject({ method: "POST", url: `/api/tachi/invoices/${invoiceId}/pay-vault`, payload: {} });
+    const paymentId = started.json().data.id as string;
+    for (let i = 0; i < 80; i++) {
+      const payment = getTachiPayVaultPayment(paymentId);
+      if (payment?.status === "failed") break;
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    }
+    const invoice = await app.inject({ method: "GET", url: `/api/invoices/${invoiceId}` });
+    expect(invoice.json().data.lifecycle).not.toBe("SETTLED");
+    // The watch extends expiry to the short test deadline, so the invoice may
+    // already be past expiresAt when we read it. Either way it is not settled.
+    expect(["Processing", "Invalid"]).toContain(invoice.json().data.merchantStatus);
+    const payment = invoice.json().data.payments.find((row: { id: string }) => row.id === paymentId);
+    expect(payment.unmatchedDeposits[0].amountSats).toBe("4000");
+  });
+
+  it("leaves the invoice settled when the Tachi refund transfer fails", async () => {
+    setTachiMerchantVaultAdapterFactory(() => merchantAdapter(async () => {
+      throw new Error("Daemon recommended fee 1000 sats exceeds the VTXO");
+    }));
+    await ensureMerchantVault();
+    await importCustomerVault();
+    const created = await createInvoice({ amountSats: "5000", orderId: "1045" });
+    const invoiceId = created.data.id as string;
+    const started = await app.inject({ method: "POST", url: `/api/tachi/invoices/${invoiceId}/pay-instant`, payload: {} });
+    const paymentId = started.json().data.id as string;
+    for (let i = 0; i < 100; i++) {
+      const payment = getTachiPayInstantPayment(paymentId);
+      if (payment?.status === "paid" || payment?.status === "failed") break;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    const refund = await app.inject({ method: "POST", url: `/api/invoices/${invoiceId}/refund`, payload: {} });
+    expect(refund.statusCode).toBe(409);
+    expect(refund.json().executed).toBe(false);
+    expect(refund.json().error).toMatch(/still Settled/);
+    const invoice = await app.inject({ method: "GET", url: `/api/invoices/${invoiceId}` });
+    expect(invoice.json().data.merchantStatus).toBe("Settled");
+  });
+});

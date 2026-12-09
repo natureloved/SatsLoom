@@ -79,6 +79,7 @@ export class PersistentStore {
 
       for (const [id, aggregate] of Object.entries(data.aggregates ?? {})) {
         if (aggregate.invoice?.amountSats !== undefined) aggregate.invoice.amountSats = BigInt(aggregate.invoice.amountSats);
+        if (aggregate.amountReceivedSats !== undefined) aggregate.amountReceivedSats = BigInt(aggregate.amountReceivedSats);
         if (aggregate.decision?.scoringInputs?.feeSats !== undefined) {
           aggregate.decision.scoringInputs.feeSats = BigInt(aggregate.decision.scoringInputs.feeSats);
         }

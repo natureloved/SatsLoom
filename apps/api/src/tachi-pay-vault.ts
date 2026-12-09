@@ -105,6 +105,11 @@ export type TachiPayVaultPayment = {
   network: string;
   explorerUrl: string;
   deposit: TachiPayVaultTxRecord | null;
+  /**
+   * Confirmed deposits that were not the invoice amount. They are never
+   * credited. The invoice stays unpaid (Processing, then Invalid at expiry).
+   */
+  unmatchedDeposits?: TachiPayVaultTxRecord[];
   registration: { broadcastHash: string; explorerUrl: string; vtxoId: string; feeSats: string } | null;
   error: string | null;
   createdAt: string;
@@ -229,6 +234,21 @@ async function runTachiPayVaultPayment(entry: PaymentEntry, resumeStage?: TachiP
         const match = deposits.find(
           (deposit) => deposit.amountSats === BigInt(payment.amountSats) && !isDepositConsumed(deposit.txid),
         );
+        const offAmount = deposits.filter(
+          (deposit) => deposit.amountSats !== BigInt(payment.amountSats) && !isDepositConsumed(deposit.txid),
+        );
+        if (offAmount.length) {
+          const next = offAmount.map((deposit) => ({
+            txid: deposit.txid,
+            explorerUrl: adapter.getExplorerUrl(deposit.txid),
+            bitcoinExplorerUrl: bitcoinExplorerUrl(deposit.txid, payment.network),
+            amountSats: deposit.amountSats.toString(),
+          }));
+          if (JSON.stringify(next) !== JSON.stringify(payment.unmatchedDeposits ?? [])) {
+            payment.unmatchedDeposits = next;
+            touch(payment);
+          }
+        }
         if (match) {
           payment.deposit = {
             txid: match.txid,
@@ -246,6 +266,13 @@ async function runTachiPayVaultPayment(entry: PaymentEntry, resumeStage?: TachiP
         if (Date.now() >= deadline) {
           const deadlineMs = tachiPayVaultDeadlineMs();
           const deadlineText = deadlineMs >= 60_000 ? `${Math.round(deadlineMs / 60_000)} minutes` : `${Math.round(deadlineMs / 1000)} seconds`;
+          if ((payment.unmatchedDeposits?.length ?? 0) > 0) {
+            const seen = payment.unmatchedDeposits!.map((deposit) => deposit.amountSats).join(", ");
+            throw new Error(
+              `A deposit reached the merchant vault but not for ${payment.amountSats} sats (saw ${seen} sats). ` +
+                `Over- and under-payments are not credited. Pay exactly ${payment.amountSats} sats, or let the invoice expire.`,
+            );
+          }
           throw new Error(
             `No ${payment.amountSats}-sat deposit reached the merchant vault within ${deadlineText} ` +
               `(vault ${payment.vaultAddress}). Signet blocks average ~10 minutes; pay exactly ${payment.amountSats} sats to the vault address and retry.`,

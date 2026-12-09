@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { confirmPayment, createInvoiceAggregate, markQuoted, settleInvoice, selectSettlementRoute, RetryableSettlementError } from "./index.js";
+import { confirmPayment, createInvoiceAggregate, markQuoted, merchantInvoiceStatus, settleInvoice, selectSettlementRoute, RetryableSettlementError } from "./index.js";
 
 const now = Date.parse("2026-01-01T00:00:00.000Z");
 const merchant: any = { settlementPolicy: { maxFeeSats: 1_000n, maxSettlementSeconds: 600, feeWeight: .2, latencyWeight: .35, exitRiskWeight: .35, liquidityPenalty: .1 } };
@@ -98,5 +98,30 @@ describe("invoice settlement state machine", () => {
     const aggregate = createInvoiceAggregate({ ...invoice, id: "invoice-mismatch" });
     markQuoted(aggregate); confirmPayment(aggregate, now);
     expect(() => selectSettlementRoute(aggregate, quote, merchant, now)).toThrow("No eligible settlement route");
+  });
+
+  it("maps the merchant statuses a store console shows", () => {
+    const fresh = markQuoted(createInvoiceAggregate({ ...invoice, id: "status-new" }));
+    expect(merchantInvoiceStatus(fresh, now)).toBe("New");
+    expect(merchantInvoiceStatus(fresh, now + 900_001)).toBe("Expired");
+
+    const processing = markQuoted(createInvoiceAggregate({ ...invoice, id: "status-processing" }));
+    confirmPayment(processing, now);
+    expect(merchantInvoiceStatus(processing, now)).toBe("Processing");
+
+    const settled = markQuoted(createInvoiceAggregate({ ...invoice, id: "status-settled" }));
+    confirmPayment(settled, now);
+    settled.lifecycle = "SETTLED";
+    expect(merchantInvoiceStatus(settled, now + 900_001)).toBe("Settled");
+
+    const partial = markQuoted(createInvoiceAggregate({ ...invoice, id: "status-partial" }));
+    partial.amountReceivedSats = 100n;
+    expect(merchantInvoiceStatus(partial, now)).toBe("Processing");
+    expect(merchantInvoiceStatus(partial, now + 900_001)).toBe("Invalid");
+
+    const refunded = markQuoted(createInvoiceAggregate({ ...invoice, id: "status-refunded" }));
+    refunded.lifecycle = "REFUNDED";
+    refunded.invoice.status = "refunded";
+    expect(merchantInvoiceStatus(refunded, now)).toBe("Refunded");
   });
 });

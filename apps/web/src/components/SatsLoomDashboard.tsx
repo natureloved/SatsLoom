@@ -75,7 +75,7 @@ export function SatsLoomDashboard({
   const [drillLogs, setDrillLogs] = useState<string[]>([]);
   const [issueModalOpen, setIssueModalOpen] = useState(false);
   const [issueRailMode, setIssueRailMode] = useState<"live" | "simulated">(
-    health?.paymentExecution === "lightning-rail" ? "live" : "live"
+    health?.paymentExecution === "lightning-rail" ? "live" : "simulated"
   );
   const [issueAmount, setIssueAmount] = useState<number>(1000);
   const [issueMemo, setIssueMemo] = useState<string>("SatsLoom merchant payment");
@@ -360,7 +360,7 @@ export function SatsLoomDashboard({
                     }
                   }}
                 >
-                  {issueRailMode === "live" ? "⚡ Issue Live Signet Invoice" : "🧪 Generate Demo Drill Invoice"}
+                  {issueRailMode === "live" ? "Issue Lightning invoice" : "Generate demo invoice"}
                 </button>
               </div>
             </div>
@@ -411,7 +411,7 @@ export function SatsLoomDashboard({
           {/* Navigation Links */}
           <nav>
             <div className="nav-group">
-              <span className="nav-title">Demo &amp; Routing</span>
+              <span className="nav-title">Lab</span>
               <button
                 className={`nav-item ${activeNavItem === "dashboard" ? "active" : ""}`}
                 onClick={() => handleNav("dashboard")}

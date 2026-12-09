@@ -25,6 +25,7 @@ primary_region = "jnb" # Johannesburg, closest to Lagos; fallback at deploy time
   SATSLOOM_TACHI_FUND_ENABLED = "true"
   SATSLOOM_DATA_FILE = "/app/data/satsloom.json"
   WEB_ORIGIN = "https://satsloom.vercel.app"
+  SATSLOOM_STORE_NAME = "SatsLoom"
 
 [mounts]
   source = "satsloom-data"
