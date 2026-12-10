@@ -1,30 +1,32 @@
 # SatsLoom
 
-SatsLoom is a merchant payment product for Bitcoin signet: it issues invoices and settles them instantly — the demo customer vault pays with an owner-signed Tachi transfer to the merchant's x-only key, committing on the Tachi ledger in seconds with no block confirmation on the payment leg and no quorum cosign. The slower pay-to-vault route stays available: the customer pays L1 BTC to the merchant's vault address, the API watches for the deposit, registers it as a VTXO, and marks the invoice paid, with an explorer link for every transaction. A Lightning rail stays live as a second option (real BOLT11 invoices on its own node, credited only on a valid preimage), but it is no longer the settlement story.
+SatsLoom is a merchant payment product for Bitcoin signet: it issues invoices and settles them instantly — the demo customer vault pays with an owner-signed Tachi transfer to the merchant's x-only key, committing on the Tachi ledger in seconds with no block confirmation on the payment leg and no quorum cosign. The slower pay-to-vault route stays available: the customer pays L1 BTC to the merchant's vault address, the API watches for the deposit, registers it as a VTXO, and marks the invoice paid, with an explorer link for every transaction. A Lightning rail stays available as a second option: with no LND node configured, the fixture rail issues real BOLT11 invoices in-process and credits only on a valid preimage; a real node is optional (`SATSLOOM_RAIL=lnd`).
+
+Around settlement sits a merchant console: invoices, payment links, point of sale, payouts, settings, and API keys — plus a `pay.js` button and a WooCommerce gateway any site can paste in. Prices can be sats, US dollars, or Nigerian naira.
 
 Settlement is real. Run the API and a payment you make is a payment that lands in the merchant's vault on signet — not a button that says it worked. Signet coins have no monetary value, so nothing here can move mainnet funds. The simulation surface (invoice lifecycle, refunds, payouts, liquidity views) is still present and still labelled `simulation` in every response envelope, so a caller is never confused about which path produced a result.
 
 Instant settlement pays the merchant's x-only key: the merchant VTXO a transfer mints is owned by the merchant's own key, so the merchant can re-spend it with their own signature — no quorum cosign, no CSV exit. Ledger transfers need no quorum at all (the Tachi team confirmed this on 2026-11-30); the quorum cosign (`cosignRefund`) is only for moving vault BTC back on-chain. The change VTXO is owned by the customer vault's own x-only key, so it becomes the next payment's input — one top-up funds payments until its balance runs out. The old code paid vault P2TR addresses instead, minting VTXOs owned by the vault address's Taproot output key, a key nobody holds: those VTXOs (merchant payments `db85b1ba…`, `3a93bf82…`, `79077e02…`; customer change `c96b9564…`, `08d043c3…`, `ac3ee133…`; DrawBound draws `d9a74543…` + `fae093ac…`, `c3dea8f2…` + `ef27747f…` — 126,968 sats total, signet-only) are stranded and unrecoverable, and the transfer refuses that shape outright. Pay-to-vault deposit VTXOs (`8195ec8c…`, `e59390d7…`) are not stranded — they are owned by the merchant vault's user key.
 
-## Live rail
+## What is verified
 
-The deployed API has **no LND node configured** — its Lightning rail is the fixture, so the live settlement on the public site is the Tachi rows below (instant transfer + pay-to-vault on Bitcoin signet). The Lightning rows are what the code does when a node *is* configured, proven by the two-node proof; they are not the current deployment. `GET /api/health` reports this honestly as `paymentExecution: "tachi-signet"`.
+**The public API is down right now (10 Dec 2026).** `GET https://satsloom.vercel.app/api/health` returns Vercel's 404: commit `4c85025` emptied `apps/web/vercel.json` to just the schema line, so the rewrite that proxied `/api` to the API is gone. The machine still runs the old API build (main `c371371`, deployed 6 Dec); the code on main since then — merchant checkout, Postgres, payouts, the Warm design (v2–v5, dark-mode sync) — has never been deployed anywhere. The rows below describe what the code does when the API runs, proven by the runs and tests named in the right column — not what the public site does today.
 
 | Capability | Status | How it is verified |
 |---|---|---|
-| Instant settlement on signet | ✅ live | `POST /api/tachi/invoices/:id/pay-instant` → owner-signed Tachi transfer committed on the ledger in seconds, merchant VTXO + epoch on `signet.tachibtcscan.com` |
-| Pay-to-vault settlement on signet | ✅ live | `POST /api/tachi/invoices/:id/pay-vault` → deposit confirmed on Bitcoin, registration committed on the Tachi ledger |
-| Customer vault top-up | ✅ live | `POST /api/tachi/customer-vault/top-up` → 50,000-sat L1 deposit from the completed fund run, then register; yields one spendable VTXO |
-| Merchant Tachi vault | ✅ live | `POST /api/tachi/merchant-vault` → persistent P2TR vault from the live 7-validator quorum |
-| Deposit → VTXO registration | ✅ live | deposit tx on mempool.space; `TxVaultOpen` committed, code 0, on `signet.tachibtcscan.com` |
-| Real BOLT11 invoice on signet | ✅ live | `POST /api/live/invoices` → `lntbs…` |
-| Lightning payment settled and credited | ✅ live | paid by a second node, `settled: true` |
-| Preimage proof | ✅ live | `sha256(preimage) == paymentHash` |
-| L402 paywall | ✅ live | `402 → pay → 200` with `proof: preimage-sha256` |
+| Instant settlement on signet | ✅ proven | `POST /api/tachi/invoices/:id/pay-instant` → owner-signed Tachi transfer committed on the ledger in seconds, merchant VTXO + epoch on `signet.tachibtcscan.com` |
+| Pay-to-vault settlement on signet | ✅ proven | `POST /api/tachi/invoices/:id/pay-vault` → deposit confirmed on Bitcoin, registration committed on the Tachi ledger |
+| Customer vault top-up | ✅ proven | `POST /api/tachi/customer-vault/top-up` → 50,000-sat L1 deposit from the completed fund run, then register; yields one spendable VTXO |
+| Merchant Tachi vault | ✅ proven | `POST /api/tachi/merchant-vault` → persistent P2TR vault from the live 7-validator quorum |
+| Deposit → VTXO registration | ✅ proven | deposit tx on mempool.space; `TxVaultOpen` committed, code 0, on `signet.tachibtcscan.com` |
+| Real BOLT11 invoice on signet | ✅ proven | `POST /api/live/invoices` → `lntbs…`, paid by a second node in the two-node proof; the fixture rail when no node is configured |
+| Lightning payment settled and credited | ✅ proven | paid by a second node, `settled: true` |
+| Preimage proof | ✅ proven | `sha256(preimage) == paymentHash` |
+| L402 paywall | ✅ proven | `402 → pay → 200` with `proof: preimage-sha256` |
 | LND REST backend | ✅ implemented | `SATSLOOM_RAIL=lnd` |
 | Fixture backend for CI | ✅ implemented | `SATSLOOM_RAIL=fixture` |
 | Route scoring on live liquidity | partial | scored from the rail's node view; single route, no multi-path |
-| Instant refund to the customer vault | ✅ when the merchant VTXO covers amount + fee | `POST /api/invoices/:id/refund` spends the payment VTXO back to the customer x-only key |
+| Instant refund to the customer vault | ✅ implemented | `POST /api/invoices/:id/refund` spends the payment VTXO back to the customer x-only key when it covers amount + fee |
 | Pay-to-vault refund | not executed | the customer's wallet key is not on this server; the invoice stays Settled and the response says so |
 | Simulated payouts | simulation | demo mode only; Tachi settlements are not written to the payout ledger |
 
@@ -40,7 +42,7 @@ bash scripts/start-live-api.sh
 cd apps/web && npm run dev
 ```
 
-`scripts/start-live-api.sh` sets `SATSLOOM_RAIL=lnd`, points `LND_REST_URL` at `https://127.0.0.1:8080`, loads the macaroon as hex, and pins `SATSLOOM_LIGHTNING_NETWORK=signet`.
+`scripts/start-live-api.sh` sets `SATSLOOM_RAIL=lnd`, points `LND_REST_URL` at `https://127.0.0.1:8080`, loads the macaroon as hex, and pins `SATSLOOM_LIGHTNING_NETWORK=signet`. It also defaults `LND_ALLOW_INSECURE_HTTP=true` for local signet development over plain HTTP.
 
 Manual configuration:
 
@@ -50,13 +52,17 @@ Manual configuration:
 | `LND_REST_URL` / `LND_MACAROON_HEX` / `LND_CA_CERT_PATH` | node endpoint, admin macaroon (hex), TLS CA |
 | `LND_ALLOW_INSECURE_HTTP` | set `true` only for a private-network node over plain HTTP |
 | `SATSLOOM_LIGHTNING_NETWORK` | `signet` (or `regtest`, `mainnet`) |
-| `SATSLOOM_DATA_FILE` | local JSON store path; omitted on Vercel |
+| `SATSLOOM_DATA_FILE` | local JSON store path; on Render, a cache hydrated from Postgres (see below) |
 
 A strictly-configured but broken node takes the live routes offline loudly (503 with the reason) instead of silently falling back to fixtures.
 
 ### Test a payment end to end
 
-From the homepage, open the **PAY IT FOR REAL** section and pay with BTC (signet): set an amount, start the payment, and send exactly that amount in L1 BTC to the merchant vault address shown. The API watches the address, registers the deposit as a VTXO, and marks the invoice paid — verify the deposit on mempool.space and the registration on the Tachi Explorer. Or pay over Lightning with the panel below it, using any signet wallet or the two-node proof:
+From the landing page, **Open the demo store** goes to the merchant console: create an invoice, open its checkout link, and pay it. The instant path pays from the demo customer vault with an owner-signed Tachi transfer — no block wait, receipt on the Tachi Explorer. The pay-to-vault path shows the merchant vault address: send exactly the invoice amount in L1 BTC to it from any signet wallet, or in one click from a connected Xverse/UniSat wallet. The API watches the address, registers the deposit as a VTXO, and marks the invoice paid — verify the deposit on mempool.space and the registration on the Tachi Explorer.
+
+The landing page also carries a 5,000-sat demo checkout card ("Pay it for real", fee 1 sat, settled in about 6 seconds in the live demo). The preimage chip on it is a truncated sample label, not a real hash.
+
+Or pay a Lightning invoice from the lab with any signet wallet, or run the two-node proof:
 
 ```sh
 node scripts/live-signet-proof.mts
@@ -64,11 +70,9 @@ node scripts/live-signet-proof.mts
 
 It issues an invoice, pays it from a second node, and checks the returned preimage against the payment hash.
 
-No wallet? The site's onboarding panel lists signet faucets — `arkfaucet.com` pays a fresh `lntbs` invoice with no account, API key, or CAPTCHA. See the note on wallet connections below.
-
 ## Run locally
 
-Requirements: Node.js 22.6 or newer and npm.
+Requirements: Node.js 22 and npm.
 
 ```sh
 npm ci
@@ -79,17 +83,21 @@ npm run dev       # API :3001, web :5174
 npm run smoke:api
 ```
 
+Tests: **209 passing, 25 files** (verified 10 Dec 2026 on main `a4c05a1`).
+
 ## UI
 
-The interface has light and dark themes. Both are token-driven: every palette value is a CSS custom property, so a theme is one attribute on `<html>`. The initial value is set before first paint (no flash), follows the OS while you have not chosen explicitly, and persists your choice in `localStorage`. Contrast in both themes is measured against WCAG AA — the light palette keeps body text at 17.3:1 and accents at 4.7:1.
+The interface is Warm v5 (10 Dec 2026): cream paper `#FBF6EF`, white cards, terracotta `#B9531F` for actions only, sage `#5B8A72` for Paid and vault states, Bitcoin amber `#F7931A` only where money is live. Fraunces headlines, DM Sans body. Light is the default; a dark theme is one toggle away (dark paper `#17120A`, text `#EFE7D3`, settled sage `#B8E069`, lighter terracotta `#E07840` for text). The mark is the One-bead: a single sat as a bead on a thread — terracotta tile, amber thread, sage ring, cream bead, terracotta dot; no ₿. The landing headline is "Sats, woven live." (84px desktop / 56px mobile), with a proof strip from the demo payment (preimage sample, explorer epoch 1977461, fee 1 sat, settled ~6 sec). The landing is uncrowded: nav with the One-bead logo and a thin 10px thread divider under it, hero + pay-it-for-real checkout, two ways to pay, how it works, point of sale / payment links, and a footer. The merchant console rail, vault + payouts, recent invoices and the lab live in the console, not on the landing page. The merchant vault card is dark.
 
-The layout is mobile-first and verified overflow-free at 320, 360, 390, 414, 600, 768, 1024, 1280, and 1600 px.
+Contrast, measured on the Warm tokens: light body text 14.6:1, terracotta actions 4.5:1, dark body text 15.1:1 — all at or above WCAG AA. The layout is mobile-first. The theme choice is set before first paint (no flash), follows the OS until you choose explicitly, and persists in `localStorage`.
+
+`apps/web/DESIGN.md` still describes the superseded indigo-orange loom restyle and is stale — the tokens in `apps/web/src/loom.css` are the source of truth.
 
 ### Wallet connect
 
 A visitor can pay a pay-to-vault invoice from their own signet wallet in one click, and only when the store is on the demo vault. The checkout offers **Connect Xverse** (via sats-connect) and **Connect UniSat**; if neither is installed it shows install links instead, and the manual address + amount stays as the fallback. The wallet signs the exact deposit to the merchant vault address in-wallet. Customer checkout never asks for a mnemonic. A wallet on the wrong network cannot pay: only tb1… (signet) payment addresses are accepted, so a mainnet wallet fails loudly instead of sending real funds. The instant path still pays from the demo customer vault on the server — a visitor cannot connect their own Tachi vault to it, because that would need their vault mnemonic, which this site will never ask for.
 
-The merchant’s own key is different. In Settings they paste an x-only public key, or create a vault on this device. Those words are generated in the browser with the Tachi SDK, shown once, and not sent. The server stores the public key. A locked copy can stay in this browser; the written words are the backup. The old server-held vault remains as **Demo vault (SatsLoom holds keys, signet only)**. Pay-to-vault uses only that demo vault, because registering the deposit needs a signature the server does not have for a merchant-held key.
+The merchant’s own key is different. In Settings they paste an x-only public key, or create a vault on this device. Those words are generated in the browser with the Tachi SDK, shown once, and not sent. The server stores the public key. A locked copy can stay in this browser; the written words are the backup — lose the passphrase and the key is gone, the server never sees it and cannot recover it. The old server-held vault remains as **Demo vault (SatsLoom holds keys, signet only)**. Pay-to-vault uses only that demo vault, because registering the deposit needs a signature the server does not have for a merchant-held key.
 
 ## Simulation surface
 
@@ -105,7 +113,7 @@ This is deliberate and stays visible. The simulation and live paths run side by 
 
 ## Merchant console
 
-The site opens on a short landing page. **Open the demo store** goes to the merchant console: Dashboard, Invoices, Payment links, Payouts, Settings, and API keys. **Try checkout** opens the example café. Point of sale sits on the console rail and on the landing page. A new invoice returns a checkout link `#checkout/<invoiceId>/<checkoutToken>` and a QR code. The customer page shows the store name, the amount in the store currency and in sats, a QR, a countdown, and Pay. Status updates over the invoice SSE stream. A paid invoice shows a receipt and can send the customer back to `redirectUrl`. Route lab, x402, and telemetry are under `#lab`, not in the store.
+The site opens on a short landing page. **Open the demo store** goes to the merchant console: Dashboard, Invoices, Payment links, Payouts, Settings, and API keys. **Try checkout** opens the example café. Point of sale sits on the console rail and on the landing page. On mobile (≤760px) the console rail becomes a fixed bottom tab bar — Dashboard, Invoices, Point of sale (raised terracotta central action), Payouts, Settings — with Payment links and API keys under Settings → More; desktop keeps the rail. A new invoice returns a checkout link `#checkout/<invoiceId>/<checkoutToken>` and a QR code. The customer page shows the store name, the amount in the store currency and in sats, a QR, a countdown, and Pay. Status updates over the invoice SSE stream. A paid invoice shows a receipt and can send the customer back to `redirectUrl`. Route lab, x402, and telemetry are under `#lab`, not in the store.
 
 Prices can be sats, US dollars, or Nigerian naira. A fiat invoice is converted once, from a public Bitcoin price (CoinGecko, then mempool.space). If both are down, a stand-in rate is used and the checkout says so. That rate stays on the invoice.
 
@@ -128,6 +136,10 @@ Refunds: an instant payment can be sent back with `transferToXOnlyKey` from the 
 Lightning and the route lab stay available at `#lab` and `#product`. They are not the path a merchant uses to take a payment.
 
 ## Deployment
+
+### Current status (10 Dec 2026)
+
+The public site's API is down: `GET /api/health` returns Vercel 404 because `apps/web/vercel.json` lost its rewrite (commit `4c85025`). The web app itself serves fine from Vercel; the API it calls is not reachable from the public site. The machine still runs the API build from 6 Dec (main `c371371`). The Render path below is documented and ready but has not been run — no Render deployment is recorded in the repo. The API is being fixed separately.
 
 The web app stays on Vercel. The API does not: it has to stay a process so pay-to-vault watchers can run. Render's free web service has no card check and no disk that survives sleep, so the API stores its JSON files in hosted Postgres (Neon or Supabase, both free, no card) and reloads them on every boot. `GET /api/health` is public, does not touch the database, and is what an uptime monitor hits so the free instance does not stay asleep.
 
@@ -207,12 +219,14 @@ Locally, leave `VITE_API_BASE_URL` empty. The dev server proxies `/api` to port 
 
 Fiat prices need no key. The API asks CoinGecko, then mempool.space, and otherwise locks a labelled stand-in rate on the invoice.
 
-Other names are in `.env.example`. Never commit token values, webhook secrets, or vault mnemonics.
+The table above and `render.yaml` are the authoritative variable list. Never commit token values, webhook secrets, or vault mnemonics.
 
 ## Repository layout
 
 ```text
-apps/web/                  React/Vite UI (light/dark themes)
+apps/web/                  React/Vite UI (Warm v5: cream/terracotta, Fraunces)
+apps/web/public/pay.js     Cross-origin pay button (see docs/api.md)
+apps/web/public/example-store.html   Example café checkout
 apps/api/                  Fastify API, live + simulation routes
 packages/rails/            PaymentRail abstraction, LND REST + fixture backends, preimage verification
 packages/bolt11/           BOLT11 encode/decode/verify, checked against the spec's test vectors
