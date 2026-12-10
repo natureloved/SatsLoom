@@ -1,5 +1,7 @@
 # Architecture and execution boundary
 
+The merchant product has moved past parts of this note. Checkout can return a vault address, and Tachi settlement is implemented. Start with the [README](../README.md), [settlement notes](settlement.md), and [deploy guide](deploy.md). The lifecycle and route rules below still describe the simulated router.
+
 ## Components
 
 - `apps/web` is the React/Vite UI with live Signet checkout (`LiveSignetCheckout`), real QR codes, theme toggling, and dashboard operations.
@@ -9,13 +11,13 @@
 - `packages/domain` contains the invoice lifecycle and settlement state machine.
 - `packages/router` ranks eligible routes and selects one route; it does not split an amount across multiple routes.
 - `packages/tachi-adapter` contains SDK-facing integration methods and is exercised separately through the opt-in development spike.
-- `apps/api/src/storage.ts` implements atomic-rename JSON persistence for a single local process. On Vercel, the default is process memory. Neither option is a shared transactional database.
+- `apps/api/src/storage.ts` implements atomic-rename JSON persistence for a single local process. When `DATABASE_URL` is set, the data directory is mirrored into Postgres and reloaded on boot. See [deploy.md](deploy.md).
 
 ## Demo behavior
 
-The API defaults to demo mode outside production. Production requires `SATSLOOM_DEMO_MODE=true` to enable the simulation routes; the production default is false. Every simulated mutation represents application state only. No endpoint in the public demo detects a Bitcoin payment or moves, refunds, or pays out sats.
+The API defaults to demo mode outside production. Production sets `SATSLOOM_DEMO_MODE=false` with `NODE_ENV=production`. Invoice creation and checkout then work and are labelled `simulation: false`. Simulation-only routes answer 503. Tachi routes, when `SATSLOOM_TACHI_FUND_ENABLED=true`, do move signet coins. Simulated mutations still represent application state only.
 
-Checkout intentionally returns no Bitcoin address, payment URI, or QR payload. The checkout link is a frontend hash route (`/#checkout/:id`) backed by the demo invoice endpoint.
+Checkout is `#checkout/<invoiceId>/<checkoutToken>`. Pay-to-vault shows the merchant vault address. The QR on that page is the payment.
 
 The x402 demo uses an HMAC-signed, short-lived `SatsLoom-Demo` receipt. The resource endpoint verifies the signature, expiry, and matching demo invoice state. This is a signed application receipt—not an invoice preimage, Bitcoin transaction proof, or payment processor result.
 

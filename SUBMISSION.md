@@ -1,5 +1,7 @@
 # SatsLoom — Project Status
 
+This status note is older than the [README](README.md). The Instabox host, the line that says there is no Postgres, and the test count below are out of date. Deploy is Vercel plus Render and Postgres ([docs/deploy.md](docs/deploy.md)). Settlement behaviour is in [docs/settlement.md](docs/settlement.md).
+
 > **SatsLoom is a merchant payment product for Bitcoin signet that settles invoices instantly on Tachi — an owner-signed transfer from the customer vault to the merchant's x-only key, committing in seconds — with the slower pay-by-Bitcoin-deposit route and a live Lightning rail as second options, and a transparent simulation surface.**
 
 SatsLoom issues invoices and settles them instantly: the demo customer vault pays with an owner-signed Tachi transfer (TxTransfer) to the merchant's x-only key, the API waits for the commit and marks the invoice paid — with the transfer hash, the merchant VTXO id, and the epoch linked on the Tachi Explorer. No block confirmation on the payment leg, no quorum cosign. It also runs a live Lightning rail (real BOLT11 invoices on Bitcoin Signet via its own node, credited only when the node reveals a preimage that cryptographically hashes to the invoice's payment hash) and maintains a parallel simulation surface so route selection, state transitions, and liquidity models can be inspected without moving funds.
