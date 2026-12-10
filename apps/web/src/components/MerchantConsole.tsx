@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from "react";
 import QRCode from "qrcode";
 import { apiFetch, operatorHeaders, operatorToken, setOperatorToken } from "../lib/api";
-import { formatSats, paymentLabel } from "../lib/payment-label";
+import { formatFiat, formatSats, paymentLabel } from "../lib/payment-label";
 import type { ConsoleSection } from "../lib/routes";
+import { DeveloperScreen, PaymentLinksScreen, PayoutsScreen } from "./store-screens";
 import { ThemeToggle, useTheme } from "./ThemeProvider";
 
 type InvoiceRow = {
@@ -19,6 +20,8 @@ type InvoiceRow = {
   events?: Array<{ id: string; type: string; at: string; simulation: boolean }>;
   payments?: Array<{ id: string; rail: string; status: string; amountSats: string; txid?: string; explorerUrl?: string; bitcoinExplorerUrl?: string; error?: string | null }>;
   checkoutUrl?: string;
+  sandbox?: boolean;
+  pricing?: { currency: string; amount: string } | null;
 };
 
 type Overview = {
@@ -29,6 +32,21 @@ type Overview = {
   pendingSats?: string;
   revenueSats?: string;
 };
+
+type StoreSettings = { currency?: "sats" | "USD" | "NGN"; sandbox?: boolean };
+
+const NAV: Array<{ href: string; id: ConsoleSection; label: string }> = [
+  { href: "#dashboard", id: "dashboard", label: "Dashboard" },
+  { href: "#invoices", id: "invoices", label: "Invoices" },
+  { href: "#links", id: "links", label: "Payment links" },
+  { href: "#payouts", id: "payouts", label: "Payouts" },
+  { href: "#settings", id: "settings", label: "Settings" },
+];
+
+function amountLabel(row: { amountSats: string; pricing?: { currency: string; amount: string } | null }): string {
+  if (row.pricing && row.pricing.currency !== "sats") return `${formatFiat(row.pricing.currency, row.pricing.amount)} · ${formatSats(row.amountSats)} sats`;
+  return `${formatSats(row.amountSats)} sats`;
+}
 
 const FILTERS: Array<{ value: string; label: string }> = [
   { value: "", label: "All" },
@@ -63,6 +81,7 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
   const [redirectUrl, setRedirectUrl] = useState("");
   const [issuedLink, setIssuedLink] = useState("");
   const [tokenDraft, setTokenDraft] = useState(operatorToken());
+  const [settings, setSettings] = useState<StoreSettings>({ currency: "sats", sandbox: false });
 
   const load = async (search = query, filter = status) => {
     const headers = operatorHeaders();
@@ -78,6 +97,11 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
       setVault((await apiFetch("/api/tachi/merchant-vault")).data);
     } catch {
       setVault(null);
+    }
+    try {
+      setSettings((await apiFetch<StoreSettings>("/api/store/settings", { headers })).data);
+    } catch {
+      // Settings stay at the last values. The store still lists invoices.
     }
   };
 
@@ -114,7 +138,9 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
         method: "POST",
         headers: { ...operatorHeaders(), "idempotency-key": `invoice:${crypto.randomUUID()}` },
         body: JSON.stringify({
-          amountSats: amount.trim(),
+          ...(settings.currency === "sats" || !settings.currency
+            ? { amountSats: amount.trim() }
+            : { currency: settings.currency, amount: amount.trim() }),
           memo: description.trim(),
           orderId: orderId.trim() || undefined,
           buyerEmail: buyerEmail.trim() || undefined,
@@ -155,8 +181,25 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
     }
   };
 
+  const saveSettings = async (next: StoreSettings) => {
+    setSettings(next);
+    setError("");
+    try {
+      const saved = await apiFetch<StoreSettings>("/api/store/settings", {
+        method: "POST",
+        headers: operatorHeaders(),
+        body: JSON.stringify({ currency: next.currency, sandbox: next.sandbox }),
+      });
+      setSettings(saved.data);
+      await load();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    }
+  };
+
   const store = overview?.storeName || invoices[0]?.storeName || "SatsLoom";
   const recent = invoices.slice(0, 5);
+  const priceUnit = settings.currency === "USD" ? "US dollars" : settings.currency === "NGN" ? "naira" : "sats";
 
   return (
     <div className="mc-page">
@@ -166,12 +209,13 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
         <ThemeToggle theme={theme} onToggle={toggle} />
       </header>
       <nav className="mc-nav" aria-label="Merchant">
-        <a href="#dashboard" aria-current={section === "dashboard" ? "page" : undefined}>Dashboard</a>
-        <a href="#invoices" aria-current={section === "invoices" ? "page" : undefined}>Invoices</a>
-        <a href="#settings" aria-current={section === "settings" ? "page" : undefined}>Settings</a>
+        {NAV.map((item) => (
+          <a key={item.id} href={item.href} aria-current={section === item.id ? "page" : undefined}>{item.label}</a>
+        ))}
       </nav>
+      {settings.sandbox && <p className="mc-banner">Test mode. No bitcoin moves.</p>}
 
-      {error && <p className="mc-error" role="alert">{error}</p>}
+      {error && section !== "links" && section !== "payouts" && section !== "developer" && <p className="mc-error" role="alert">{error}</p>}
       {notice && <p className="mc-notice" role="status">{notice}</p>}
 
       {section === "dashboard" && (
@@ -202,7 +246,7 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
           <section className="mc-panel">
             <div className="mc-panel-head">
               <h2>Recent invoices</h2>
-              <a href="#invoices">View all</a>
+              <span className="mc-links"><a href="#pos">Point of sale</a><a href="#invoices">View all</a></span>
             </div>
             <InvoiceTable rows={recent} onOpen={openDetail} empty="No invoices yet." />
           </section>
@@ -219,7 +263,7 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
               </div>
               {creating && (
                 <form className="mc-form" onSubmit={createInvoice}>
-                  <label>Amount (sats)<input value={amount} onChange={(event) => setAmount(event.target.value)} inputMode="numeric" required /></label>
+                  <label>Amount ({priceUnit})<input value={amount} onChange={(event) => setAmount(event.target.value)} inputMode={settings.currency === "sats" ? "numeric" : "decimal"} required /></label>
                   <label>Description<input value={description} onChange={(event) => setDescription(event.target.value)} required /></label>
                   <label>Order ID<input value={orderId} onChange={(event) => setOrderId(event.target.value)} /></label>
                   <label>Buyer email<input value={buyerEmail} onChange={(event) => setBuyerEmail(event.target.value)} type="email" /></label>
@@ -248,7 +292,7 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
             <section className="mc-panel">
               <button type="button" className="mc-text" onClick={() => setDetail(null)}>All invoices</button>
               <h2>{detail.orderId ? `Order ${detail.orderId}` : "Invoice"}</h2>
-              <p className="mc-lead">{detail.memo || "Payment"} · {formatSats(detail.amountSats)} sats</p>
+              <p className="mc-lead">{detail.memo || "Payment"} · {amountLabel(detail)}</p>
               <p><span className={`pay-label pay-${detail.merchantStatus.toLowerCase()}`}>{paymentLabel(detail.merchantStatus)}</span></p>
               {detail.merchantStatus === "Settled" && detail.settlement?.routeId === "tachi-pay-instant" && detail.settlement.simulation === false && (
                 <button type="button" className="mc-primary" disabled={busy} onClick={refund}>Refund</button>
@@ -283,7 +327,18 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
           <section className="mc-panel">
             <h2>Settings</h2>
             <p className="mc-lead">{store}</p>
-            <p className="mc-muted">The store name is set on the API. Customers never see the operator token.</p>
+            <label>Prices in
+              <select value={settings.currency || "sats"} onChange={(event) => saveSettings({ ...settings, currency: event.target.value as StoreSettings["currency"] })}>
+                <option value="NGN">Nigerian naira</option>
+                <option value="USD">US dollars</option>
+                <option value="sats">Sats</option>
+              </select>
+            </label>
+            <label className="mc-check">
+              <input type="checkbox" checked={settings.sandbox === true} onChange={(event) => saveSettings({ ...settings, sandbox: event.target.checked })} />
+              Test mode
+            </label>
+            <p className="mc-muted">Test payments are practice. No bitcoin moves. The store name is set on the API.</p>
             <h3>Vault</h3>
             {vault?.vaultAddress ? (
               <p className="mc-muted"><code>{vault.vaultAddress}</code></p>
@@ -302,10 +357,14 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
               <input type="password" value={tokenDraft} autoComplete="off" onChange={(event) => setTokenDraft(event.target.value)} />
             </label>
             <button type="button" className="mc-primary" onClick={() => { setOperatorToken(tokenDraft.trim()); load().catch((cause) => setError(cause instanceof Error ? cause.message : String(cause))); }}>Save</button>
-            <p className="mc-muted"><a href="#lab">Developer</a></p>
+            <p className="mc-links"><a href="#developer">API keys and webhooks</a><a href="#pos">Point of sale</a></p>
           </section>
         </main>
       )}
+
+      {section === "links" && <PaymentLinksScreen currency={settings.currency || "sats"} />}
+      {section === "payouts" && <PayoutsScreen />}
+      {section === "developer" && <DeveloperScreen />}
     </div>
   );
 }
@@ -324,7 +383,7 @@ function InvoiceTable({ rows, onOpen, empty }: { rows: InvoiceRow[]; onOpen: (id
           }}>
             <td>{row.orderId || "—"}</td>
             <td>{row.memo || "—"}</td>
-            <td>{formatSats(row.amountSats)}</td>
+            <td>{amountLabel(row)}</td>
             <td>{paymentLabel(row.merchantStatus)}</td>
           </tr>
         ))}

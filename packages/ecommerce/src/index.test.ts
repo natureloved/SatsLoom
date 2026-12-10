@@ -31,6 +31,17 @@ describe("SatsLoomMerchantClient checkout links", () => {
     expect(checkout.paymentUrl).toBe("https://checkout.example/#checkout/invoice-1");
     expect(checkout.simulation).toBe(true);
   });
+
+  it("sends a store API key when one was configured", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      data: { checkoutSessionId: "session-1", invoiceId: "invoice-1", paymentUrl: "/#checkout/invoice-1" },
+    }), { status: 200, headers: { "content-type": "application/json" } }));
+    vi.stubGlobal("fetch", fetchMock);
+    const client = new SatsLoomMerchantClient("https://api.example", "https://checkout.example", "sl_live_example");
+    await client.createCheckout({ orderId: "order-002", amountSats: 500 });
+    const headers = fetchMock.mock.calls[0][1].headers as Record<string, string>;
+    expect(headers.authorization).toBe("Bearer sl_live_example");
+  });
 });
 
 describe("SatsLoomMerchantClient x402 demo helper", () => {

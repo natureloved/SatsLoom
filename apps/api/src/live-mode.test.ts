@@ -1,3 +1,6 @@
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
 
 /**
@@ -17,6 +20,7 @@ process.env.NODE_ENV = "production";
 process.env.VERCEL = "1";
 process.env.SATSLOOM_ADMIN_TOKEN = "live-mode-test-token";
 process.env.SATSLOOM_TACHI_FUND_ENABLED = "true";
+process.env.SATSLOOM_COMMERCE_FILE = join(mkdtempSync(join(tmpdir(), "satsloom-live-commerce-")), "commerce.json");
 
 vi.resetModules();
 const { app } = await import("./server.js");
@@ -165,6 +169,51 @@ describe("live mode (DEMO_MODE=false, NODE_ENV=production)", () => {
     });
     expect(listedAsOperator.statusCode).toBe(200);
     expect(listedAsOperator.json().data.invoices.some((row: { id: string }) => row.id === invoiceId)).toBe(true);
+  });
+
+  it("lets a store key create an invoice and refuses it for payouts", async () => {
+    const created = await app.inject({
+      method: "POST",
+      url: "/api/keys",
+      headers: { authorization: "Bearer live-mode-test-token" },
+      payload: { label: "Checkout", scopes: ["invoices:write"] },
+    });
+    expect(created.statusCode).toBe(200);
+    const secret = created.json().data.secret as string;
+    expect(secret.startsWith("sl_live_")).toBe(true);
+    const listed = await app.inject({
+      method: "GET",
+      url: "/api/keys",
+      headers: { authorization: "Bearer live-mode-test-token" },
+    });
+    expect(JSON.stringify(listed.json())).not.toContain(secret);
+
+    const invoice = await app.inject({
+      method: "POST",
+      url: "/api/invoices",
+      headers: { authorization: `Bearer ${secret}` },
+      payload: { amountSats: "2100", memo: "keyed" },
+    });
+    expect(invoice.statusCode).toBe(200);
+    expect(invoice.json().simulation).toBe(false);
+    expect(invoice.json().data.sandbox).toBe(false);
+
+    const payout = await app.inject({
+      method: "POST",
+      url: "/api/merchant/payouts",
+      headers: { authorization: `Bearer ${secret}` },
+      payload: { amountSats: "100", destination: "ab".repeat(32) },
+    });
+    expect(payout.statusCode).toBe(403);
+
+    const button = await app.inject({
+      method: "POST",
+      url: "/api/pay/button",
+      headers: { authorization: `Bearer ${secret}`, origin: "https://shop.example" },
+      payload: { amount: "500", currency: "sats", description: "Bean" },
+    });
+    expect(button.statusCode).toBe(200);
+    expect(button.headers["access-control-allow-origin"]).toBe("https://shop.example");
   });
 
   it("reports no merchant vault yet instead of a demo stub", async () => {

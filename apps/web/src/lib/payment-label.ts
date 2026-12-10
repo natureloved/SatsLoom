@@ -22,3 +22,13 @@ export function formatSats(value: string | number | undefined): string {
   if (!Number.isFinite(n)) return "0";
   return Math.round(n).toLocaleString("en-US");
 }
+
+export function formatFiat(currency: string, amount: string): string {
+  const n = Number(amount);
+  const formatted = Number.isFinite(n)
+    ? n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+    : amount;
+  if (currency === "USD") return `$${formatted}`;
+  if (currency === "NGN") return `₦${formatted}`;
+  return formatted;
+}

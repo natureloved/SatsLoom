@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Example store — SatsLoom</title>
+    <link rel="stylesheet" href="/src/style.css" />
+    <style>
+      body { margin: 0; background: #0d0b07; color: #efe7d3; font-family: "Manrope", system-ui, sans-serif; }
+      main { max-width: 640px; margin: 0 auto; padding: 32px 20px 64px; }
+      a { color: #f7931a; }
+      .product { border: 1px solid #3a3224; border-radius: 16px; padding: 16px; margin: 16px 0; display: flex; justify-content: space-between; gap: 12px; align-items: center; }
+      button.satsloom-pay, .product button { background: #f7931a; color: #17130a; border: 0; border-radius: 999px; padding: 10px 16px; font-weight: 700; cursor: pointer; }
+      label { display: grid; gap: 6px; font-size: 14px; color: #b7ad98; }
+      input { background: #17130a; color: #efe7d3; border: 1px solid #3a3224; border-radius: 10px; padding: 10px 12px; }
+      pre { white-space: pre-wrap; word-break: break-word; background: #17130a; padding: 12px; border-radius: 12px; font-size: 13px; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <p><a href="/#dashboard">Back to the store</a></p>
+      <h1>Corner café</h1>
+      <p>This page is a normal website. The buttons call SatsLoom, then open the hosted checkout.</p>
+      <label>Store key
+        <input id="store-key" placeholder="sl_test_… or sl_live_…" autocomplete="off" />
+      </label>
+      <article class="product">
+        <div><strong>Drip coffee</strong><p>₦1,500</p></div>
+        <button class="satsloom-button" data-amount="1500" data-currency="NGN" data-description="Drip coffee" data-redirect="">Pay with SatsLoom</button>
+      </article>
+      <article class="product">
+        <div><strong>Bag of beans</strong><p>$18.00</p></div>
+        <button class="satsloom-button" data-amount="18.00" data-currency="USD" data-description="Bag of beans">Pay with SatsLoom</button>
+      </article>
+      <h2>Paste this</h2>
+      <pre>&lt;script src="https://your-satsloom-site/pay.js" data-checkout="https://your-satsloom-site" async&gt;&lt;/script&gt;
+&lt;button class="satsloom-button" data-amount="1500" data-currency="NGN" data-description="Drip coffee" data-key="sl_live_…"&gt;Pay with SatsLoom&lt;/button&gt;</pre>
+    </main>
+    <script src="/pay.js" data-api="" data-checkout=""></script>
+    <script>
+      var input = document.getElementById("store-key");
+      var saved = "";
+      try { saved = localStorage.getItem("satsloom-example-key") || ""; } catch (e) {}
+      input.value = saved;
+      function apply() {
+        var key = input.value.trim();
+        try { localStorage.setItem("satsloom-example-key", key); } catch (e) {}
+        document.querySelectorAll(".satsloom-button").forEach(function (el) { el.setAttribute("data-key", key); });
+      }
+      input.addEventListener("input", apply);
+      apply();
+    </script>
+  </body>
+</html>

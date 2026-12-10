@@ -35,6 +35,7 @@ export class SatsLoomMerchantClient {
   constructor(
     private readonly baseUrl = "",
     private readonly checkoutBaseUrl = baseUrl,
+    private readonly apiKey = "",
   ) {}
 
   private get normalizedBase(): string {
@@ -47,6 +48,7 @@ export class SatsLoomMerchantClient {
       headers: {
         "content-type": "application/json",
         "idempotency-key": `checkout:${input.orderId.replace(/[^A-Za-z0-9._:-]/g, "_").slice(0, 150)}`,
+        ...(this.apiKey ? { authorization: `Bearer ${this.apiKey}` } : {}),
       },
       body: JSON.stringify({ ...input, amountSats: input.amountSats.toString() }),
     });
