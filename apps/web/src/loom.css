@@ -253,8 +253,10 @@ html[data-theme="dark"] .loom-warp-b { stroke: rgba(247, 147, 26, 0.8); }
   margin: 0;
   font-family: "Fraunces", Georgia, serif;
   font-weight: 600;
-  font-size: clamp(2.7rem, 5.5vw, 4rem);
-  line-height: 1.1;
+  /* Headline (Option 4, 10 Dec 2026): "Sats, woven live." — 84px desktop,
+     56px mobile. */
+  font-size: clamp(3.5rem, 7vw, 5.25rem);
+  line-height: 1.05;
   letter-spacing: -0.015em;
   text-wrap: balance;
 }
@@ -1835,4 +1837,122 @@ html[data-theme="light"] .pos-keys button:active { background: #B9531F; color: #
   .lp-demo-actions { flex-direction: column; align-items: stretch; }
   .lp-demo-actions .lp-cta,
   .lp-demo-actions .mc-secondary { width: 100%; }
+}
+
+/* ============ Console mobile bottom tab bar (Option B, 10 Dec 2026) ============ */
+/* Desktop keeps the horizontal side rail; mobile (<=760px) gets a fixed
+   bottom tab bar with Point of sale as the raised central action. Payment
+   links and API keys are not tabs — they live under Settings / More. */
+.mc-tabbar {
+  display: none;
+}
+
+.rail-theme-toggle {
+  display: none;
+}
+
+.mc-more {
+  margin-top: 24px;
+  border-top: 1px solid var(--line);
+  padding-top: 16px;
+}
+
+.mc-more h3 {
+  font-family: "Fraunces", Georgia, serif;
+  font-size: 1.15rem;
+  margin: 0 0 8px;
+}
+
+@media (max-width: 760px) {
+  /* Console top on mobile: logo + theme toggle only — no seven-link rail. */
+  .loom-rail {
+    flex-direction: row;
+    justify-content: space-between;
+    align-items: center;
+    padding: 10px 14px;
+    gap: 12px;
+  }
+
+  .loom-rail .mc-nav,
+  .loom-rail .rail-pos {
+    display: none;
+  }
+
+  .loom-rail .rail-theme-toggle {
+    display: inline-flex;
+    color: #EFE7D3;
+    border-color: rgba(246, 241, 231, 0.25);
+    background: transparent;
+  }
+
+  .mc-top-toggle {
+    display: none;
+  }
+
+  /* Room for the fixed tab bar so it never covers the last card. */
+  .loom-main {
+    padding-bottom: 128px;
+  }
+
+  .mc-tabbar {
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    align-items: end;
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 50;
+    background: var(--paper-raised);
+    border-top: 1px solid var(--line);
+    box-shadow: 0 -8px 24px rgba(0, 0, 0, 0.14);
+    padding: 6px 4px calc(8px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .mc-tab {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 3px;
+    min-height: 52px;
+    padding: 2px 2px 0;
+    color: var(--ink-soft);
+    text-decoration: none;
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1.15;
+    text-align: center;
+  }
+
+  .mc-tab svg {
+    flex: none;
+  }
+
+  /* Active tab: terracotta in light, light-terracotta accent in dark
+     (--indigo is exactly that pair). Amber stays for live money only. */
+  .mc-tab[aria-current="page"] {
+    color: var(--indigo);
+  }
+
+  .mc-tab-fab {
+    min-height: 52px;
+  }
+
+  .mc-tab-fab svg {
+    width: 52px;
+    height: 52px;
+    padding: 14px;
+    margin-top: -28px;
+    border-radius: 50%;
+    background: #B9531F;
+    color: #FFFFFF;
+    border: 3px solid var(--paper-raised);
+    box-shadow: 0 8px 20px rgba(185, 83, 31, 0.45);
+    box-sizing: border-box;
+  }
+
+  .mc-tab-fab span {
+    font-size: 10px;
+  }
 }

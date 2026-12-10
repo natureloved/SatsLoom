@@ -56,7 +56,7 @@ export function Landing() {
               Live · Tachi signet · instant settlement
             </span>
             <h1>
-              Money,
+              Sats,
               <br />
               woven <em>live.</em>
             </h1>

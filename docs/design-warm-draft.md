@@ -20,7 +20,8 @@
 > vault, amber `#F7931A` live money only, cream `#FBF6EF` page / white
 > cards, dark `#17120A` only for vault + lab panels. Slim 64px loom band
 > with the logo embedded, hero starts right underneath. Homepage now
-> contains only: band, nav, hero ("Money, woven live.") + pay-it-for-real
+> contains only: band, nav, hero ("Sats, woven live." since 10 Dec,
+> 84px desktop / 56px mobile) + pay-it-for-real
 > checkout (5,000 sats, example café, $2.50, 15-min expiry, exact amount,
 > Xverse/UniSat), two ways to pay (Tachi instant first, pay-to-vault
 > second, Lightning honestly third — fixture, no LND), how it works,
@@ -45,6 +46,23 @@
 > "SatsLoom"; the weave at the top is a thin 10px thread divider under
 > the nav only (`.lp-thread-top`, terracotta/sage dashes, no box, no
 > background — reads cleanly in both themes). Light theme unchanged.
+>
+> **Mobile bottom tab bar (Option B) + headline Option 4 — APPLIED 10 Dec
+> 2026** (user picked Option B for the console rail on mobile, then
+> headline Option 4 "Sats, woven live." — and bigger). Mobile (≤760px):
+> the console's wrapping seven-link rail is replaced by a fixed bottom
+> tab bar — Dashboard, Invoices, Point of sale (raised terracotta
+> circular + button, central), Payouts, Settings — with Lucide-style line
+> icons and text labels; the console top on mobile is just the One-bead
+> logo + "SatsLoom" + theme toggle. Payment links and API keys are not
+> tabs: on mobile they live under Settings / More (with Point of sale);
+> on desktop they stay on the side rail. Desktop (>760px) keeps the
+> existing horizontal side rail unchanged, no tab bar. Hero headline is
+> now "Sats, woven live." (was "Money, woven live."), "live." highlighted
+> in terracotta (lighter `#E07840` in dark mode), at 84px desktop /
+> 56px mobile (`clamp(3.5rem, 7vw, 5.25rem)`). Verified overflow-free
+> at 320, 360, 390, 414px (headline wraps "Sats," / "woven live." with
+> no clipping) and desktop 1280px, both themes.
 
 ## Decision record
 

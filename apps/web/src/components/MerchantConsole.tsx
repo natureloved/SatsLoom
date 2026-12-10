@@ -47,6 +47,32 @@ const NAV: Array<{ href: string; id: ConsoleSection; label: string }> = [
   { href: "#developer", id: "developer", label: "API keys" },
 ];
 
+/* Mobile bottom tab bar (Option B, 10 Dec 2026): five items, Point of sale as
+   the raised central action. Payment links and API keys are not tabs — they
+   live under Settings / More on mobile (and stay on the desktop rail). */
+const TABS: Array<{ href: string; id: string; label: string; fab?: boolean; icon: React.ReactNode }> = [
+  {
+    href: "#dashboard", id: "dashboard", label: "Dashboard",
+    icon: (<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><rect x="3.5" y="3.5" width="7" height="7" rx="1.5" /><rect x="13.5" y="3.5" width="7" height="7" rx="1.5" /><rect x="3.5" y="13.5" width="7" height="7" rx="1.5" /><rect x="13.5" y="13.5" width="7" height="7" rx="1.5" /></svg>),
+  },
+  {
+    href: "#invoices", id: "invoices", label: "Invoices",
+    icon: (<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M6 3.5h9L19 7.5v13a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 5 20.5v-15A1.5 1.5 0 0 1 6.5 4Z" /><path d="M14.5 3.5v4.5H19" /><path d="M9 12h6M9 16h4" /></svg>),
+  },
+  {
+    href: "#pos", id: "pos", label: "Point of sale", fab: true,
+    icon: (<svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round"><path d="M12 5v14M5 12h14" /></svg>),
+  },
+  {
+    href: "#payouts", id: "payouts", label: "Payouts",
+    icon: (<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M3 7.5A2.5 2.5 0 0 1 5.5 5h11A2.5 2.5 0 0 1 19 7.5v9a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 3 16.5Z" /><path d="M16 12h.01M3 9.5h16" /></svg>),
+  },
+  {
+    href: "#settings", id: "settings", label: "Settings",
+    icon: (<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="3.2" /><path d="M12 2.8v2.6M12 18.6v2.6M2.8 12h2.6M18.6 12h2.6M5.5 5.5l1.8 1.8M16.7 16.7l1.8 1.8M18.5 5.5l-1.8 1.8M7.3 16.7l-1.8 1.8" /></svg>),
+  },
+];
+
 function amountLabel(row: { amountSats: string; pricing?: { currency: string; amount: string } | null }): string {
   if (row.pricing && row.pricing.currency !== "sats") return `${formatFiat(row.pricing.currency, row.pricing.amount)} · ${formatSats(row.amountSats)} sats`;
   return `${formatSats(row.amountSats)} sats`;
@@ -236,6 +262,7 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
           <Logo size={32} />
           <span>SatsLoom</span>
         </a>
+        <ThemeToggle theme={theme} onToggle={toggle} className="rail-theme-toggle" />
         <nav className="mc-nav" aria-label="Merchant">
           {NAV.map((item) => (
             <a key={item.id} href={item.href} aria-current={section === item.id ? "page" : undefined}>{item.label}</a>
@@ -250,7 +277,7 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
           {vault?.custody === "merchant" && (
             <span className="mc-wallet-pill">Wallet connected · signet</span>
           )}
-          <ThemeToggle theme={theme} onToggle={toggle} />
+          <ThemeToggle theme={theme} onToggle={toggle} className="mc-top-toggle" />
         </span>
       </header>
       {settings.sandbox && <p className="mc-banner">Test mode. No bitcoin moves.</p>}
@@ -427,7 +454,11 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
               <input type="password" value={tokenDraft} autoComplete="off" onChange={(event) => setTokenDraft(event.target.value)} />
             </label>
             <button type="button" className="mc-primary" onClick={() => { setOperatorToken(tokenDraft.trim()); load().catch((cause) => setError(cause instanceof Error ? cause.message : String(cause))); }}>Save</button>
-            <p className="mc-links"><a href="#developer">API keys and webhooks</a><a href="#pos">Point of sale</a></p>
+            <section className="mc-more" aria-label="More">
+              <h3>More</h3>
+              <p className="mc-links"><a href="#links">Payment links</a><a href="#developer">API keys and webhooks</a><a href="#pos">Point of sale</a></p>
+              <p className="mc-muted">Payment links and API keys live here on mobile — they are on the side rail on desktop.</p>
+            </section>
           </section>
         </main>
       )}
@@ -436,6 +467,17 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
       {section === "payouts" && <PayoutsScreen />}
       {section === "developer" && <DeveloperScreen />}
       </div>
+      <nav className="mc-tabbar" aria-label="Merchant">
+        {TABS.map((tab) => {
+          const active = section === tab.id || (tab.id === "settings" && (section === "links" || section === "developer"));
+          return (
+            <a key={tab.id} href={tab.href} className={tab.fab ? "mc-tab mc-tab-fab" : "mc-tab"} aria-current={active ? "page" : undefined} aria-label={tab.label}>
+              {tab.icon}
+              <span>{tab.label}</span>
+            </a>
+          );
+        })}
+      </nav>
     </div>
   );
 }
