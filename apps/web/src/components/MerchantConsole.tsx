@@ -428,9 +428,11 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
 
       {section === "settings" && (
         <main className="mc-narrow">
-          <section className="mc-panel">
-            <h2>Settings</h2>
-            <p className="mc-lead">{store}</p>
+          <section className="mc-panel mc-settings">
+            <div className="mc-settings-head">
+              <h2>Settings</h2>
+              <p className="mc-lead">{store}</p>
+            </div>
             <label>Prices in
               <select value={settings.currency || "sats"} onChange={(event) => saveSettings({ ...settings, currency: event.target.value as StoreSettings["currency"] })}>
                 <option value="NGN">Nigerian naira</option>
@@ -438,11 +440,13 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
                 <option value="sats">Sats</option>
               </select>
             </label>
-            <label className="mc-check">
-              <input type="checkbox" checked={settings.sandbox === true} onChange={(event) => saveSettings({ ...settings, sandbox: event.target.checked })} />
-              Test mode
-            </label>
-            <p className="mc-muted">Test payments are practice. No bitcoin moves. The store name is set on the API.</p>
+            <div className="mc-check-group">
+              <label className="mc-check">
+                <input type="checkbox" checked={settings.sandbox === true} onChange={(event) => saveSettings({ ...settings, sandbox: event.target.checked })} />
+                <span>Test mode</span>
+              </label>
+              <p className="mc-muted">Test payments are practice. No bitcoin moves. The store name is set on the API.</p>
+            </div>
             <VaultSettings
               vault={vault}
               busy={busy}
@@ -450,13 +454,19 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
               onError={setError}
               onConnected={() => { load().catch((cause) => setError(cause instanceof Error ? cause.message : String(cause))); }}
             />
-            <label>Operator token
-              <input type="password" value={tokenDraft} autoComplete="off" onChange={(event) => setTokenDraft(event.target.value)} />
-            </label>
-            <button type="button" className="mc-primary" onClick={() => { setOperatorToken(tokenDraft.trim()); load().catch((cause) => setError(cause instanceof Error ? cause.message : String(cause))); }}>Save</button>
+            <div className="mc-field-group">
+              <label>Operator token
+                <input type="password" value={tokenDraft} autoComplete="off" onChange={(event) => setTokenDraft(event.target.value)} />
+              </label>
+              <button type="button" className="mc-primary" onClick={() => { setOperatorToken(tokenDraft.trim()); load().catch((cause) => setError(cause instanceof Error ? cause.message : String(cause))); }}>Save</button>
+            </div>
             <section className="mc-more" aria-label="More">
               <h3>More</h3>
-              <p className="mc-links"><a href="#links">Payment links</a><a href="#developer">API keys and webhooks</a><a href="#pos">Point of sale</a></p>
+              <ul className="mc-more-list">
+                <li><a href="#links">Payment links <span className="mc-more-chev" aria-hidden="true">›</span></a></li>
+                <li><a href="#developer">API keys and webhooks <span className="mc-more-chev" aria-hidden="true">›</span></a></li>
+                <li><a href="#pos">Point of sale <span className="mc-more-chev" aria-hidden="true">›</span></a></li>
+              </ul>
               <p className="mc-muted">Payment links and API keys live here on mobile — they are on the side rail on desktop.</p>
             </section>
           </section>

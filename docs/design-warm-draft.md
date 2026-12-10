@@ -63,6 +63,24 @@
 > 56px mobile (`clamp(3.5rem, 7vw, 5.25rem)`). Verified overflow-free
 > at 320, 360, 390, 414px (headline wraps "Sats," / "woven live." with
 > no clipping) and desktop 1280px, both themes.
+>
+> **Settings layout rhythm + custom Warm checkbox — APPLIED 10 Dec 2026**
+> (user sent phone screenshots of #/settings: sections ran together, the
+> tick box was a huge centred blue default). Root cause: checkbox inputs
+> inherited `width: 100%` + `min-height: 46px` from the generic form-input
+> rules. Now a custom 22px checkbox: 2px `--line-strong` border, 6px
+> radius, unchecked cream/white (`--paper-raised`; dark `#221A0E`),
+> checked terracotta `#B9531F` fill with a white tick, terracotta focus
+> ring, left-aligned with its label in one row ([box] [label], 10px gap)
+> — same component for Test mode, "I wrote these words down", "Save a
+> locked copy", and the API-key scopes. Settings panel is a grid: 28px
+> between sections, heading 8px above its text, label 8px above its
+> input, grouped fields (heading + lead, checkbox + note, label + its
+> button) keep a tight 8–12px gap. "More" is a stacked list, one link per
+> row with a chevron, note below with a gap. "Use this key" / "Cancel"
+> sit in one button row. "Connect key" pale look is its disabled state
+> (empty public key) — terracotta at 55% opacity, kept. Bottom "More"
+> clears the mobile tab bar via the existing 128px `.loom-main` padding.
 
 ## Decision record
 

@@ -135,19 +135,21 @@ export function VaultSettings({
           ))}
           <label className="mc-check">
             <input type="checkbox" checked={wrote} onChange={(event) => setWrote(event.target.checked)} />
-            I wrote these words down
+            <span>I wrote these words down</span>
           </label>
           <label className="mc-check">
             <input type="checkbox" checked={saveCopy} onChange={(event) => setSaveCopy(event.target.checked)} />
-            Save a locked copy in this browser
+            <span>Save a locked copy in this browser</span>
           </label>
           {saveCopy && (
             <label>Passphrase
               <input type="password" value={passphrase} autoComplete="new-password" onChange={(event) => setPassphrase(event.target.value)} />
             </label>
           )}
-          <button type="submit" className="mc-primary" disabled={busy}>Use this key</button>
-          <button type="button" className="mc-text" onClick={() => setWords(null)}>Cancel</button>
+          <div className="mc-actions">
+            <button type="submit" className="mc-primary" disabled={busy}>Use this key</button>
+            <button type="button" className="mc-text" onClick={() => setWords(null)}>Cancel</button>
+          </div>
         </form>
       )}
 

@@ -765,16 +765,17 @@ html[data-theme="dark"] .loom-main a {
 .mc-issued,
 .co-open {
   display: grid;
-  gap: 12px;
+  gap: 16px;
   margin-bottom: 8px;
 }
 
 .mc-form label,
 .mc-panel > label,
+.mc-field-group label,
 .co-open label,
 .mc-scopes legend {
   display: grid;
-  gap: 6px;
+  gap: 8px;
   color: var(--ink-soft);
   font-size: 0.92rem;
   font-weight: 600;
@@ -786,6 +787,8 @@ html[data-theme="dark"] .loom-main a {
 .mc-filters select,
 .mc-panel > label input,
 .mc-panel > label select,
+.mc-field-group input,
+.mc-field-group select,
 .co-open input,
 .pos-note {
   width: 100%;
@@ -940,14 +943,176 @@ html[data-theme="dark"] .pay-invalid { background: #3C1C1A; color: #FFC8C2; }
   border-top: 1px solid var(--line);
 }
 
-.mc-check,
+/* Custom Warm checkbox (10 Dec 2026): the native checkbox used to inherit
+   width: 100% + min-height: 46px from the generic form-input rules, so it
+   rendered as a huge centred blue box. Now it is a small 22px terracotta
+   box, left-aligned with its label: [checkbox] [label], 10px gap. */
+/* label.mc-check (not just .mc-check): the generic .mc-form label /
+   .mc-panel > label rules are display:grid at higher specificity, so a
+   bare class selector loses and the box stacks above its text. */
+label.mc-check,
 .mc-scopes label.mc-check {
   display: flex;
   flex-direction: row;
   align-items: center;
-  gap: 8px;
+  justify-content: flex-start;
+  gap: 10px;
   color: var(--ink);
   font-weight: 600;
+  text-align: left;
+}
+
+.mc-check input[type="checkbox"] {
+  -webkit-appearance: none;
+  appearance: none;
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: 2px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--paper-raised);
+  cursor: pointer;
+  display: grid;
+  place-content: center;
+}
+
+.mc-check input[type="checkbox"]:hover {
+  border-color: #B9531F;
+}
+
+.mc-check input[type="checkbox"]:checked {
+  background: #B9531F;
+  border-color: #B9531F;
+}
+
+.mc-check input[type="checkbox"]:checked::after {
+  content: "";
+  width: 11px;
+  height: 6px;
+  margin-top: -2px;
+  border-left: 2.5px solid #FFFFFF;
+  border-bottom: 2.5px solid #FFFFFF;
+  transform: rotate(-45deg);
+}
+
+.mc-check input[type="checkbox"]:focus-visible {
+  outline: 2px solid #B9531F;
+  outline-offset: 2px;
+}
+
+.mc-check input[type="checkbox"]:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* Settings layout rhythm (10 Dec 2026): the panel is a grid with a steady
+   28px between sections; a heading sits 8px above its text, a label 8px
+   above its input, and grouped fields (heading + lead, checkbox + note,
+   label + its button) keep their own tight 8–12px gap. */
+.mc-settings {
+  display: grid;
+  gap: 28px;
+  align-content: start;
+}
+
+.mc-settings > * {
+  margin: 0;
+}
+
+.mc-settings-head,
+.mc-check-group {
+  display: grid;
+  gap: 8px;
+  align-content: start;
+}
+
+.mc-field-group {
+  display: grid;
+  gap: 12px;
+  align-content: start;
+}
+
+.mc-settings .mc-panel h2,
+.mc-settings h2 {
+  margin: 0;
+}
+
+.mc-vault {
+  display: grid;
+  gap: 16px;
+  align-content: start;
+}
+
+.mc-vault > * {
+  margin: 0;
+}
+
+.mc-vault h3 {
+  margin: 0;
+}
+
+.mc-vault .mc-form {
+  margin-bottom: 0;
+}
+
+.mc-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.mc-actions .mc-text {
+  padding: 12px 4px;
+}
+
+/* "More" as a proper list, not inline links running together. */
+.mc-more {
+  display: grid;
+  gap: 12px;
+  align-content: start;
+}
+
+.mc-more h3 {
+  margin: 0;
+}
+
+.mc-more-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+}
+
+.mc-more-list li {
+  border-bottom: 1px solid var(--line);
+}
+
+.mc-more-list li:last-child {
+  border-bottom: 0;
+}
+
+.mc-more-list a {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 2px;
+  text-decoration: none;
+  font-weight: 600;
+}
+
+.mc-more-chev {
+  color: var(--ink-soft);
+  font-size: 1.2rem;
+  line-height: 1;
+}
+
+.mc-more .mc-muted {
+  margin: 0;
 }
 
 .mc-scopes {
@@ -1857,10 +2022,20 @@ html[data-theme="light"] .pos-keys button:active { background: #B9531F; color: #
   padding-top: 16px;
 }
 
+/* Inside the Settings grid the 28px panel gap is the spacing — no extra
+   top margin, and the heading gap comes from the grid, not a margin. */
+.mc-settings .mc-more {
+  margin-top: 0;
+}
+
 .mc-more h3 {
   font-family: "Fraunces", Georgia, serif;
   font-size: 1.15rem;
   margin: 0 0 8px;
+}
+
+.mc-settings .mc-more h3 {
+  margin: 0;
 }
 
 @media (max-width: 760px) {
