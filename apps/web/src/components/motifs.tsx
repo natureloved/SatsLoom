@@ -37,6 +37,27 @@ export function LoomHero() {
   );
 }
 
+/** Warm v2 (10 Dec 2026): three strands — customer, loom, vault — in
+    terracotta, sage and Bitcoin amber. Purely decorative. */
+export function WovenStrands() {
+  return (
+    <svg className="lp-strands" viewBox="0 0 520 150" role="img" aria-label="Three threads weaving from the customer, through the loom, into the vault">
+      <g fill="none" strokeWidth="2">
+        <path d="M10 20 C 140 20, 200 75, 260 75 S 400 130, 510 130" stroke="#B9531F" />
+        <path d="M10 75 C 140 75, 200 75, 260 75 S 400 75, 510 75" stroke="#5B8A72" />
+        <path d="M10 130 C 140 130, 200 75, 260 75 S 400 20, 510 20" stroke="#F7931A" />
+      </g>
+      <g fontFamily="DM Mono, monospace" fontSize="10" fill="#7A6753">
+        <text x="10" y="12">CUSTOMER</text>
+        <text x="225" y="68">LOOM</text>
+        <text x="430" y="145">VAULT</text>
+      </g>
+      <circle cx="260" cy="75" r="10" fill="#B9531F" />
+      <circle cx="260" cy="75" r="4" fill="#FBF6EF" />
+    </svg>
+  );
+}
+
 export function ThreadEmpty() {
   return (
     <svg className="thread-empty" viewBox="0 0 180 76" aria-hidden="true">

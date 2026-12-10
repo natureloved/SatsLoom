@@ -17,8 +17,8 @@ export type Theme = "dark" | "light";
 const STORAGE_KEY = "satsloom-theme";
 
 function readInitialTheme(): Theme {
-  if (typeof document === "undefined") return "dark";
-  return document.documentElement.dataset.theme === "light" ? "light" : "dark";
+  if (typeof document === "undefined") return "light";
+  return document.documentElement.dataset.theme === "dark" ? "dark" : "light";
 }
 
 export function useTheme() {
@@ -35,22 +35,9 @@ export function useTheme() {
     }
   }, [theme]);
 
-  // Follow the OS preference while the user has not made an explicit choice, so switching the
-  // system to light changes the site without a manual toggle.
-  useEffect(() => {
-    let explicit = false;
-    try {
-      explicit = window.localStorage.getItem(STORAGE_KEY) !== null;
-    } catch {
-      explicit = false;
-    }
-    if (explicit) return;
-    const query = window.matchMedia?.("(prefers-color-scheme: light)");
-    if (!query) return;
-    const onChange = (event: MediaQueryListEvent) => setTheme(event.matches ? "light" : "dark");
-    query.addEventListener?.("change", onChange);
-    return () => query.removeEventListener?.("change", onChange);
-  }, []);
+  // Warm (light) is the default since 10 Dec 2026. The OS preference no longer
+  // overrides it: an explicit choice is the only thing that switches themes,
+  // so first-time visitors always land on Warm.
 
   const toggle = useCallback(() => {
     setTheme((current) => (current === "dark" ? "light" : "dark"));

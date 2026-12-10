@@ -1,0 +1,100 @@
+# SatsLoom design — Warm direction (DRAFT)
+
+> **Status: APPLIED 10 Dec 2026.** Warm v2 was applied to the live site on the
+> user's go-ahead in the UX Design chat ("Yes let's implement this then I'll
+> check it on the live website", 10 Dec 17:47 WAT) and pushed to main.
+> `apps/web/src/style.css` light block and `apps/web/src/loom.css` now carry
+> the exact Warm tokens; Warm (light) is the default theme, dark stays
+> available via the toggle.
+>
+> **Conflict to reconcile:** this supersedes the indigo-orange loom restyle
+> locked in `apps/web/DESIGN.md` (9 Dec 2026, PR #6) — that file still
+> describes indigo cloth / Bricolage Grotesque / orange actions and is now
+> stale. It was left untouched here; the team should update or retire it.
+
+## Decision record
+
+- 9 Dec 2026 ~21:27 WAT, UX Design chat: after seeing image samples of six
+  presets, the user chose **Warm** — "I'm going with this but we still need
+  to work on it more."
+- 9 Dec 2026 ~21:30 WAT: a Warm sample was shown (cream background, white
+  cards, terracotta actions, Fraunces headline, sage Paid states, dark x402
+  panel inside). The user was asked what to change, or to say go so this
+  could be locked in a `design.md` and applied.
+- 10 Dec 2026 17:47 WAT: the user approved the Warm v2 sample ("Yes let's
+  implement this then I'll check it on the live website"). Applied the same
+  day: Warm tokens as the light theme and the default, Fraunces / DM Sans /
+  DM Mono, hero "Money, woven live.", proof strip, woven strands, demo
+  checkout card, dark vault card (real vault data only), route strands,
+  friendly empty states. Pushed to main; see commit message for the hash.
+
+## Warm tokens (exact, from design-presets)
+
+Source: `~/workspace/custom-skills/design-presets/presets/presets.css`,
+`[data-preset="warm"]`. Copy exactly; never approximate.
+
+| Token | Value |
+| --- | --- |
+| `--bg` | `#fbf6ef` (cream) |
+| `--surface` | `#ffffff` |
+| `--surface-2` | `#f5ece0` |
+| `--border` | `#ecdfcf` |
+| `--border-strong` | `#dccab4` |
+| `--text` | `#2b2118` |
+| `--muted` | `#7a6753` |
+| `--accent` (terracotta) | `#b9531f` |
+| `--accent-ink` | `#ffffff` |
+| `--accent-2` (sage) | `#5b8a72` |
+| `--danger` | `#c2410c` |
+| `--warning` | `#ca8a04` |
+| `--success` | `#4d7c5f` |
+| `--font-display` | `"Fraunces", system-ui, sans-serif` |
+| `--font-body` | `"DM Sans", system-ui, sans-serif` |
+| `--font-mono` | `"DM Mono", ui-monospace, monospace` |
+| `--radius-sm / --radius / --radius-lg` | `10px / 16px / 24px` |
+| `--shadow` | `0 1px 2px rgba(80,50,20,.06), 0 10px 30px rgba(80,50,20,.08)` |
+| `--h1` | `clamp(40px, 5.5vw, 64px)`, weight 600, line-height 1.1 |
+
+## SatsLoom adaptations (agreed in the 9 Dec discussion)
+
+1. **Terracotta stays the action colour.** Do not swap it for Bitcoin orange —
+   that kills the look.
+2. **Bitcoin amber only where money is live.** Amber `#F7931A` (current
+   `--amber`) is reserved for the amount, the Paid state and the live dot.
+   Sage `#5b8a72` is the Paid / settled colour.
+3. **A loom signature, or Warm is just generic cream.** Thin woven thread
+   lines as dividers (not a grid backdrop); the route visualizer drawn as
+   woven strands, not a generic diagram; hero headline in Fraunces with one
+   word highlighted in terracotta, e.g. *"Weave sats into sales."*; Lucide
+   icons in tinted sage/cream circles, no emoji.
+4. **Dark panels inside warm.** The x402 terminal, Route Lab and telemetry
+   cannot go cream — they would lose credibility. Keep them as dark inset
+   panels inside the warm page (current dark tokens: ink `#0C0A06`,
+   panel `#161209`, text `#EFE7D3`). Warm outside, dark where the tech lives.
+5. **Redesign in this order, not everything at once:** landing hero first,
+   then the merchant dashboard (white cards on cream, 28–32px padding,
+   friendly empty states such as "Nothing here yet — create your first
+   invoice"), then the checkout modal (big Fraunces amount, QR on white,
+   pill copy button, sage Paid state).
+
+## Sample facts used in the 9 Dec Warm sample
+
+- 5,000-sat demo invoice, fee 1 sat, settled in about 6 seconds; Lightning +
+  Tachi as the rails; preimage-verified credit. Real product copy.
+- "12,400 sats settled today" in the sample is **sample data, not real** —
+  replace with live data before any public use.
+
+## Still open — needs the user's call
+
+- Headline wording, thread-divider treatment, checkout-card details.
+- Whether the dark theme stays available as an option, or Warm replaces it.
+- Go-ahead to lock this as `design.md` and apply it to the real site.
+
+## Files this would touch when approved
+
+- `apps/web/src/style.css` — theme tokens (new Warm block; dark stays for
+  the inset panels).
+- `apps/web/src/components/` — `RouteVisualizer.tsx` (woven strands),
+  `SatsLoomDashboard.tsx`, checkout modals (`QRCodeModal.tsx`,
+  `LiveSignetCheckout.tsx`, `PayInstantCheckout.tsx`, `PayVaultCheckout.tsx`).
+- No contract, SDK, tunnel or deployment change is part of this work.

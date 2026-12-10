@@ -32,36 +32,40 @@
   --avatar-b: #21180A;
   --glow-a: rgba(247, 147, 26, 0.09);
   --glow-b: rgba(247, 147, 26, 0.05);
-  --disp: "Bricolage Grotesque", sans-serif;
-  --body: "Source Sans 3", sans-serif;
-  --mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  --disp: "Fraunces", Georgia, serif;
+  --body: "DM Sans", system-ui, sans-serif;
+  --mono: "DM Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
 }
 
-/* Light theme: same accent hues, re-grounded so contrast holds. Amber is darkened rather than
-   kept at mainnet-orange because #F7931A on near-white reads as low-contrast text. */
+/* Light theme: Warm (10 Dec 2026) — exact design-presets warm tokens.
+   Terracotta is the action colour; Bitcoin amber is reserved for live money
+   and is darkened as text (#935000) because #F7931A on cream fails AA. */
 html[data-theme="light"] {
   color-scheme: light;
-  --ink: #FBF7EE;
-  --ink2: #F5EFE2;
+  --ink: #FBF6EF;
+  --ink2: #F5ECE0;
   --panel: #FFFFFF;
-  --panel2: #F7F2E7;
-  --line: #E3D9C4;
-  --line-soft: rgba(196, 106, 0, 0.18);
-  --txt: #17130A;
-  --muted: #6B5F49;
+  --panel2: #F5ECE0;
+  --line: #ECDFCF;
+  --line-soft: rgba(185, 83, 31, 0.18);
+  --txt: #2B2118;
+  --muted: #7A6753;
+  --terra: #B9531F;
+  --sage: #5B8A72;
   /* Micro-labels sit at 9-10.5px, so they need the full 4.5:1 rather than the 3:1 large-text tier. */
   --faint: #6E6552;
   /* Amber is the accent/link colour. It must clear 4.5:1 on the lightest panel (#F7F2E7), not
      just on white, or panel-body text and links silently fail AA. */
   --amber: #935000;
   --gold: #7E3D00;
-  /* Buttons use the mainnet-orange fill with near-black text (8.5:1), kept separate from --amber
-     which must stay dark for AA on panels. */
-  --amber-btn: #F7931A;
-  /* 4.5:1 on the lightest panel #F5EFE2, not just white. */
-  --settled: #456E13;
-  --alert: #C22F1B;
-  --shadow: 0 6px 24px rgba(60, 42, 12, 0.08);
+  /* Buttons use the terracotta fill with white text (4.6:1 on #B9531F), kept separate from
+     --amber which must stay dark for AA on panels. */
+  --amber-btn: #B9531F;
+  /* Sage is the Paid / settled colour in Warm. */
+  --settled: #4D7C5F;
+  --alert: #C2410C;
+  --warning: #CA8A04;
+  --shadow: 0 1px 2px rgba(80, 50, 20, 0.06), 0 10px 30px rgba(80, 50, 20, 0.08);
   --grid-a: rgba(23, 19, 10, 0.03);
   --grid-b: rgba(23, 19, 10, 0.015);
   --track: #E0D4BC;
@@ -7395,15 +7399,16 @@ html[data-theme="light"] .node-status-btn {
 }
 html[data-theme="light"] .primary-btn,
 html[data-theme="light"] .btn-primary {
-  color: #1A1206;
+  color: #FFFFFF;
   background: var(--amber-btn);
   border-color: var(--amber-btn);
-  box-shadow: 0 2px 6px rgba(247, 147, 26, 0.25);
+  border-radius: 999px;
+  box-shadow: 0 2px 6px rgba(185, 83, 31, 0.25);
 }
 html[data-theme="light"] .primary-btn:hover,
 html[data-theme="light"] .btn-primary:hover {
-  background: #FFB648;
-  border-color: #FFB648;
+  background: #9E4718;
+  border-color: #9E4718;
 }
 
 /* ============ CARDS, TABLES & SUBVIEWS ============ */
@@ -7506,3 +7511,26 @@ html[data-theme="light"] .code-panel pre {
   border-bottom: 1px solid var(--line);
 }
 .lab-banner a { color: var(--amber); }
+
+/* ============ WARM v2 overrides (10 Dec 2026, light theme only) ============ */
+/* Terracotta buttons keep white text in Warm; dark theme is untouched. */
+html[data-theme="light"] .nav-cta,
+html[data-theme="light"] .btn.primary,
+html[data-theme="light"] .step-num {
+  color: #FFFFFF;
+}
+/* Checkout modal: big Fraunces amount, pill actions. */
+html[data-theme="light"] .checkout-modal .amount-number {
+  font-family: var(--disp);
+  font-weight: 600;
+}
+html[data-theme="light"] .checkout-modal .copy-btn,
+html[data-theme="light"] .checkout-modal .btn-pay-simulate {
+  border-radius: 999px;
+}
+/* Route visualizer: woven strands — Lightning terracotta, Tachi vault sage,
+   on-chain exit tan. The fill class is set from the route source. */
+.route-strand { height: 8px; border-radius: 999px; }
+.route-strand-lightning { background: #B9531F; }
+.route-strand-tachi { background: #5B8A72; }
+.route-strand-onchain { background: #DCCAB4; }

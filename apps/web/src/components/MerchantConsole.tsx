@@ -246,7 +246,12 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
       <div className="loom-main" id="console-main">
       <header className="mc-top">
         <strong className="mc-store">{store}</strong>
-        <ThemeToggle theme={theme} onToggle={toggle} />
+        <span style={{ display: "inline-flex", alignItems: "center", gap: 10 }}>
+          {vault?.custody === "merchant" && (
+            <span className="mc-wallet-pill">Wallet connected · signet</span>
+          )}
+          <ThemeToggle theme={theme} onToggle={toggle} />
+        </span>
       </header>
       {settings.sandbox && <p className="mc-banner">Test mode. No bitcoin moves.</p>}
 
@@ -282,12 +287,45 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
               <small>{overview?.settledCount ?? 0} settled · {overview?.pendingCount ?? 0} open</small>
             </div>
           </section>
+          {(vault?.xOnlyKey || vault?.vaultAddress) && (
+            <section className="mc-vault-card" aria-label="Your Tachi vault">
+              <h2>Your Tachi vault</h2>
+              {vault?.spendableSats != null && (
+                <p className="mc-vault-balance">
+                  {formatSats(vault.spendableSats)} <small>sats · signet</small>
+                </p>
+              )}
+              <p>Settled invoices land here. Exit any time — the vault key is yours.</p>
+              {vault?.xOnlyKey && (
+                <div className="mc-vault-row">
+                  <span>vault key</span>
+                  <b>
+                    x-only · {vault.xOnlyKey.slice(0, 6)}…{vault.xOnlyKey.slice(-4)}
+                  </b>
+                </div>
+              )}
+              {vault?.vaultAddress && (
+                <div className="mc-vault-row">
+                  <span>vault address</span>
+                  <b>
+                    {vault.vaultAddress.slice(0, 10)}…{vault.vaultAddress.slice(-6)}
+                  </b>
+                </div>
+              )}
+              {vault?.custodyLabel && (
+                <div className="mc-vault-row">
+                  <span>custody</span>
+                  <b>{vault.custodyLabel}</b>
+                </div>
+              )}
+            </section>
+          )}
           <section className="mc-panel">
             <div className="mc-panel-head">
               <h2>Recent invoices</h2>
               <span className="mc-links"><a href="#pos">Point of sale</a><a href="#invoices">View all</a></span>
             </div>
-            <InvoiceTable rows={recent} onOpen={openDetail} empty="No invoices yet." fresh={fresh} />
+            <InvoiceTable rows={recent} onOpen={openDetail} empty="Nothing here yet — create your first invoice." fresh={fresh} />
           </section>
         </main>
       )}
@@ -324,7 +362,7 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
                   {FILTERS.map((item) => <option key={item.label} value={item.value}>{item.label}</option>)}
                 </select>
               </div>
-              <InvoiceTable rows={invoices} onOpen={openDetail} empty="No invoices match." fresh={fresh} />
+              <InvoiceTable rows={invoices} onOpen={openDetail} empty="Nothing matches — try a different search." fresh={fresh} />
             </section>
           )}
           {detail && (
