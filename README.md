@@ -103,7 +103,7 @@ This is deliberate and stays visible. The simulation and live paths run side by 
 
 ## Merchant console
 
-The site opens on a short landing page. **Open merchant console** goes to the store: Dashboard, Invoices, Payment links, Payouts, and Settings. Point of sale and API keys sit one click off that bar, so the bar stays short. A new invoice returns a checkout link `#checkout/<invoiceId>/<checkoutToken>` and a QR code. The customer page shows the store name, the amount in the store currency and in sats, a QR, a countdown, and Pay. Status updates over the invoice SSE stream. A paid invoice shows a receipt and can send the customer back to `redirectUrl`. Route lab, x402, and telemetry are under `#lab`, not in the store.
+The site opens on a short landing page. **Open the demo store** goes to the merchant console: Dashboard, Invoices, Payment links, Payouts, Settings, and API keys. **Try checkout** opens the example café. Point of sale sits on the console rail and on the landing page. A new invoice returns a checkout link `#checkout/<invoiceId>/<checkoutToken>` and a QR code. The customer page shows the store name, the amount in the store currency and in sats, a QR, a countdown, and Pay. Status updates over the invoice SSE stream. A paid invoice shows a receipt and can send the customer back to `redirectUrl`. Route lab, x402, and telemetry are under `#lab`, not in the store.
 
 Prices can be sats, US dollars, or Nigerian naira. A fiat invoice is converted once, from a public Bitcoin price (CoinGecko, then mempool.space). If both are down, a stand-in rate is used and the checkout says so. That rate stays on the invoice.
 

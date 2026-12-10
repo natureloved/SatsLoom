@@ -7,8 +7,8 @@ Set `SATSLOOM_STORE_NAME="Acme Coffee"` before starting the API.
 ## 0. Open the store (20 seconds)
 
 1. `npm ci`, then `npm run dev`.
-2. Open `http://localhost:5174`. The page is one headline and **Open merchant console**.
-3. The console is Dashboard, Invoices, Payment links, Payouts, and Settings. Leave the operator token empty. Customers are not asked for it.
+2. Open `http://localhost:5174`. The page is one headline, **Open the demo store**, and **Try checkout**.
+3. The console is Dashboard, Invoices, Payment links, Payouts, Settings, and API keys. Leave the operator token empty. Customers are not asked for it.
 
 ## 1. Merchant creates Order #1042 (45 seconds)
 

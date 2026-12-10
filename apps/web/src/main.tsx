@@ -8,6 +8,7 @@ import { PayLinkPage } from "./components/PayLinkPage";
 import { PointOfSale } from "./components/PointOfSale";
 import { consoleSection, viewFromHash } from "./lib/routes";
 import "./style.css";
+import "./loom.css";
 
 export function App() {
   const [hash, setHash] = useState(() => window.location.hash);

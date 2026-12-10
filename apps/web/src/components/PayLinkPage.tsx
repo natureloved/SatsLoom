@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { apiFetch } from "../lib/api";
 import { formatFiat, formatSats } from "../lib/payment-label";
 import { payLinkId } from "../lib/routes";
+import { Logo } from "./Logo";
 
 type LinkView = {
   id: string;
@@ -75,12 +76,15 @@ export function PayLinkPage() {
     : null;
 
   return (
-    <div className="co-page">
+    <div className="loom co-page">
       <main className="co-card">
         {error && <p className="co-error" role="alert">{error}</p>}
         {link && (
           <>
-            <p className="co-store">{link.storeName || "SatsLoom"}</p>
+            <div className="co-brandline">
+              <Logo size={28} />
+              <p className="co-store">{link.storeName || "SatsLoom"}</p>
+            </div>
             {link.sandbox && <p className="co-test">Test payment. No bitcoin moves.</p>}
             <h1 className="co-title">{link.title}</h1>
             {link.note && <p className="co-memo">{link.note}</p>}
