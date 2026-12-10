@@ -1,47 +1,34 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { generateMnemonic } from "@tachibtc/taurus-wallet-aggregator";
-import { TachiSdkAdapter, type TachiAdapter } from "@satsloom/tachi-adapter";
+import { xOnlyKeyToP2trAddress, TachiSdkAdapter, type TachiAdapter } from "@satsloom/tachi-adapter";
 import { satsloomDataDir } from "./data-dir.ts";
 import { scheduleDurableSync } from "./durable-sync.ts";
 
 /**
- * The merchant's Tachi vault: one persistent vault for the demo merchant
- * (`merchant-demo`), created once from the live quorum and reused for every
- * pay-to-vault invoice and every instant payment.
+ * The merchant's receiving key.
  *
- * This is the other half of the pay-to-vault model. A customer pays an invoice
- * by depositing L1 BTC (signet) straight into this vault's P2TR address — a
- * plain Bitcoin transaction the customer's wallet signs alone, so no 5-of-7
- * quorum cosign is involved — and the API watches the address, registers the
- * deposit as a VTXO (TxVaultOpen), and marks the invoice paid. The merchant's
- * funds live in Tachi as VTXOs; they can be exited unilaterally later.
+ * Non-custodial by default: the merchant connects an x-only public key, or
+ * creates one in the browser. This process stores that public key and the
+ * P2TR address derived from it. The mnemonic never arrives here.
  *
- * What this is NOT: a Tachi transfer to a third party. Nothing here moves a
- * VTXO between owners. The instant-payment flow (Tachi transfers paying the
- * merchant's x-only key) is the part that moves VTXOs — and since the
- * 2026-11-30 fix it needs no quorum either: the merchant's payment VTXO is
- * owned by the merchant's own x-only key, so the merchant can re-spend it
- * with their own signature. The old claim that onward spend needs the
- * quorum cosign or the CSV exit was wrong — the Tachi team corrected it on
- * 2026-11-30, and the stranded VTXOs the old model minted (payments sent
- * to this vault's P2TR address) are unrecoverable.
+ * The older server-held vault remains as an explicit demo. Its mnemonic is
+ * still written to a mode-600 file, signet only, and the console labels it
+ * "Demo vault (SatsLoom holds keys, signet only)". Pay-to-vault registration
+ * signs a TxDeposit with that key, so it stays on the demo vault.
  *
- * Persistence mirrors the fund jobs: the record (including its mnemonic) is
- * written to a mode-600 file the moment the vault is created, and re-read on
- * server start, so a restart resumes the merchant instead of stranding its
- * vault. Same trade-off as the fund jobs (recoverability over memory-only
- * secrecy), only acceptable for disposable signet-only vaults, never for
- * mainnet funds. The mnemonic never appears in logs, API responses, or the
- * public vault record — only in that locked file.
- *
- * The record also tracks which deposit txids have already been settled
- * (`consumedDepositTxids`). A deposit's L1 output stays unspent after
- * registration, so without this list a later invoice of the same amount would
- * re-match the same deposit and be credited twice.
+ * Instant payments pay whichever key is active. A merchant-held key does not
+ * need a loaded signer — the customer vault pays the public key.
  */
 
 export const MERCHANT_ID = "merchant-demo";
+
+export const MERCHANT_HOLDS_KEYS_LABEL = "You hold your keys";
+export const DEMO_VAULT_LABEL = "Demo vault (SatsLoom holds keys, signet only)";
+
+/** Why pay-to-vault cannot run against a key this process does not hold. */
+export const PAY_VAULT_REQUIRES_DEMO =
+  "Pay-to-vault is only on the demo vault (SatsLoom holds keys, signet only). Registering the deposit needs a signature from the vault key, and this service does not hold yours. Instant pay sends to your public key.";
 
 /** Env override for the vault file (tests point it at a temp dir). */
 export const TACHI_MERCHANT_VAULT_FILE_ENV = "SATSLOOM_TACHI_MERCHANT_VAULT_FILE";
@@ -50,28 +37,53 @@ export function tachiMerchantVaultFile(): string {
   return process.env[TACHI_MERCHANT_VAULT_FILE_ENV] ?? resolve(satsloomDataDir(), "tachi-merchant-vault.json");
 }
 
+export type MerchantCustody = "merchant" | "server";
+
 export type MerchantVault = {
   merchantId: string;
-  vaultAddress: string;
-  /** The vault's own P2WPKH funding wallet. Unused for receiving: deposits go to the P2TR. */
+  custody: MerchantCustody;
+  /** 64 hex chars. Empty only for a demo vault whose adapter could not report one. */
+  xOnlyKey: string;
+  /** P2TR whose output key is the x-only key. Instant payments land here. */
+  keyAddress: string;
+  /** Script-path vault P2TR. Set for the demo vault. Null when the merchant holds the key. */
+  vaultAddress: string | null;
   fundingAddress: string | null;
   network: string;
   explorerUrl: string;
+  custodyLabel: string;
   createdAt: string;
   updatedAt: string;
 };
 
-/** Everything the API returns for the merchant vault. No mnemonic, ever. */
+/** Everything the API returns. No mnemonic, ever. */
 export function publicMerchantVault(vault: MerchantVault): MerchantVault {
   return { ...vault };
 }
 
+type MerchantKeyRecord = {
+  xOnlyKey: string;
+  keyAddress: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
 type PersistedMerchantVault = {
-  version: 1;
+  version: 1 | 2;
   vault: MerchantVault;
   mnemonic: string | null;
   vaultId: string | null;
   consumedDepositTxids: string[];
+  active?: MerchantCustody;
+  merchantKey?: MerchantKeyRecord | null;
+  /** Script vault, kept when a merchant-held key is the one being paid. */
+  demo?: {
+    vaultAddress: string;
+    fundingAddress: string | null;
+    network: string;
+    xOnlyKey: string;
+    createdAt: string;
+  } | null;
 };
 
 type AdapterFactory = () => TachiAdapter;
@@ -84,16 +96,105 @@ export function setTachiMerchantVaultAdapterFactory(factory: AdapterFactory | nu
 
 type VaultRuntime = { adapter: TachiAdapter; vaultId: string; mnemonic: string };
 
-let entry: { vault: MerchantVault; runtime: VaultRuntime | null; mnemonic: string | null; consumedDepositTxids: string[] } | null = null;
+type DemoSnapshot = {
+  vaultAddress: string;
+  fundingAddress: string | null;
+  network: string;
+  xOnlyKey: string;
+  createdAt: string;
+};
+
+type Entry = {
+  active: MerchantCustody;
+  vault: MerchantVault;
+  /** Demo vault signer. Null when the merchant holds the only key. */
+  runtime: VaultRuntime | null;
+  mnemonic: string | null;
+  merchantKey: MerchantKeyRecord | null;
+  demo: DemoSnapshot | null;
+  consumedDepositTxids: string[];
+};
+
+let entry: Entry | null = null;
+
+function vaultNetwork(): "signet" | "regtest" {
+  return process.env.TACHI_NETWORK?.trim() === "regtest" ? "regtest" : "signet";
+}
+
+function labelFor(custody: MerchantCustody): string {
+  return custody === "merchant" ? MERCHANT_HOLDS_KEYS_LABEL : DEMO_VAULT_LABEL;
+}
+
+function keyAddressFor(xOnlyKey: string): string {
+  if (!/^[0-9a-f]{64}$/i.test(xOnlyKey)) return "";
+  try {
+    return xOnlyKeyToP2trAddress(xOnlyKey, vaultNetwork());
+  } catch {
+    return "";
+  }
+}
+
+function readXOnlyKey(adapter: TachiAdapter, vaultId: string): string {
+  if (typeof adapter.getVaultXOnlyKey !== "function") return "";
+  try {
+    const key = adapter.getVaultXOnlyKey(vaultId);
+    return /^[0-9a-f]{64}$/i.test(key) ? key.toLowerCase() : "";
+  } catch {
+    return "";
+  }
+}
+
+function merchantView(key: MerchantKeyRecord, previous?: MerchantVault): MerchantVault {
+  const now = new Date().toISOString();
+  return {
+    merchantId: MERCHANT_ID,
+    custody: "merchant",
+    xOnlyKey: key.xOnlyKey,
+    keyAddress: key.keyAddress,
+    vaultAddress: null,
+    fundingAddress: null,
+    network: vaultNetwork(),
+    explorerUrl: "https://signet.tachibtcscan.com",
+    custodyLabel: MERCHANT_HOLDS_KEYS_LABEL,
+    createdAt: previous?.custody === "merchant" ? previous.createdAt : key.createdAt,
+    updatedAt: now,
+  };
+}
+
+function serverView(input: {
+  vaultAddress: string;
+  fundingAddress: string | null;
+  network: string;
+  xOnlyKey: string;
+  createdAt: string;
+  updatedAt: string;
+}): MerchantVault {
+  return {
+    merchantId: MERCHANT_ID,
+    custody: "server",
+    xOnlyKey: input.xOnlyKey,
+    keyAddress: keyAddressFor(input.xOnlyKey),
+    vaultAddress: input.vaultAddress,
+    fundingAddress: input.fundingAddress,
+    network: input.network,
+    explorerUrl: "https://signet.tachibtcscan.com",
+    custodyLabel: DEMO_VAULT_LABEL,
+    createdAt: input.createdAt,
+    updatedAt: input.updatedAt,
+  };
+}
 
 function persist(required: boolean): void {
   if (!entry) return;
   const record: PersistedMerchantVault = {
-    version: 1,
+    version: entry.merchantKey ? 2 : 1,
+    active: entry.active,
     vault: entry.vault,
     mnemonic: entry.mnemonic,
     vaultId: entry.runtime?.vaultId ?? null,
     consumedDepositTxids: entry.consumedDepositTxids,
+    merchantKey: entry.merchantKey,
+    demo: entry.demo,
   };
   const file = tachiMerchantVaultFile();
   try {
@@ -120,9 +221,31 @@ export function getMerchantVault(): MerchantVault | null {
   return entry ? publicMerchantVault(entry.vault) : null;
 }
 
-/** Adapter + vault id the pay-to-vault runner needs. Null until the vault exists. */
+/**
+ * The key instant payments pay. Merchant-held keys do not need a signer.
+ * A demo vault falls back to the loaded adapter when the file predates the
+ * stored public key.
+ */
+export function getMerchantReceivingKey(): { xOnlyKey: string; address: string } | null {
+  if (!entry) return null;
+  if (entry.active === "merchant" && entry.merchantKey) {
+    return { xOnlyKey: entry.merchantKey.xOnlyKey, address: entry.merchantKey.keyAddress };
+  }
+  const stored = entry.vault.xOnlyKey;
+  if (/^[0-9a-f]{64}$/i.test(stored)) {
+    return { xOnlyKey: stored.toLowerCase(), address: entry.vault.keyAddress || entry.vault.vaultAddress || "" };
+  }
+  if (entry.runtime) {
+    const key = readXOnlyKey(entry.runtime.adapter, entry.runtime.vaultId);
+    if (key) return { xOnlyKey: key, address: entry.vault.vaultAddress ?? "" };
+  }
+  return null;
+}
+
+/** Adapter + vault id for the demo vault. Null when the merchant holds the key, or the demo vault was never created. */
 export function getMerchantVaultRuntime(): { adapter: TachiAdapter; vaultId: string } | null {
-  return entry?.runtime ? { adapter: entry.runtime.adapter, vaultId: entry.runtime.vaultId } : null;
+  if (entry?.active !== "server") return null;
+  return entry.runtime ? { adapter: entry.runtime.adapter, vaultId: entry.runtime.vaultId } : null;
 }
 
 export function isDepositConsumed(txid: string): boolean {
@@ -145,41 +268,125 @@ export function markDepositConsumed(txid: string): void {
 }
 
 /**
- * Creates the merchant vault if it does not exist yet, and returns it. The
- * mnemonic must be on disk before the address is ever shown: a crash after
- * this point must not strand the vault. Fail outright if the record cannot
- * be written.
+ * Stores a merchant-supplied x-only key and makes it the active receiving
+ * key. The mnemonic is not accepted. A previously created demo vault stays
+ * on disk so it can be selected again.
  */
-export async function ensureMerchantVault(): Promise<MerchantVault> {
-  if (entry) return publicMerchantVault(entry.vault);
-  const adapter = adapterFactory();
-  const mnemonic = generateMnemonic();
-  const vault = await adapter.createVault({ mnemonic });
+export function connectMerchantPublicKey(xOnlyKey: string): MerchantVault {
+  const key = xOnlyKey.trim().toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(key)) {
+    throw new Error("Paste the 64-character x-only public key from your Tachi vault.");
+  }
+  let keyAddress: string;
+  try {
+    keyAddress = xOnlyKeyToP2trAddress(key, vaultNetwork());
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new Error(`That is not a Tachi vault public key. ${detail}`);
+  }
   const now = new Date().toISOString();
-  entry = {
-    vault: {
-      merchantId: MERCHANT_ID,
-      vaultAddress: vault.address,
-      fundingAddress: adapter.getFundingAddress(vault.id),
-      network: adapter.network,
-      explorerUrl: "https://signet.tachibtcscan.com",
-      createdAt: now,
-      updatedAt: now,
-    },
-    runtime: { adapter, vaultId: vault.id, mnemonic },
-    mnemonic,
-    consumedDepositTxids: [],
+  const merchantKey: MerchantKeyRecord = {
+    xOnlyKey: key,
+    keyAddress,
+    createdAt: entry?.merchantKey?.xOnlyKey === key ? entry.merchantKey.createdAt : now,
+    updatedAt: now,
   };
+  if (!entry) {
+    entry = {
+      active: "merchant",
+      vault: merchantView(merchantKey),
+      runtime: null,
+      mnemonic: null,
+      merchantKey,
+      demo: null,
+      consumedDepositTxids: [],
+    };
+  } else {
+    if (entry.active === "server" && entry.vault.vaultAddress) {
+      entry.demo = {
+        vaultAddress: entry.vault.vaultAddress,
+        fundingAddress: entry.vault.fundingAddress,
+        network: entry.vault.network,
+        xOnlyKey: entry.vault.xOnlyKey,
+        createdAt: entry.vault.createdAt,
+      };
+    }
+    entry.active = "merchant";
+    entry.merchantKey = merchantKey;
+    entry.vault = merchantView(merchantKey, entry.vault);
+  }
   persist(true);
   return publicMerchantVault(entry.vault);
 }
 
 /**
- * Restores the merchant vault from its persisted file after a restart, and
- * re-derives the vault from the stored mnemonic so the adapter can scan and
- * register against it. The derivation is deterministic (same mnemonic + same
- * quorum = same P2TR), so a mismatch means the record does not belong to this
- * vault. Returns the public vault, or null when no vault was ever created.
+ * Creates the demo vault if it does not exist yet, and selects it. The
+ * mnemonic must be on disk before the address is ever shown.
+ */
+export async function ensureMerchantVault(): Promise<MerchantVault> {
+  if (entry?.runtime && entry.mnemonic && entry.demo) {
+    entry.active = "server";
+    const xOnlyKey = entry.demo.xOnlyKey || readXOnlyKey(entry.runtime.adapter, entry.runtime.vaultId);
+    entry.vault = serverView({
+      vaultAddress: entry.demo.vaultAddress,
+      fundingAddress: entry.demo.fundingAddress,
+      network: entry.runtime.adapter.network || entry.demo.network,
+      xOnlyKey,
+      createdAt: entry.demo.createdAt,
+      updatedAt: new Date().toISOString(),
+    });
+    entry.demo = {
+      vaultAddress: entry.vault.vaultAddress!,
+      fundingAddress: entry.vault.fundingAddress,
+      network: entry.vault.network,
+      xOnlyKey: entry.vault.xOnlyKey,
+      createdAt: entry.vault.createdAt,
+    };
+    persist(false);
+    return publicMerchantVault(entry.vault);
+  }
+  const adapter = adapterFactory();
+  const mnemonic = generateMnemonic();
+  const vault = await adapter.createVault({ mnemonic });
+  const now = new Date().toISOString();
+  const xOnlyKey = readXOnlyKey(adapter, vault.id);
+  const view = serverView({
+    vaultAddress: vault.address,
+    fundingAddress: adapter.getFundingAddress(vault.id),
+    network: adapter.network,
+    xOnlyKey,
+    createdAt: now,
+    updatedAt: now,
+  });
+  const previous = entry;
+  entry = {
+    active: "server",
+    vault: view,
+    runtime: { adapter, vaultId: vault.id, mnemonic },
+    mnemonic,
+    merchantKey: previous?.merchantKey ?? null,
+    demo: {
+      vaultAddress: view.vaultAddress!,
+      fundingAddress: view.fundingAddress,
+      network: view.network,
+      xOnlyKey: view.xOnlyKey,
+      createdAt: view.createdAt,
+    },
+    consumedDepositTxids: previous?.consumedDepositTxids ?? [],
+  };
+  persist(true);
+  return publicMerchantVault(entry.vault);
+}
+
+function isMerchantVaultShape(value: unknown): value is MerchantVault {
+  if (!value || typeof value !== "object") return false;
+  const vault = value as Partial<MerchantVault>;
+  return typeof vault.merchantId === "string";
+}
+
+/**
+ * Restores the active key after a restart. A demo vault is re-derived from
+ * its mnemonic. A merchant-held key is restored from the public key alone.
  */
 export async function restoreMerchantVault(): Promise<MerchantVault | null> {
   const file = tachiMerchantVaultFile();
@@ -191,16 +398,64 @@ export async function restoreMerchantVault(): Promise<MerchantVault | null> {
     console.error("[tachi-merchant-vault] skipping unreadable merchant vault file:", error instanceof Error ? error.message : String(error));
     return null;
   }
-  if (!record?.vault?.vaultAddress || !record.mnemonic) return null;
-  const adapter = adapterFactory();
-  const vault = await adapter.createVault({ mnemonic: record.mnemonic });
-  if (vault.address !== record.vault.vaultAddress) {
-    throw new Error(`Restored merchant vault address mismatch: derived ${vault.address}, expected ${record.vault.vaultAddress}`);
+  const merchantKey = record.merchantKey?.xOnlyKey ? record.merchantKey : null;
+  let runtime: VaultRuntime | null = null;
+  let serverVault: MerchantVault | null = null;
+  const demoAddress = record.demo?.vaultAddress || (record.active === "merchant" ? null : record.vault?.vaultAddress) || record.vault?.vaultAddress;
+  if (record.mnemonic && demoAddress) {
+    const expected = demoAddress;
+    if (!expected) return merchantKey ? restoreMerchantOnly(record, merchantKey) : null;
+    const adapter = adapterFactory();
+    const vault = await adapter.createVault({ mnemonic: record.mnemonic });
+    if (vault.address !== expected) {
+      throw new Error(`Restored merchant vault address mismatch: derived ${vault.address}, expected ${expected}`);
+    }
+    runtime = { adapter, vaultId: vault.id, mnemonic: record.mnemonic };
+    const xOnlyKey = record.vault.xOnlyKey || readXOnlyKey(adapter, vault.id);
+    serverVault = serverView({
+      vaultAddress: vault.address,
+      fundingAddress: record.demo?.fundingAddress ?? record.vault.fundingAddress ?? adapter.getFundingAddress(vault.id),
+      network: adapter.network || record.demo?.network || record.vault.network,
+      xOnlyKey: record.demo?.xOnlyKey || xOnlyKey,
+      createdAt: record.demo?.createdAt || record.vault.createdAt,
+      updatedAt: record.vault.updatedAt,
+    });
   }
+  const active: MerchantCustody = record.active === "merchant" && merchantKey ? "merchant" : serverVault ? "server" : merchantKey ? "merchant" : "server";
+  if (!serverVault && !merchantKey) return null;
+  if (!isMerchantVaultShape(record.vault) && !merchantKey) return null;
+  const view = active === "merchant" && merchantKey
+    ? merchantView(merchantKey)
+    : serverVault;
+  if (!view) return null;
   entry = {
-    vault: record.vault,
-    runtime: { adapter, vaultId: vault.id, mnemonic: record.mnemonic },
+    active,
+    vault: view,
+    runtime,
     mnemonic: record.mnemonic,
+    merchantKey,
+    demo: serverVault?.vaultAddress
+      ? {
+        vaultAddress: serverVault.vaultAddress,
+        fundingAddress: serverVault.fundingAddress,
+        network: serverVault.network,
+        xOnlyKey: serverVault.xOnlyKey,
+        createdAt: serverVault.createdAt,
+      }
+      : record.demo ?? null,
+    consumedDepositTxids: record.consumedDepositTxids ?? [],
+  };
+  return publicMerchantVault(entry.vault);
+}
+
+function restoreMerchantOnly(record: PersistedMerchantVault, merchantKey: MerchantKeyRecord): MerchantVault {
+  entry = {
+    active: "merchant",
+    vault: merchantView(merchantKey),
+    runtime: null,
+    mnemonic: null,
+    merchantKey,
+    demo: null,
     consumedDepositTxids: record.consumedDepositTxids ?? [],
   };
   return publicMerchantVault(entry.vault);

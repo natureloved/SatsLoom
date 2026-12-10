@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
+  PAY_VAULT_REQUIRES_DEMO,
   ensureMerchantVault,
   getMerchantVault,
   getMerchantVaultRuntime,
@@ -365,6 +366,7 @@ export function startTachiPayVaultPayment(
 ): TachiPayVaultPayment {
   const vault = getMerchantVault();
   if (!vault) throw new Error("No merchant vault exists; create one first (POST /api/tachi/merchant-vault)");
+  if (vault.custody !== "server" || !vault.vaultAddress) throw new Error(PAY_VAULT_REQUIRES_DEMO);
   const now = new Date().toISOString();
   const payment: TachiPayVaultPayment = {
     id: randomUUID(),

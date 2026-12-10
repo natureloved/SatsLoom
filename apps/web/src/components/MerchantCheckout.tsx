@@ -41,6 +41,7 @@ export function MerchantCheckout() {
   const [remaining, setRemaining] = useState(0);
   const [address, setAddress] = useState("");
   const [redirectLeft, setRedirectLeft] = useState<number | null>(null);
+  const [custody, setCustody] = useState<string>("");
   const token = route?.token ?? "";
 
   const load = async () => {
@@ -49,6 +50,12 @@ export function MerchantCheckout() {
     setInvoice(body.data);
     setError("");
   };
+
+  useEffect(() => {
+    apiFetch<{ custody?: string }>("/api/tachi/merchant-vault")
+      .then((body) => setCustody(body.data?.custody ?? ""))
+      .catch(() => setCustody(""));
+  }, []);
 
   useEffect(() => {
     if (!route) {
@@ -224,13 +231,16 @@ export function MerchantCheckout() {
             ) : (
               <>
                 <div className="qr-loom"><canvas id="pay-qr" aria-label="Payment QR" /></div>
-                <div className="co-choice">
-                  <button type="button" className="co-primary" disabled={busy} onClick={pay}>{busy ? "Paying…" : "Pay from my wallet"}</button>
-                  <p>Send this amount from Xverse or UniSat.</p>
-                </div>
+                {custody === "server" && (
+                  <div className="co-choice">
+                    <button type="button" className="co-primary" disabled={busy} onClick={pay}>{busy ? "Paying…" : "Pay from my wallet"}</button>
+                    <p>Demo vault (SatsLoom holds keys, signet only). Send from Xverse or UniSat.</p>
+                  </div>
+                )}
+                {custody === "merchant" && <p className="co-memo">On-chain pay is the demo vault only.</p>}
                 <div className="co-choice">
                   <button type="button" className="co-secondary" disabled={busy} onClick={payInstant}>Pay instantly with Tachi</button>
-                  <p>Uses the store’s funded vault. Confirms in seconds.</p>
+                  <p>Pays your key on Tachi. Confirms in seconds.</p>
                 </div>
               </>
             )}

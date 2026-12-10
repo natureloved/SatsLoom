@@ -7,7 +7,7 @@ import {
   getCustomerVaultRuntime,
   setCustomerVaultFunding,
 } from "./tachi-customer-vault.ts";
-import { getMerchantVault, getMerchantVaultRuntime } from "./tachi-merchant-vault.ts";
+import { getMerchantReceivingKey, getMerchantVault } from "./tachi-merchant-vault.ts";
 import { satsloomDataDir } from "./data-dir.ts";
 import { scheduleDurableSync } from "./durable-sync.ts";
 
@@ -168,8 +168,8 @@ async function runTachiPayInstantPayment(entry: PaymentEntry): Promise<void> {
   try {
     const customer = getCustomerVaultRuntime();
     if (!customer) throw new Error("No customer vault exists; import one first (POST /api/tachi/customer-vault/top-up needs it)");
-    const merchant = getMerchantVaultRuntime();
-    if (!merchant) throw new Error("No merchant vault exists; create one first (POST /api/tachi/merchant-vault)");
+    const receiving = getMerchantReceivingKey();
+    if (!receiving) throw new Error("No merchant key is connected. Paste a public key or create a vault on this device.");
     const funding = getCustomerVaultFunding();
     if (!funding) {
       throw new Error(
@@ -182,10 +182,9 @@ async function runTachiPayInstantPayment(entry: PaymentEntry): Promise<void> {
     payment.status = "paying";
     touch(payment);
 
-    const merchantXOnlyKey = merchant.adapter.getVaultXOnlyKey(merchant.vaultId);
     const result = await customer.adapter.transferToMerchantVault({
       vaultId: customer.vaultId,
-      merchantXOnlyHex: merchantXOnlyKey,
+      merchantXOnlyHex: receiving.xOnlyKey,
       amountSats: BigInt(payment.amountSats),
       fundingTxid: funding.txid,
       fundingVout: funding.vout,
@@ -252,9 +251,9 @@ export function startTachiPayInstantPayment(
 ): TachiPayInstantPayment {
   const merchantVault = getMerchantVault();
   if (!merchantVault) throw new Error("No merchant vault exists; create one first (POST /api/tachi/merchant-vault)");
-  const merchantRuntime = getMerchantVaultRuntime();
-  if (!merchantRuntime) throw new Error("No merchant vault exists; create one first (POST /api/tachi/merchant-vault)");
-  const merchantXOnlyKey = merchantRuntime.adapter.getVaultXOnlyKey(merchantRuntime.vaultId);
+  const receiving = getMerchantReceivingKey();
+  if (!receiving?.xOnlyKey) throw new Error("No merchant key is connected. Paste a public key or create a vault on this device.");
+  const merchantXOnlyKey = receiving.xOnlyKey;
   const customer = getCustomerVaultRuntime();
   if (!customer) throw new Error("No customer vault exists; import one first");
   const now = new Date().toISOString();
@@ -263,7 +262,7 @@ export function startTachiPayInstantPayment(
     invoiceId,
     merchantId: merchantVault.merchantId,
     amountSats: amountSats.toString(),
-    vaultAddress: merchantVault.vaultAddress,
+    vaultAddress: receiving.address || merchantVault.vaultAddress || merchantVault.keyAddress,
     merchantXOnlyKey,
     customerVaultAddress: customer.vaultId,
     status: "paying",

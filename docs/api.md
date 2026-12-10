@@ -50,13 +50,23 @@ The response includes `checkoutUrl` (`/#checkout/<id>/<token>`) and `checkoutTok
 
 `POST /api/pay/links/:id` creates an invoice from a payment link. A fixed link ignores the amount in the body. An open link requires `amount`.
 
+## Merchant key
+
+`POST /api/tachi/merchant-vault/connect` with `{ "xOnlyKey": "<64 hex chars>" }` stores that public key and the P2TR address derived from it. The body must not include a mnemonic. The response `custody` is `merchant` and `custodyLabel` is `You hold your keys`.
+
+`POST /api/tachi/merchant-vault` still creates the demo vault. `custody` is `server` and `custodyLabel` is `Demo vault (SatsLoom holds keys, signet only)`. That is the only vault whose mnemonic this API stores, and only on signet. Pay-to-vault (`POST /api/tachi/invoices/:id/pay-vault`) runs only for that demo vault: registering the deposit is a signature this API cannot make without the key.
+
+Instant pay (`POST /api/tachi/invoices/:id/pay-instant`) pays whichever key is active. A merchant-held key does not need a signer on the server.
+
 ## Payouts
 
 `GET /api/merchant/balance` returns `availableSats` (VTXOs the merchant key can spend), `pendingSats` (unpaid invoices), and `lockedSats` (vault-address outputs this service does not withdraw).
 
-`POST /api/merchant/payouts` with `{ "amountSats": "1000", "destination": "<64 hex chars>" }` calls `transferToXOnlyKey` when an instant-payment outpoint on this server covers the amount. The daemon fee comes out of that output, so the whole output cannot be withdrawn. The history status is `sent` or `failed`. `simulation` is false either way.
+`POST /api/merchant/payouts` with `{ "amountSats": "1000", "destination": "<64 hex chars>" }` spends an instant-payment outpoint. The daemon fee comes out of that output, so the whole output cannot be withdrawn.
 
-A `tb1…` address, or a mainnet address, is stored as `not-sent` with `executed: false`. Nothing is broadcast. On-chain withdrawal needs a quorum signature this service does not perform.
+When the merchant holds the key, the response status is `awaiting-signature` and `prepared` is the unsigned Tachi transfer. `POST /api/merchant/payouts/:id/submit` with `{ "signedTxHex": "<hex>" }` broadcasts that signature. Status becomes `sent` or the error is returned and nothing is marked sent. The demo vault still signs on the server, because this process holds that key.
+
+A `tb1…` address, or a mainnet address, is stored as `not-sent` with `executed: false`. Nothing is broadcast. A Tachi balance is not a Bitcoin output. The SDK can unilaterally exit a vault deposit after 1,008 blocks, and that spends the deposit, not this balance. This route does not broadcast that exit.
 
 `POST /api/payouts` is the old simulated routing ledger. It is not a vault withdrawal.
 

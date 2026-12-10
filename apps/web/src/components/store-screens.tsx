@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { apiFetch, operatorHeaders } from "../lib/api";
+import { hasLocalKey, loadLocalKey, sessionMnemonicFor } from "../lib/merchant-key-store";
+import type { PreparedTransfer } from "../lib/merchant-signer";
 import { formatFiat, formatSats } from "../lib/payment-label";
 import { EmptyNote } from "./motifs";
 
@@ -19,10 +21,11 @@ type PayoutRow = {
   id: string;
   amountSats: string;
   destination: string;
-  status: "sent" | "not-sent" | "failed";
+  status: "sent" | "not-sent" | "failed" | "awaiting-signature";
   note: string;
   explorerUrl?: string;
   createdAt?: string;
+  prepared?: PreparedTransfer;
 };
 
 type Balance = {
@@ -62,6 +65,7 @@ const SCOPES: Array<{ id: string; label: string }> = [
 function payoutLabel(status: string): string {
   if (status === "sent") return "Sent";
   if (status === "failed") return "Failed";
+  if (status === "awaiting-signature") return "Needs your signature";
   return "Not sent";
 }
 
@@ -161,15 +165,22 @@ export function PayoutsScreen() {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
+  const [custody, setCustody] = useState("");
+  const [xOnlyKey, setXOnlyKey] = useState("");
+  const [words, setWords] = useState("");
+  const [passphrase, setPassphrase] = useState("");
 
   const load = async () => {
     const headers = operatorHeaders();
-    const [balanceBody, history] = await Promise.all([
+    const [balanceBody, history, vaultBody] = await Promise.all([
       apiFetch<Balance>("/api/merchant/balance", { headers }),
       apiFetch<PayoutRow[]>("/api/merchant/payouts", { headers }),
+      apiFetch<{ custody?: string; xOnlyKey?: string }>("/api/tachi/merchant-vault").catch(() => ({ data: { custody: "", xOnlyKey: "" } })),
     ]);
     setBalance(balanceBody.data);
     setRows(history.data ?? []);
+    setCustody(vaultBody.data?.custody ?? "");
+    setXOnlyKey(vaultBody.data?.xOnlyKey ?? "");
   };
 
   useEffect(() => {
@@ -187,7 +198,26 @@ export function PayoutsScreen() {
         headers: operatorHeaders(),
         body: JSON.stringify({ amountSats: amount.trim(), destination: destination.trim() }),
       });
-      setNotice(body.data.status === "sent" ? "Sent." : body.data.note);
+      if (body.data.status === "awaiting-signature" && body.data.prepared) {
+        let mnemonic = sessionMnemonicFor(xOnlyKey);
+        if (!mnemonic && words.trim()) mnemonic = words.trim();
+        if (!mnemonic && passphrase && hasLocalKey(xOnlyKey)) mnemonic = await loadLocalKey(xOnlyKey, passphrase);
+        if (!mnemonic) throw new Error("Enter your words, or the passphrase for the copy saved in this browser.");
+        const { signPreparedTransfer, xOnlyFromMnemonic } = await import("../lib/merchant-signer");
+        if (xOnlyFromMnemonic(mnemonic) !== body.data.prepared.merchantXOnlyKey) {
+          throw new Error("These words are for a different key.");
+        }
+        const signedTxHex = await signPreparedTransfer(mnemonic, body.data.prepared);
+        const sent = await apiFetch<PayoutRow>(`/api/merchant/payouts/${body.data.id}/submit`, {
+          method: "POST",
+          headers: operatorHeaders(),
+          body: JSON.stringify({ signedTxHex }),
+        });
+        setNotice(sent.data.status === "sent" ? "Sent." : sent.data.note);
+        setWords("");
+      } else {
+        setNotice(body.data.status === "sent" ? "Sent." : body.data.note);
+      }
       setAmount("");
       await load();
     } catch (cause) {
@@ -222,12 +252,26 @@ export function PayoutsScreen() {
       <section className="mc-panel">
         <h2>Withdraw</h2>
         {!balance?.vaultAddress && <p className="mc-muted"><a href="#settings">Connect your vault in Settings</a></p>}
+        {custody === "merchant" && <p><span className="mc-pill mc-pill-hold">You hold your keys</span></p>}
+        {custody === "server" && <p><span className="mc-pill mc-pill-demo">Demo vault (SatsLoom holds keys, signet only)</span></p>}
         <form className="mc-form" onSubmit={withdraw}>
           <label>Amount (sats)<input value={amount} onChange={(event) => setAmount(event.target.value)} inputMode="numeric" required /></label>
-          <label>Send to<input value={destination} onChange={(event) => setDestination(event.target.value)} placeholder="Public key or tb1 address" required /></label>
+          <label>Send to<input value={destination} onChange={(event) => setDestination(event.target.value)} placeholder="64-character public key" required /></label>
+          {custody === "merchant" && !sessionMnemonicFor(xOnlyKey) && (
+            <>
+              <label>Vault words
+                <input value={words} onChange={(event) => setWords(event.target.value)} autoComplete="off" spellCheck={false} placeholder="Words, if needed" />
+              </label>
+              {hasLocalKey(xOnlyKey) && (
+                <label>Passphrase for the saved copy
+                  <input type="password" value={passphrase} onChange={(event) => setPassphrase(event.target.value)} autoComplete="current-password" />
+                </label>
+              )}
+            </>
+          )}
           <button type="submit" className="mc-primary" disabled={busy}>{busy ? "Sending…" : "Withdraw"}</button>
         </form>
-        <p className="mc-muted">A public key (64 hex characters) is a Tachi transfer on signet. A Bitcoin address is not paid from here — that needs a quorum signature this service does not do.</p>
+        <p className="mc-muted">A public key is a Tachi transfer, signed on this device when you hold the key. A Bitcoin address is not paid. That balance is not an on-chain output.</p>
         <h3>History</h3>
         {rows.length === 0 ? <EmptyNote>No withdrawals yet.</EmptyNote> : (
           <table className="mc-table">

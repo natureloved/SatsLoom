@@ -1,6 +1,6 @@
 import type { TachiCredit } from "@satsloom/domain";
 import { getCustomerVaultRuntime } from "./tachi-customer-vault.ts";
-import { getMerchantVaultRuntime } from "./tachi-merchant-vault.ts";
+import { getMerchantVault, getMerchantVaultRuntime } from "./tachi-merchant-vault.ts";
 
 /**
  * A refund that did not move sats. Callers must leave the invoice Settled.
@@ -36,6 +36,12 @@ export type ExecutedTachiRefund = {
  */
 export async function executeTachiInstantRefund(credit: TachiCredit): Promise<ExecutedTachiRefund> {
   if (credit.rail !== "tachi-pay-instant") throw new RefundNotExecuted(PAY_VAULT_REFUND_REASON);
+  const active = getMerchantVault();
+  if (active?.custody === "merchant") {
+    throw new RefundNotExecuted(
+      "You hold your keys, so this service cannot sign the refund. Withdraw from Payouts — that signs on your device. This invoice stays Settled.",
+    );
+  }
   const merchant = getMerchantVaultRuntime();
   const customer = getCustomerVaultRuntime();
   if (!merchant || !customer) {

@@ -5,6 +5,9 @@ import { canonicalFiat, currentPrices, fiatToSats, priceForCurrency, seedRateCac
 import {
   addExtraCredit,
   addMerchantPayout,
+  getMerchantPayout,
+  reservedVtxoIds,
+  updateMerchantPayout,
   createApiKey,
   createPaymentLink,
   disablePaymentLink,
@@ -33,6 +36,8 @@ import {
   readVaultBalances,
   transferPayout,
 } from "./merchant-payout.ts";
+import { prepareClientTransfer, submitClientTransfer } from "./payout-prepare.ts";
+import { getMerchantVault } from "./tachi-merchant-vault.ts";
 
 export type IssuedInvoice = {
   error?: string;
@@ -322,6 +327,48 @@ export function registerCommerceRoutes(app: FastifyInstance, deps: CommerceDeps)
       return deps.envelope(request.id, payout, { simulation: false, executed: false });
     }
 
+    const vault = getMerchantVault();
+    if (vault?.custody === "merchant") {
+      if (!vault.xOnlyKey) {
+        return reply.code(409).send(deps.envelope(request.id, null, { error: "Connect your public key in Settings before withdrawing." }));
+      }
+      const reserved = reservedVtxoIds();
+      const credits = [...deps.instantCredits(), ...extraCredits().map((credit) => ({
+        rail: "tachi-pay-instant" as const,
+        ...credit,
+      }))].filter((credit) => !reserved.has(credit.vtxoId));
+      try {
+        const prepared = await prepareClientTransfer({
+          amountSats,
+          destinationXOnly: destination.toLowerCase(),
+          merchantXOnlyKey: vault.xOnlyKey,
+          credits,
+        });
+        const payout = addMerchantPayout(newPayout({
+          amountSats: amountSats.toString(),
+          destination: destination.toLowerCase(),
+          destinationKind: "x-only",
+          status: "awaiting-signature",
+          executed: false,
+          note: "Sign this on your device. Nothing has been broadcast.",
+          prepared,
+          feeSats: prepared.feeSats,
+        }));
+        return deps.envelope(request.id, payout, { simulation: false, executed: false });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        const payout = addMerchantPayout(newPayout({
+          amountSats: amountSats.toString(),
+          destination: destination.toLowerCase(),
+          destinationKind: "x-only",
+          status: "failed",
+          executed: false,
+          note: message || NO_CREDIT_NOTE,
+        }));
+        return reply.code(409).send(deps.envelope(request.id, payout, { error: message, simulation: false, executed: false }));
+      }
+    }
+
     const stub = merchantPayoutExecutor();
     if (stub) {
       try {
@@ -382,6 +429,38 @@ export function registerCommerceRoutes(app: FastifyInstance, deps: CommerceDeps)
         executed: false,
         note: message || NO_CREDIT_NOTE,
       }));
+      return reply.code(409).send(deps.envelope(request.id, payout, { error: message, simulation: false, executed: false }));
+    }
+  });
+
+  app.post("/api/merchant/payouts/:id/submit", async (request: any, reply) => {
+    if (!guard(request, reply, "/api/merchant/payouts/:id/submit", false)) return;
+    const payout = getMerchantPayout(request.params.id);
+    if (!payout) return reply.code(404).send(deps.envelope(request.id, null, { error: "Withdrawal not found." }));
+    if (payout.status === "sent") return deps.envelope(request.id, payout, { simulation: false, executed: true });
+    if (payout.status !== "awaiting-signature" || !payout.prepared) {
+      return reply.code(409).send(deps.envelope(request.id, null, { error: "This withdrawal is not waiting for your signature." }));
+    }
+    const signedTxHex = typeof request.body?.signedTxHex === "string" ? request.body.signedTxHex.trim() : "";
+    if (!/^[0-9a-fA-F]+$/.test(signedTxHex)) {
+      return reply.code(400).send(deps.envelope(request.id, null, { error: "Send the signed transaction as hex." }));
+    }
+    try {
+      const result = await submitClientTransfer(signedTxHex, payout.prepared);
+      if (payout.prepared.inputVtxoId) markVtxoSpent(payout.prepared.inputVtxoId);
+      if (result.change) addExtraCredit(result.change);
+      const updated = updateMerchantPayout(payout.id, {
+        status: "sent",
+        executed: true,
+        note: "Sent on the Tachi ledger. You signed it on your device.",
+        transferHash: result.transferHash,
+        explorerUrl: result.explorerUrl,
+        feeSats: result.feeSats,
+        prepared: undefined,
+      });
+      return deps.envelope(request.id, updated, { simulation: false, executed: true });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
       return reply.code(409).send(deps.envelope(request.id, payout, { error: message, simulation: false, executed: false }));
     }
   });

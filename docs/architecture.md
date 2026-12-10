@@ -37,6 +37,16 @@ The router filters by invoice/quote expiry, route availability, capacity, fee ce
 
 During execution, fallback is allowed only when the adapter throws `RetryableSettlementError`. That error must mean the provider positively confirmed that no funds moved. A generic connection or execution error is ambiguous, so the domain records failure and does not retry. This boundary avoids risking a duplicate payment if an adapter actually executed before losing its response. The API's built-in executor is simulated and does not currently produce provider failures.
 
+## Custody
+
+The merchant holds their own key by default. Settings accepts an x-only public key, or creates one in the browser with the Tachi SDK. The mnemonic is shown once, confirmed by rewriting three words, and is not sent to the API. An optional copy is encrypted in `localStorage` with a passphrase; clearing site data deletes it, and another device cannot unlock it. The written words are the backup.
+
+The API stores the public key and the P2TR address derived from it. Instant payments (`transferToXOnlyKey`) pay that key. A withdrawal is prepared on the server and signed in the browser, then submitted.
+
+Pay-to-vault stays on the demo vault. The deposit address can be derived from a public key and the live quorum, but registering the deposit (`buildTachiTxDeposit` plus `signTachiTx`) needs the owner's signature. The watcher signs that on the server, so it only runs when the demo vault is selected. That vault's mnemonic is still stored in the mode-600 vault file, signet only, and the console labels it `Demo vault (SatsLoom holds keys, signet only)`.
+
+A Bitcoin address is not a Tachi transfer output. Received instant payments are ledger VTXOs owned by the x-only key. The SDK's unilateral exit spends a vault's on-chain deposit after 1,008 blocks. It does not spend those VTXOs, and this API does not broadcast it.
+
 ## Security boundaries
 
 - Private API routes require a Bearer `SATSLOOM_ADMIN_TOKEN` when demo mode is disabled. Use a secret manager and rotate tokens. The in-memory token-bucket limiter is a basic per-process guard, not a distributed rate limiter.

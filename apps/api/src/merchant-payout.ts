@@ -1,20 +1,22 @@
 import type { TachiCredit } from "@satsloom/domain";
+import { TachiSdkAdapter } from "@satsloom/tachi-adapter";
 import { getMerchantVault, getMerchantVaultRuntime } from "./tachi-merchant-vault.ts";
 
 /**
- * Merchant withdrawals from the Tachi vault.
+ * Merchant withdrawals.
  *
- * A 64-character x-only public key is a real Tachi transfer (`transferToXOnlyKey`)
- * when this process holds a recorded instant-payment VTXO that can cover the
- * amount. The daemon fee comes out of that VTXO.
+ * A 64-character x-only key is a Tachi transfer. When the merchant holds the
+ * key, the server prepares the unsigned transfer and the browser signs it.
+ * The demo vault still signs on the server, because this process holds that key.
  *
- * A Bitcoin address is not paid. Moving vault coins on-chain needs a quorum
- * cosign this service does not perform. The payout is stored as `not-sent`
- * so the history does not claim a broadcast.
+ * A Bitcoin address is not a Tachi transfer output. Instant-payment VTXOs are
+ * ledger balances owned by the x-only key. The SDK can unilaterally exit a
+ * vault's on-chain deposit after 1,008 blocks, and that spends the deposit,
+ * not this balance. This route does not broadcast that exit.
  */
 
 export const ONCHAIN_PAYOUT_NOTE =
-  "Nothing was broadcast. Sending bitcoin to an address would need a quorum signature, and this service does not do that. Paste the 64-character public key you control to move sats with a Tachi transfer.";
+  "Nothing was broadcast. This balance moves by a Tachi transfer to a 64-character public key, which you sign. A Bitcoin address is not that transfer. Unilateral exit of a vault deposit waits 1,008 blocks and spends the deposit, not this balance.";
 
 export const MAINNET_PAYOUT_NOTE =
   "Nothing was broadcast. That is a mainnet address. SatsLoom withdraws on signet only, and it does not send on-chain withdrawals.";
@@ -81,6 +83,20 @@ export async function readVaultBalances(): Promise<{
 }> {
   const vault = getMerchantVault();
   if (!vault) return { vaultAddress: null, spendableSats: null, lockedSats: null };
+  if (vault.custody === "merchant") {
+    let spendableSats: bigint | null = null;
+    let readError: string | undefined;
+    if (process.env.NODE_ENV !== "test" && vault.xOnlyKey) {
+      try {
+        const adapter = new TachiSdkAdapter();
+        const vtxos = await adapter.listOwnerVtxos(vault.xOnlyKey);
+        spendableSats = vtxos.reduce((sum, vtxo) => sum + vtxo.amountSats, 0n);
+      } catch (error) {
+        readError = error instanceof Error ? error.message : String(error);
+      }
+    }
+    return { vaultAddress: vault.keyAddress || null, spendableSats, lockedSats: null, readError };
+  }
   const runtime = getMerchantVaultRuntime();
   if (!runtime) return { vaultAddress: vault.vaultAddress, spendableSats: null, lockedSats: null, readError: "The vault is saved but not loaded, so the balance could not be read." };
   let spendableSats: bigint | null = null;

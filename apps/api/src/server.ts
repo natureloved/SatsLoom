@@ -43,11 +43,14 @@ import {
   startTachiFundJob,
 } from "./tachi-fund.ts";
 import {
+  PAY_VAULT_REQUIRES_DEMO,
+  connectMerchantPublicKey,
   ensureMerchantVault,
   getMerchantVault,
   getMerchantVaultRuntime,
   restoreMerchantVault,
 } from "./tachi-merchant-vault.ts";
+import { TachiSdkAdapter } from "@satsloom/tachi-adapter";
 import {
   getCustomerTopUp,
   getCustomerVault,
@@ -1060,6 +1063,17 @@ app.post("/api/tachi/vault/fund/:jobId/continue", async (request: any, reply) =>
  * deposit txid). The runner fails the second payment loudly rather than
  * crediting the wrong VTXO.
  */
+app.post("/api/tachi/merchant-vault/connect", async (request: any, reply) => {
+  if (process.env.NODE_ENV !== "test" && !demoMode && !requireAdmin(request, reply)) return;
+  const xOnlyKey = typeof request.body?.xOnlyKey === "string" ? request.body.xOnlyKey : "";
+  try {
+    const vault = connectMerchantPublicKey(xOnlyKey);
+    return envelope(request.id, vault);
+  } catch (error) {
+    return reply.code(400).send(envelope(request.id, null, { error: error instanceof Error ? error.message : String(error) }));
+  }
+});
+
 app.post("/api/tachi/merchant-vault", async (request: any, reply) => {
   if (process.env.NODE_ENV !== "test" && !requireAdmin(request, reply)) return;
   if (!isTachiFundEnabled()) {
@@ -1087,6 +1101,13 @@ app.get("/api/tachi/merchant-vault", async (request: any, reply) => {
     } catch (error) {
       app.log?.warn?.({ err: error }, "merchant vault balance unreadable");
     }
+  } else if (vault.custody === "merchant" && vault.xOnlyKey && process.env.NODE_ENV !== "test") {
+    try {
+      const vtxos = await new TachiSdkAdapter().listOwnerVtxos(vault.xOnlyKey);
+      spendableSats = vtxos.reduce((sum, vtxo) => sum + vtxo.amountSats, 0n).toString();
+    } catch (error) {
+      app.log?.warn?.({ err: error }, "merchant key balance unreadable");
+    }
   }
   return envelope(request.id, { ...vault, spendableSats });
 });
@@ -1107,8 +1128,12 @@ app.post("/api/tachi/invoices/:id/pay-vault", async (request: any, reply) => {
   if (Date.parse(aggregate.invoice.expiresAt) <= Date.now()) {
     return reply.code(409).send(envelope(request.id, null, { error: "Invoice expired before a payment was started. Issue a new invoice." }));
   }
-  if (!getMerchantVault()) {
+  const merchantVault = getMerchantVault();
+  if (!merchantVault) {
     return reply.code(409).send(envelope(request.id, null, { error: "No merchant vault exists yet; create one first (POST /api/tachi/merchant-vault)" }));
+  }
+  if (merchantVault.custody !== "server") {
+    return reply.code(409).send(envelope(request.id, null, { error: PAY_VAULT_REQUIRES_DEMO }));
   }
   // Signet blocks average ~10 minutes and the watcher waits up to the pay-vault
   // deadline; the invoice's 15-minute expiry would otherwise expire it out
