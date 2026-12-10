@@ -2822,6 +2822,14 @@ footer {
   font-size: 11px;
   font-weight: 600;
 }
+/* Dark mode (10 Dec 2026): the hard-coded near-black text above is invisible
+   on a dark page. Dark pills are dark-surfaced, light text. */
+html[data-theme="dark"] .qr-timer-pill,
+html[data-theme="dark"] .timer-badge {
+  background: rgba(239, 231, 211, 0.08);
+  border-color: rgba(239, 231, 211, 0.16);
+  color: #EFE7D3;
+}
 
 .pulse-ring,
 .timer-badge .pulse-dot {

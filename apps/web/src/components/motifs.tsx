@@ -1,31 +1,4 @@
 import React from "react";
-import { Logo } from "./Logo";
-
-/** Warm v5 (10 Dec 2026): slim 64px loom band. Threads run behind the mark;
-    the One-bead logo sits embedded in the weave, centred in a cream pill.
-    Replaces the ~200px tall LoomHero — the hero starts right underneath. */
-export function LoomBand() {
-  return (
-    <div className="lp-band">
-      <svg className="lp-band-threads" viewBox="0 0 1120 64" preserveAspectRatio="none" aria-hidden="true">
-        <g strokeWidth="1.5">
-          <line x1="80" y1="0" x2="80" y2="64" stroke="#B9531F" />
-          <line x1="180" y1="0" x2="180" y2="64" stroke="#5B8A72" />
-          <line x1="880" y1="0" x2="880" y2="64" stroke="#5B8A72" />
-          <line x1="980" y1="0" x2="980" y2="64" stroke="#B9531F" />
-        </g>
-        <g stroke="#F7931A" strokeWidth="2">
-          <line x1="0" y1="20" x2="1120" y2="20" />
-          <line x1="0" y1="44" x2="1120" y2="44" />
-        </g>
-      </svg>
-      <a className="lp-band-mark" href="#/">
-        <Logo size={34} />
-        SatsLoom
-      </a>
-    </div>
-  );
-}
 
 /** Warm v2 (10 Dec 2026): three strands — customer, loom, vault — in
     terracotta, sage and Bitcoin amber. Purely decorative. */

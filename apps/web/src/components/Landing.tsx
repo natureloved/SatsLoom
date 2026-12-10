@@ -1,9 +1,10 @@
 import React from "react";
-import { LoomBand } from "./motifs";
+import { Logo } from "./Logo";
 import { ThemeToggle, useTheme } from "./ThemeProvider";
 
 /**
- * Warm v5 landing (10 Dec 2026): uncrowded homepage. Only the band, nav,
+ * Warm v5 landing (10 Dec 2026): uncrowded homepage. Only the nav (with the
+ * One-bead logo), a thin 10px thread divider under it, hero + pay-it-for-real
  * hero + pay-it-for-real checkout, two ways to pay, how it works, point of
  * sale / payment links, and a footer. The merchant console rail, vault +
  * payouts table, recent invoices and the dark lab band live in the console
@@ -25,8 +26,11 @@ export function Landing() {
   return (
     <div className="loom landing">
       <a className="skip" href="#landing-main">Skip to content</a>
-      <LoomBand />
       <header className="lp-nav">
+        <a className="loom-brand" href="#/">
+          <Logo size={32} />
+          SatsLoom
+        </a>
         <nav aria-label="Merchant console">
           <a href="#dashboard">Dashboard</a>
           <a href="#invoices">Invoices</a>
@@ -43,6 +47,7 @@ export function Landing() {
         </a>
         <ThemeToggle theme={theme} onToggle={toggle} />
       </header>
+      <span className="lp-thread-top" aria-hidden="true" />
       <main id="landing-main">
         <div className="lp-hero-grid">
           <div className="lp-copy">

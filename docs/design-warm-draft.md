@@ -28,9 +28,23 @@
 > table, recent invoices and the dark lab band moved off the homepage
 > into the console / #lab; their routes and components are untouched.
 > Verified overflow-free at 320, 360, 390, 414, 600, 768, 1024, 1280 and
-> 1600px. Dark theme keeps its indigo values (v2 decision); the light
-> theme has no indigo left. Pushed to main; see commit message for the
-> hash.
+> 1600px. Pushed to main; see commit message for the hash.
+>
+> **Dark-mode sync + band removal — APPLIED 10 Dec 2026** (user checked
+> the live site on his phone in dark mode and found pills unreadable).
+> Dark mode is now Warm-dark, not indigo: page `#17120A`, raised panels
+> `#221A0E`, cream text `#EFE7D3`, muted `#A79B7E`, light-terracotta text
+> accent `#E8A87C` (terracotta `#B9531F` itself is ~2.9:1 on dark, so it
+> stays fills-only with white text). Pills/badges that were pale-cream
+> with pale-green text in dark mode (Live pill, Signet badge, demo tags,
+> wallet pill) are now dark-surfaced (`#123528`) with light text
+> (`#B6F0D2`); warn tags are `#3D2C16` / `#FFD7A8`. The console rail no
+> longer switches to indigo-purple `#1A1340` in dark mode. Option 2 for
+> the woven top: the slim 64px loom band (`LoomBand`) is REMOVED from the
+> landing page entirely; the One-bead logo lives in the nav next to
+> "SatsLoom"; the weave at the top is a thin 10px thread divider under
+> the nav only (`.lp-thread-top`, terracotta/sage dashes, no box, no
+> background — reads cleanly in both themes). Light theme unchanged.
 
 ## Decision record
 
