@@ -11,6 +11,26 @@
 > locked in `apps/web/DESIGN.md` (9 Dec 2026, PR #6) — that file still
 > describes indigo cloth / Bricolage Grotesque / orange actions and is now
 > stale. It was left untouched here; the team should update or retire it.
+>
+> **Warm v5 — APPLIED 10 Dec 2026** (user: "Yeah carry on", UX Design
+> chat). Uncrowded homepage + logo A "One bead" (chosen 10 Dec: terracotta
+> tile, amber thread, sage ring, cream bead, terracotta dot — a single sat,
+> no ₿; threads drop out at ≤24px). Colour rule locked: one colour, one
+> job — terracotta `#B9531F` actions only, sage `#5B8A72` Settled/Paid/
+> vault, amber `#F7931A` live money only, cream `#FBF6EF` page / white
+> cards, dark `#17120A` only for vault + lab panels. Slim 64px loom band
+> with the logo embedded, hero starts right underneath. Homepage now
+> contains only: band, nav, hero ("Money, woven live.") + pay-it-for-real
+> checkout (5,000 sats, example café, $2.50, 15-min expiry, exact amount,
+> Xverse/UniSat), two ways to pay (Tachi instant first, pay-to-vault
+> second, Lightning honestly third — fixture, no LND), how it works,
+> point of sale + payment links, footer. Console rail, vault + payouts
+> table, recent invoices and the dark lab band moved off the homepage
+> into the console / #lab; their routes and components are untouched.
+> Verified overflow-free at 320, 360, 390, 414, 600, 768, 1024, 1280 and
+> 1600px. Dark theme keeps its indigo values (v2 decision); the light
+> theme has no indigo left. Pushed to main; see commit message for the
+> hash.
 
 ## Decision record
 

@@ -1,39 +1,29 @@
 import React from "react";
-import { LogoPaths } from "./Logo";
+import { Logo } from "./Logo";
 
-const WARPS = Array.from({ length: 15 }, (_, index) => 48 + index * 62);
-
-/** Wide loom. Threads draw in, then the mark locks at the centre. */
-export function LoomHero() {
+/** Warm v5 (10 Dec 2026): slim 64px loom band. Threads run behind the mark;
+    the One-bead logo sits embedded in the weave, centred in a cream pill.
+    Replaces the ~200px tall LoomHero — the hero starts right underneath. */
+export function LoomBand() {
   return (
-    <svg className="loom-hero-art" viewBox="0 0 960 250" role="img" aria-labelledby="loom-hero-title">
-      <title id="loom-hero-title">Threads weaving into the SatsLoom mark</title>
-      <rect className="loom-beam" x="24" y="22" width="912" height="10" rx="5" />
-      <rect className="loom-beam" x="24" y="214" width="912" height="10" rx="5" />
-      {WARPS.map((x, index) => (
-        <path
-          key={x}
-          className={index % 2 === 0 ? "loom-warp loom-warp-a" : "loom-warp loom-warp-b"}
-          style={{ animationDelay: `${index * 26}ms` }}
-          d={`M${x} 32 V214`}
-        />
-      ))}
-      {[78, 112, 146, 180].map((y, index) => (
-        <path
-          key={y}
-          className="loom-weft"
-          style={{ animationDelay: `${160 + index * 60}ms` }}
-          d={`M36 ${y} H924`}
-        />
-      ))}
-      {WARPS.filter((_, index) => index % 2 === 0).map((x) => (
-        <path key={`over-${x}`} className="loom-warp-over" d={`M${x} 32 V214`} />
-      ))}
-      <rect className="loom-shuttle" x="36" y="136" width="46" height="12" rx="6" />
-      <svg className="loom-hero-mark" x="428" y="73" width="104" height="104" viewBox="0 0 64 64" aria-hidden="true">
-        <LogoPaths />
+    <div className="lp-band">
+      <svg className="lp-band-threads" viewBox="0 0 1120 64" preserveAspectRatio="none" aria-hidden="true">
+        <g strokeWidth="1.5">
+          <line x1="80" y1="0" x2="80" y2="64" stroke="#B9531F" />
+          <line x1="180" y1="0" x2="180" y2="64" stroke="#5B8A72" />
+          <line x1="880" y1="0" x2="880" y2="64" stroke="#5B8A72" />
+          <line x1="980" y1="0" x2="980" y2="64" stroke="#B9531F" />
+        </g>
+        <g stroke="#F7931A" strokeWidth="2">
+          <line x1="0" y1="20" x2="1120" y2="20" />
+          <line x1="0" y1="44" x2="1120" y2="44" />
+        </g>
       </svg>
-    </svg>
+      <a className="lp-band-mark" href="#/">
+        <Logo size={34} />
+        SatsLoom
+      </a>
+    </div>
   );
 }
 

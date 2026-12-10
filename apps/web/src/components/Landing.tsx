@@ -1,65 +1,91 @@
 import React from "react";
-import { Logo } from "./Logo";
-import { LoomHero, WovenStrands } from "./motifs";
+import { LoomBand } from "./motifs";
 import { ThemeToggle, useTheme } from "./ThemeProvider";
 
 /**
- * Warm v2 landing (10 Dec 2026): cream, terracotta actions, Fraunces headline,
- * proof strip and a woven-strand loom. The demo checkout card shows the real
- * 5,000-sat demo invoice (fee 1 sat, settled in ~6 seconds, explorer epoch
- * 1977461); the preimage chip is a truncated sample label, not a real hash.
+ * Warm v5 landing (10 Dec 2026): uncrowded homepage. Only the band, nav,
+ * hero + pay-it-for-real checkout, two ways to pay, how it works, point of
+ * sale / payment links, and a footer. The merchant console rail, vault +
+ * payouts table, recent invoices and the dark lab band live in the console
+ * and under #lab — not on the landing page.
+ *
+ * Settlement order follows the README: Tachi instant transfer first,
+ * pay-to-vault second, Lightning honestly third (fixture on this
+ * deployment — no LND node configured). Signet only; nothing here can
+ * move mainnet funds.
+ *
+ * The demo checkout card shows the real 5,000-sat demo invoice (example
+ * café, $2.50, 15-minute expiry, fee 1 sat, explorer epoch 1977461).
+ * The preimage chip is a truncated sample label, not a real hash.
+ * "Connect Xverse" / "Connect UniSat" open the real example-store
+ * checkout, where the wallet handlers live — this card takes no payment.
  */
 export function Landing() {
   const { theme, toggle } = useTheme();
   return (
     <div className="loom landing">
       <a className="skip" href="#landing-main">Skip to content</a>
-      <div className="lp-hero">
-        <header className="lp-bar">
-          <a className="loom-brand" href="#/">
-            <Logo />
-            <span>SatsLoom</span>
-          </a>
-          <ThemeToggle theme={theme} onToggle={toggle} />
-        </header>
-        <main id="landing-main">
-          <LoomHero />
+      <LoomBand />
+      <header className="lp-nav">
+        <nav aria-label="Merchant console">
+          <a href="#dashboard">Dashboard</a>
+          <a href="#invoices">Invoices</a>
+          <a href="#links">Payment links</a>
+          <a href="#payouts">Payouts</a>
+        </nav>
+        <span className="lp-signet-pill">
+          <span className="lp-dot" aria-hidden="true" />
+          Signet · no mainnet funds
+        </span>
+        <a className="lp-cta lp-nav-cta" href="#dashboard">
+          <span className="lp-cta-full">Open demo store</span>
+          <span className="lp-cta-short">Demo store</span>
+        </a>
+        <ThemeToggle theme={theme} onToggle={toggle} />
+      </header>
+      <main id="landing-main">
+        <div className="lp-hero-grid">
           <div className="lp-copy">
+            <span className="lp-live-pill">
+              <span className="lp-dot" aria-hidden="true" />
+              Live · Tachi signet · instant settlement
+            </span>
             <h1>
               Money,
               <br />
               woven <em>live.</em>
             </h1>
             <p>
-              A merchant invoice, a Lightning payment, a Tachi vault — woven into one receipt you can check.
-              Paid only when the preimage matches. Nothing else counts.
+              A merchant invoice, settled in seconds on the Tachi ledger — an owner-signed transfer to your
+              x-only key, no block confirmation, no quorum cosign.
             </p>
             <div className="lp-actions">
-              <a className="lp-cta" href="#dashboard">Create invoice →</a>
-              <a className="lp-secondary" href="#dashboard">See the proof</a>
+              <a className="lp-cta" href="/example-store.html">Pay it for real →</a>
+              <a className="lp-secondary" href="#dashboard">Create invoice</a>
             </div>
             <div className="lp-proof" aria-label="Proof from the demo payment">
               <span>
-                preimage <b>9f3a…c21e ✓</b> <b>(sample)</b>
+                instant <b>Tachi transfer · seconds</b>
               </span>
               <span>
                 explorer <b>epoch 1977461</b>
               </span>
               <span>
-                fee <b>1 sat</b>
+                preimage <b>sha256 ✓</b>
               </span>
               <span>
-                settled <b>~6 sec</b>
+                fee <b>1 sat</b>
               </span>
             </div>
-            <WovenStrands />
           </div>
           <section className="lp-demo" aria-label="Demo checkout">
             <div className="lp-demo-head">
-              <h2>Pay 5,000 sats</h2>
-              <span className="lp-demo-tag">Sample invoice</span>
+              <h2>Pay it for real — 5,000 sats</h2>
+              <span className="lp-demo-tag">Signet</span>
             </div>
-            <p>SatsLoom demo payment · fee 1 sat · settled in about 6 seconds in the live demo.</p>
+            <p>
+              Example café · $2.50 · expires in 14:32 · send <b>exactly</b> 5,000 sats
+            </p>
             <svg className="lp-demo-qr" viewBox="0 0 100 100" aria-hidden="true">
               <g fill="#2B2118">
                 <rect x="6" y="6" width="24" height="24" />
@@ -87,34 +113,99 @@ export function Landing() {
             <p className="lp-demo-amount">
               5,000 <small>sats</small>
             </p>
+            <p>
+              Pay from your own signet wallet — Xverse or UniSat — or the manual address. Off-amount
+              deposits are not credited.
+            </p>
             <div className="lp-demo-actions">
-              <a className="lp-cta" href="/example-store.html">Try checkout</a>
-              <a className="mc-secondary" href="#dashboard">Open the demo store</a>
+              <a className="lp-cta" href="/example-store.html">Connect Xverse</a>
+              <a className="mc-secondary" href="/example-store.html">Connect UniSat</a>
             </div>
           </section>
-        </main>
-      </div>
-      <section className="lp-steps" aria-label="How a payment settles">
-        <p>Issue an invoice</p>
-        <span className="lp-thread" aria-hidden="true" />
-        <p>Customer pays</p>
-        <span className="lp-thread" aria-hidden="true" />
-        <p>Sats land in your vault</p>
-      </section>
-      <section className="lp-tools" aria-label="Ways to charge">
-        <a href="#pos">
-          <strong>Point of sale</strong>
-          <span>Charge at the counter.</span>
-        </a>
-        <a href="#links">
-          <strong>Payment links</strong>
-          <span>Share a price.</span>
-        </a>
-      </section>
-      <section className="lp-close">
-        <h2>You keep the keys.</h2>
-        <a className="lp-cta" href="#dashboard">Open the demo store</a>
-      </section>
+        </div>
+        <span className="lp-divider" aria-hidden="true" />
+        <section className="lp-ways" aria-label="Two ways to pay">
+          <h2>Two ways to pay. One vault.</h2>
+          <p>Instant Tachi transfer, or exact L1 BTC to the vault address. Lightning is a second option, under #lab.</p>
+          <div className="lp-ways-grid">
+            <article className="lp-way-card">
+              <span className="lp-demo-tag">Live · instant</span>
+              <h3>Tachi transfer</h3>
+              <p>
+                Owner-signed, to your x-only key. Commits in seconds. One 50,000-sat top-up funds payments
+                until it runs out.
+              </p>
+            </article>
+            <article className="lp-way-card">
+              <span className="lp-demo-tag">Live · pay-to-vault</span>
+              <h3>L1 BTC deposit</h3>
+              <p>
+                Send exact L1 BTC. The API watches, registers it as a VTXO, and marks the invoice paid.
+              </p>
+            </article>
+            <article className="lp-way-card">
+              <span className="lp-tag-warn">Second option</span>
+              <h3>Lightning</h3>
+              <p>
+                Real BOLT11, credited only on a valid preimage. Fixture on this deployment — not the
+                settlement story here.
+              </p>
+            </article>
+          </div>
+        </section>
+        <section className="lp-steps" aria-label="How it works">
+          <h2>How it works</h2>
+          <div className="lp-steps-grid">
+            <article className="lp-step-card">
+              <span className="lp-step-num" aria-hidden="true">1</span>
+              <div>
+                <h3>Issue an invoice</h3>
+                <p>Sats, USD or NGN — converted once, rate locked. You get a link and a QR.</p>
+              </div>
+            </article>
+            <article className="lp-step-card">
+              <span className="lp-step-num" aria-hidden="true">2</span>
+              <div>
+                <h3>Customer pays</h3>
+                <p>Instant transfer, or exact L1 BTC. Status updates live; a paid invoice shows a receipt.</p>
+              </div>
+            </article>
+            <article className="lp-step-card">
+              <span className="lp-step-num" aria-hidden="true">3</span>
+              <div>
+                <h3>Sats land in your vault</h3>
+                <p>You hold the key. Refund, pay out, or spend it yourself.</p>
+              </div>
+            </article>
+          </div>
+        </section>
+        <section className="lp-tools" aria-label="Ways to charge">
+          <article className="lp-tool-card">
+            <div className="lp-tool-head">
+              <h3>Point of sale</h3>
+              <span className="lp-demo-tag">Counter</span>
+            </div>
+            <p>A keypad that shows a QR on the till.</p>
+            <a className="lp-cta" href="#pos">Open point of sale →</a>
+          </article>
+          <article className="lp-tool-card">
+            <div className="lp-tool-head">
+              <h3>Payment links</h3>
+              <span className="lp-demo-tag">Share</span>
+            </div>
+            <p>A fixed price, or an amount the customer types.</p>
+            <a className="mc-secondary" href="#links">Create a payment link →</a>
+          </article>
+        </section>
+      </main>
+      <footer className="lp-footer">
+        <span>SatsLoom · Bitcoin signet · nothing here can move mainnet funds</span>
+        <span>
+          <a href="#dashboard">Merchant console →</a>
+          {" · "}
+          <a href="#lab">Lab →</a>
+        </span>
+      </footer>
     </div>
   );
 }

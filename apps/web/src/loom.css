@@ -373,21 +373,65 @@ html[data-theme="dark"] .mc-pill-demo { background: #3D2C16; color: #FFD7A8; }
   text-underline-offset: 4px;
 }
 
+/* Warm v5 (10 Dec 2026): "How it works" is three numbered cards, not a
+   text row. The vault/payouts table and recent invoices live in the
+   console, not on the landing page. */
 .lp-steps {
-  display: flex;
-  align-items: center;
-  gap: 18px;
-  padding: 72px clamp(20px, 4vw, 72px);
+  padding: 10px clamp(20px, 4vw, 72px) 18px;
 }
 
-.lp-steps p {
-  margin: 0;
+.lp-steps h2,
+.lp-ways h2 {
+  margin: 0 0 4px;
   font-family: "Fraunces", Georgia, serif;
-  font-size: clamp(1.35rem, 2vw, 1.85rem);
+  font-size: clamp(1.5rem, 2.6vw, 1.75rem);
   font-weight: 600;
   letter-spacing: -0.03em;
-  line-height: 1.15;
-  text-wrap: balance;
+}
+
+.lp-steps-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+  margin-top: 16px;
+}
+
+.lp-step-card {
+  display: flex;
+  gap: 14px;
+  align-items: flex-start;
+  padding: 26px;
+  border: 1px solid var(--line);
+  border-radius: 24px;
+  background: var(--paper-raised);
+  box-shadow: var(--shadow);
+}
+
+.lp-step-card h3 {
+  margin: 0;
+  font-family: "Fraunces", Georgia, serif;
+  font-size: 1.125rem;
+  font-weight: 600;
+}
+
+.lp-step-card p {
+  margin: 4px 0 0;
+  color: var(--ink-soft);
+  font-size: 0.95rem;
+}
+
+.lp-step-num {
+  flex: 0 0 36px;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: var(--surface-2);
+  color: #B9531F;
+  display: grid;
+  place-items: center;
+  font-family: "Fraunces", Georgia, serif;
+  font-weight: 600;
+  font-size: 1.05rem;
 }
 
 .lp-thread {
@@ -400,57 +444,45 @@ html[data-theme="dark"] .mc-pill-demo { background: #3D2C16; color: #FFD7A8; }
   opacity: 0.55;
 }
 
+/* Warm v5: point of sale + payment links are two small cards with a
+   button each, not two bare text links. */
 .lp-tools {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  padding: 0 clamp(20px, 4vw, 72px) 80px;
+  gap: 16px;
+  padding: 0 clamp(20px, 4vw, 72px) 16px;
 }
 
-.lp-tools a {
-  display: grid;
-  gap: 6px;
-  padding: 22px 8px 4px;
-  border-top: 1px solid var(--line);
-  color: inherit;
-  text-decoration: none;
+.lp-tool-card {
+  padding: 26px;
+  border: 1px solid var(--line);
+  border-radius: 24px;
+  background: var(--paper-raised);
+  box-shadow: var(--shadow);
 }
 
-.lp-tools a + a {
-  padding-left: 28px;
-  border-left: 1px solid var(--line);
-}
-
-.lp-tools strong {
-  font-family: "Fraunces", Georgia, serif;
-  font-size: clamp(1.7rem, 3vw, 2.5rem);
-  font-weight: 700;
-  letter-spacing: -0.03em;
-}
-
-.lp-tools span {
-  color: var(--ink-soft);
-}
-
-.lp-close {
+.lp-tool-head {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 24px;
-  background: #17120A;
-  color: #EFE7D3;
-  border-radius: 24px;
-  margin: 0 clamp(20px, 4vw, 72px) 72px;
-  padding: 64px clamp(20px, 4vw, 72px) 72px;
+  gap: 12px;
 }
 
-.lp-close h2 {
+.lp-tool-card h3 {
   margin: 0;
   font-family: "Fraunces", Georgia, serif;
-  font-size: clamp(2rem, 4vw, 3.4rem);
-  font-weight: 700;
-  letter-spacing: -0.035em;
-  line-height: 1;
-  text-wrap: balance;
+  font-size: 1.25rem;
+  font-weight: 600;
+}
+
+.lp-tool-card p {
+  margin: 0 0 14px;
+  color: var(--ink-soft);
+  font-size: 0.95rem;
+}
+
+.lp-tool-card .mc-secondary {
+  border-radius: 999px;
 }
 
 /* Console */
@@ -1578,3 +1610,208 @@ html[data-theme="light"] .co-secondary:hover { border-color: #B9531F; }
 html[data-theme="light"] .knot-a,
 html[data-theme="light"] .knot-tail { stroke: #B9531F; }
 html[data-theme="light"] .pos-keys button:active { background: #B9531F; color: #FFFFFF; }
+
+/* ============ WARM v5 (10 Dec 2026) ============ */
+/* Uncrowded homepage + One-bead logo A. Colour rule — one colour, one job:
+   terracotta #B9531F = actions only; sage #5B8A72 = Settled/Paid/vault;
+   amber #F7931A = live money only; cream page / white cards; dark #17120A
+   only for vault + lab panels. */
+
+/* Slim loom band, 64px: threads behind, One-bead mark embedded in a cream
+   pill. The hero starts right underneath. */
+.lp-band {
+  position: relative;
+  height: 64px;
+  margin: 20px clamp(20px, 4vw, 72px) 0;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  background: var(--paper-raised);
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+}
+.lp-band-threads {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.lp-band-mark {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  padding: 5px 14px 5px 5px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink);
+  text-decoration: none;
+  font-family: "Fraunces", Georgia, serif;
+  font-weight: 600;
+  font-size: 1.2rem;
+  letter-spacing: -0.03em;
+}
+
+/* Landing nav row under the band: console links, signet pill, demo store
+   button, theme toggle. */
+.lp-nav {
+  display: flex;
+  align-items: center;
+  gap: 16px 24px;
+  flex-wrap: wrap;
+  padding: 16px clamp(20px, 4vw, 72px);
+}
+.lp-nav nav {
+  display: flex;
+  gap: 24px;
+  flex-wrap: wrap;
+}
+.lp-nav nav a {
+  color: var(--ink-soft);
+  text-decoration: none;
+  font-size: 0.95rem;
+}
+.lp-nav nav a:hover { color: var(--ink); }
+.lp-nav .theme-toggle { margin-left: auto; }
+.lp-signet-pill,
+.lp-live-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-family: "DM Mono", ui-monospace, monospace;
+  font-size: 0.72rem;
+  color: var(--ok);
+  background: #EEF3EC;
+  border: 1px solid #D8E2D5;
+  padding: 7px 13px;
+  border-radius: 999px;
+}
+/* The signet pill sits in the nav (hidden on mobile); the live pill sits
+   in the hero copy and must wrap at 320px instead of clipping. It is a
+   grid item in .lp-copy, so it needs justify-self to hug its text
+   instead of stretching full-width. */
+.lp-signet-pill { white-space: nowrap; }
+.lp-live-pill { flex-wrap: wrap; justify-self: start; }
+.lp-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--ok);
+  flex: 0 0 auto;
+}
+.lp-nav-cta { min-height: 40px; padding: 10px 18px; font-size: 0.95rem; }
+.lp-cta-short { display: none; }
+
+/* Hero: two columns on desktop, stacked on mobile. */
+.lp-hero-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 40px;
+  align-items: start;
+  padding: 20px clamp(20px, 4vw, 72px) 12px;
+}
+@media (min-width: 900px) {
+  .lp-hero-grid { grid-template-columns: 1fr 1fr; gap: 44px; }
+}
+.lp-hero-grid .lp-demo { margin: 0; max-width: none; }
+.lp-hero-grid .lp-copy { margin-top: 0; }
+.lp-live-pill { margin-bottom: 2px; }
+
+/* Thread divider between hero and the ways section. */
+.lp-divider {
+  display: block;
+  height: 12px;
+  margin: 32px clamp(20px, 4vw, 72px);
+  border-radius: 99px;
+  background:
+    repeating-linear-gradient(90deg, #B9531F 0 26px, transparent 26px 34px, #5B8A72 34px 60px, transparent 60px 68px);
+  opacity: 0.55;
+}
+
+/* "Two ways to pay. One vault." — three cards. */
+.lp-ways {
+  padding: 10px clamp(20px, 4vw, 72px) 18px;
+}
+.lp-ways > p {
+  margin: 0 0 16px;
+  color: var(--ink-soft);
+}
+.lp-ways-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+}
+.lp-way-card {
+  padding: 26px;
+  border: 1px solid var(--line);
+  border-radius: 24px;
+  background: var(--paper-raised);
+  box-shadow: var(--shadow);
+}
+.lp-way-card h3 {
+  margin: 10px 0 0;
+  font-family: "Fraunces", Georgia, serif;
+  font-size: 1.25rem;
+  font-weight: 600;
+}
+.lp-way-card p {
+  margin: 6px 0 0;
+  color: var(--ink-soft);
+  font-size: 0.95rem;
+}
+.lp-tag-warn {
+  font-family: "DM Mono", ui-monospace, monospace;
+  font-size: 0.7rem;
+  color: #8A6D00;
+  background: #FDF6DD;
+  border: 1px solid #E8D9A0;
+  padding: 3px 10px;
+  border-radius: 999px;
+}
+
+/* Demo card: heading + tag may wrap on narrow screens. */
+.lp-demo-head { flex-wrap: wrap; }
+
+/* Landing footer: console + lab live one tap away. */
+.lp-footer {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  border-top: 1px solid var(--line);
+  margin: 16px clamp(20px, 4vw, 72px) 0;
+  padding: 22px 0 40px;
+  color: var(--ink-soft);
+  font-size: 0.85rem;
+}
+.lp-footer a { color: var(--ink); text-decoration: none; font-weight: 600; }
+
+/* ============ WARM v5 responsive ============ */
+/* Verified widths: 320, 360, 390, 414, 600, 768, 1024, 1280, 1600. */
+@media (max-width: 860px) {
+  .lp-ways-grid,
+  .lp-steps-grid {
+    grid-template-columns: 1fr;
+  }
+  .lp-tools {
+    grid-template-columns: 1fr;
+  }
+}
+@media (max-width: 760px) {
+  .lp-nav nav,
+  .lp-signet-pill {
+    display: none;
+  }
+  .lp-nav { flex-wrap: nowrap; }
+  .lp-nav .theme-toggle { margin-left: 0; }
+  .lp-cta-full { display: none; }
+  .lp-cta-short { display: inline; }
+}
+@media (max-width: 700px) {
+  .lp-nav .lp-cta { width: auto; }
+  .lp-demo-actions { flex-direction: column; align-items: stretch; }
+  .lp-demo-actions .lp-cta,
+  .lp-demo-actions .mc-secondary { width: 100%; }
+}
