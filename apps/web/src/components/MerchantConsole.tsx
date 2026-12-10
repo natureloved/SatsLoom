@@ -6,6 +6,7 @@ import type { ConsoleSection } from "../lib/routes";
 import { Logo } from "./Logo";
 import { EmptyNote, WeaveMeter } from "./motifs";
 import { DeveloperScreen, PaymentLinksScreen, PayoutsScreen } from "./store-screens";
+import { VaultSettings } from "./VaultSettings";
 import { ThemeToggle, useTheme } from "./ThemeProvider";
 
 type InvoiceRow = {
@@ -69,7 +70,7 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
   const { theme, toggle } = useTheme();
   const [overview, setOverview] = useState<Overview | null>(null);
   const [invoices, setInvoices] = useState<InvoiceRow[]>([]);
-  const [vault, setVault] = useState<{ vaultAddress?: string; spendableSats?: string | null } | null>(null);
+  const [vault, setVault] = useState<{ vaultAddress?: string | null; keyAddress?: string; xOnlyKey?: string; custody?: string; custodyLabel?: string; spendableSats?: string | null } | null>(null);
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState("");
   const [detail, setDetail] = useState<InvoiceRow | null>(null);
@@ -260,7 +261,8 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
                 <>
                   <span>Balance</span>
                   <strong>{formatSats(vault.spendableSats)}</strong>
-                  <small>sats in your vault</small>
+                  <small>sats you can send</small>
+                  {vault?.custodyLabel && <span className={vault.custody === "merchant" ? "mc-pill mc-pill-hold" : "mc-pill mc-pill-demo"}>{vault.custodyLabel}</span>}
                 </>
               ) : (
                 <>
@@ -376,20 +378,13 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
               Test mode
             </label>
             <p className="mc-muted">Test payments are practice. No bitcoin moves. The store name is set on the API.</p>
-            <h3>Vault</h3>
-            {vault?.vaultAddress ? (
-              <p className="mc-muted"><code>{vault.vaultAddress}</code></p>
-            ) : (
-              <p className="mc-muted">No vault yet. Create one to show a balance and accept wallet payments.</p>
-            )}
-            <button type="button" className="mc-primary" disabled={busy} onClick={() => {
-              setBusy(true);
-              setError("");
-              apiFetch("/api/tachi/merchant-vault", { method: "POST", headers: operatorHeaders(), body: "{}" })
-                .then(() => load())
-                .catch((cause) => setError(cause instanceof Error ? cause.message : String(cause)))
-                .finally(() => setBusy(false));
-            }}>Create vault</button>
+            <VaultSettings
+              vault={vault}
+              busy={busy}
+              onBusy={setBusy}
+              onError={setError}
+              onConnected={() => { load().catch((cause) => setError(cause instanceof Error ? cause.message : String(cause))); }}
+            />
             <label>Operator token
               <input type="password" value={tokenDraft} autoComplete="off" onChange={(event) => setTokenDraft(event.target.value)} />
             </label>

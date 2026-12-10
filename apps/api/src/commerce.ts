@@ -2,6 +2,7 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { StoreCurrency } from "@satsloom/domain";
+import type { PreparedTransfer } from "./payout-prepare.ts";
 import type { BtcPrices } from "./rates.ts";
 import { satsloomDataDir } from "./data-dir.ts";
 
@@ -54,7 +55,7 @@ export type PaymentLink = {
   createdAt: string;
 };
 
-export type MerchantPayoutStatus = "sent" | "not-sent" | "failed";
+export type MerchantPayoutStatus = "sent" | "not-sent" | "failed" | "awaiting-signature";
 
 export type MerchantPayout = {
   id: string;
@@ -68,6 +69,8 @@ export type MerchantPayout = {
   transferHash?: string;
   explorerUrl?: string;
   feeSats?: string;
+  /** Unsigned transfer, present until the merchant signs it. No private key. */
+  prepared?: PreparedTransfer;
   createdAt: string;
 };
 
@@ -284,6 +287,26 @@ export function addMerchantPayout(payout: MerchantPayout): MerchantPayout {
   if (state.payouts.length > 500) state.payouts.splice(0, state.payouts.length - 500);
   persist();
   return payout;
+}
+
+export function getMerchantPayout(id: string): MerchantPayout | null {
+  return state.payouts.find((payout) => payout.id === id) ?? null;
+}
+
+export function updateMerchantPayout(id: string, patch: Partial<MerchantPayout>): MerchantPayout | null {
+  const payout = state.payouts.find((item) => item.id === id);
+  if (!payout) return null;
+  Object.assign(payout, patch);
+  persist();
+  return payout;
+}
+
+/** VTXOs reserved by a withdrawal that is waiting for the merchant's signature. */
+export function reservedVtxoIds(): Set<string> {
+  const ids = state.payouts
+    .filter((payout) => payout.status === "awaiting-signature" && payout.prepared?.inputVtxoId)
+    .map((payout) => payout.prepared!.inputVtxoId);
+  return new Set(ids);
 }
 
 export function spentVtxoIds(): Set<string> {

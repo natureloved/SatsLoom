@@ -187,6 +187,11 @@ export interface TachiAdapter {
    * which nobody holds. Throws for a vault this instance never created.
    */
   getVaultXOnlyKey(vaultId: string): string;
+  /**
+   * Unspent VTXOs owned by an x-only key. Does not need a local vault or a
+   * private key — the daemon indexes them by the public key.
+   */
+  listOwnerVtxos(xOnlyHex: string): Promise<Array<{ id: string; amountSats: bigint }>>;
   /** Confirmed balance of the vault's funding wallet, in sats. */
   getFundingWalletBalance(vaultId: string): Promise<bigint>;
   findConfirmedVaultDeposit(vaultId: string, minimumSats: bigint): Promise<{ txid: string; amountSats: bigint } | null>;
@@ -615,7 +620,12 @@ export class TachiSdkAdapter implements TachiAdapter {
   async listUnspentVtxos(vaultId: string) {
     const vault = this.vaults.get(vaultId);
     if (!vault) throw new Error("Unknown vault; create it before querying VTXOs");
-    const existing = await this.client.getAddressVtxos(vault.userKey.xOnly.toString("hex"), true);
+    return this.listOwnerVtxos(vault.userKey.xOnly.toString("hex"));
+  }
+
+  async listOwnerVtxos(xOnlyHex: string) {
+    if (!/^[0-9a-f]{64}$/i.test(xOnlyHex)) throw new Error("Not an x-only public key (64 hex chars)");
+    const existing = await this.client.getAddressVtxos(xOnlyHex.toLowerCase(), true);
     return this.parseUnspentVtxos(existing.vtxos);
   }
 

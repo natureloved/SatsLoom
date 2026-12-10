@@ -87,7 +87,9 @@ The layout is mobile-first and verified overflow-free at 320, 360, 390, 414, 600
 
 ### Wallet connect
 
-A visitor can pay a pay-to-vault invoice from their own signet wallet in one click. The checkout offers **Connect Xverse** (via sats-connect) and **Connect UniSat**; if neither is installed it shows install links instead, and the manual address + amount stays as the fallback. The wallet signs the exact deposit to the merchant vault address in-wallet — keys never leave the wallet, and the site never asks for, accepts, or handles a mnemonic, seed phrase, or private key anywhere in this flow. A wallet on the wrong network cannot pay: only tb1… (signet) payment addresses are accepted, so a mainnet wallet fails loudly instead of sending real funds. The instant path still pays from the demo customer vault on the server — a visitor cannot connect their own Tachi vault to it, because that would need their vault mnemonic, which this site will never ask for.
+A visitor can pay a pay-to-vault invoice from their own signet wallet in one click, and only when the store is on the demo vault. The checkout offers **Connect Xverse** (via sats-connect) and **Connect UniSat**; if neither is installed it shows install links instead, and the manual address + amount stays as the fallback. The wallet signs the exact deposit to the merchant vault address in-wallet. Customer checkout never asks for a mnemonic. A wallet on the wrong network cannot pay: only tb1… (signet) payment addresses are accepted, so a mainnet wallet fails loudly instead of sending real funds. The instant path still pays from the demo customer vault on the server — a visitor cannot connect their own Tachi vault to it, because that would need their vault mnemonic, which this site will never ask for.
+
+The merchant’s own key is different. In Settings they paste an x-only public key, or create a vault on this device. Those words are generated in the browser with the Tachi SDK, shown once, and not sent. The server stores the public key. A locked copy can stay in this browser; the written words are the backup. The old server-held vault remains as **Demo vault (SatsLoom holds keys, signet only)**. Pay-to-vault uses only that demo vault, because registering the deposit needs a signature the server does not have for a merchant-held key.
 
 ## Simulation surface
 
@@ -140,7 +142,7 @@ Create a free database and copy its **pooled** connection string (TLS on).
 - Neon: New project, then Connect, pooled connection. The host looks like `ep-….neon.tech` and the URL includes `sslmode=require`.
 - Supabase: Project Settings, Database, Connection string, URI, **Transaction pooler** (port 6543). Append `?sslmode=require` if it is missing.
 
-That URL is `DATABASE_URL`. It will hold invoice state and the signet vault files, including mnemonics. Treat the database as a secret. Do not commit the URL.
+That URL is `DATABASE_URL`. It will hold invoice state and, if you use the demo vault, that vault’s signet mnemonic. A merchant-held key is not stored there — only the public key. Treat the database as a secret. Do not commit the URL.
 
 On startup the API runs `CREATE TABLE IF NOT EXISTS satsloom_documents` itself. There is no migration command.
 
@@ -229,6 +231,7 @@ scripts/liveness-audit.ts       Per-capability verification report (npm run audi
 - The rail never credits on trust: it verifies the preimage, and a `paid` state without a matching preimage fails closed.
 - Webhooks require an exact HTTPS origin allow-list plus a signing secret; the hostname is pinned to public IPv4 at delivery time to reduce DNS-rebinding SSRF risk, and redirects are never followed.
 - Non-public API routes require `SATSLOOM_ADMIN_TOKEN` when demo mode is disabled. The two exceptions are creating an invoice (`POST /api/invoices`) and opening a checkout session (`POST /api/checkout/session`): they move no money, they are rate-limited, and the public site issues invoices from the browser, where no admin token exists.
+- The merchant holds their key by default. The API stores the x-only public key. The demo vault is the only path that keeps a mnemonic, and only for signet. Withdrawals of a merchant-held balance are signed in the browser.
 - Secrets are never written into `.git/config`, the remote URL, or commit history. Pass a GitHub token inline (`git -c http.extraHeader='Authorization: Basic …'`) if you contribute commits.
 
 ## License

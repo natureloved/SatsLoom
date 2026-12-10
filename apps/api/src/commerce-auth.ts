@@ -31,6 +31,7 @@ export function scopeForRoute(method: string, routePath: string): ApiScope | "pu
     "GET /api/merchant/payouts": "payouts:read",
     "GET /api/merchant/balance": "payouts:read",
     "POST /api/merchant/payouts": "payouts:write",
+    "POST /api/merchant/payouts/:id/submit": "payouts:write",
     "GET /api/webhooks": "webhooks:manage",
     "POST /api/webhooks/:id/redeliver": "webhooks:manage",
   };

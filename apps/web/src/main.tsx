@@ -1,4 +1,7 @@
+import { Buffer } from "buffer";
 import React, { useEffect, useState } from "react";
+
+if (!globalThis.Buffer) globalThis.Buffer = Buffer;
 import { createRoot } from "react-dom/client";
 import { DeveloperLab } from "./components/DeveloperLab";
 import { Landing } from "./components/Landing";
