@@ -241,8 +241,7 @@ export interface TachiAdapter {
    * (`vtxoId`, minted by the L1 deposit at `fundingTxid`/`fundingVout`),
    * or a transfer-minted VTXO owned by the vault's user key (e.g. a
    * previous payment's change, referenced by the transfer hash and output
-   * index that minted it). Single input only. Fails loudly when no single
-   * VTXO covers amount + fee.
+   * index that minted it).
    *
    * The fee comes from the daemon's own estimate, capped at
    * TACHI_MAX_FEE_SATS (default 1,000 sats) — never a hard-coded number.
@@ -281,9 +280,17 @@ export interface TachiAdapter {
     vaultId: string;
     recipientXOnlyHex: string;
     amountSats: bigint;
-    fundingTxid: string;
-    fundingVout: number;
-    vtxoId: string;
+    /** Legacy single-input form. */
+    fundingTxid?: string;
+    fundingVout?: number;
+    vtxoId?: string;
+    /**
+     * Multi-input form: combine several VTXOs owned by the vault user key
+     * to cover amount + fee (coin selection is the caller's job; every
+     * input is verified on the ledger here). Change returns to the sender
+     * x-only key. Takes precedence over the legacy triple.
+     */
+    inputs?: Array<{ fundingTxid: string; fundingVout: number; vtxoId: string }>;
   }): Promise<{
     transferHash: string;
     recipientVtxoId: string;
@@ -292,6 +299,7 @@ export interface TachiAdapter {
     epoch: number;
     feeSats: bigint;
     inputVtxoId: string;
+    inputVtxoIds: string[];
   }>;
   /**
    * Pays `amountSats` from one vault's funding wallet into another vault's P2TR.
@@ -695,9 +703,10 @@ export class TachiSdkAdapter implements TachiAdapter {
     vaultId: string;
     recipientXOnlyHex: string;
     amountSats: bigint;
-    fundingTxid: string;
-    fundingVout: number;
-    vtxoId: string;
+    fundingTxid?: string;
+    fundingVout?: number;
+    vtxoId?: string;
+    inputs?: Array<{ fundingTxid: string; fundingVout: number; vtxoId: string }>;
   }): Promise<{
     transferHash: string;
     recipientVtxoId: string;
@@ -706,8 +715,18 @@ export class TachiSdkAdapter implements TachiAdapter {
     epoch: number;
     feeSats: bigint;
     inputVtxoId: string;
+    inputVtxoIds: string[];
   }> {
-    const { vaultId, recipientXOnlyHex, amountSats, fundingTxid, fundingVout, vtxoId } = input;
+    const { vaultId, recipientXOnlyHex, amountSats } = input;
+    const spendInputs = input.inputs && input.inputs.length > 0
+      ? input.inputs
+      : input.fundingTxid && input.vtxoId && input.fundingVout != null
+        ? [{ fundingTxid: input.fundingTxid, fundingVout: input.fundingVout, vtxoId: input.vtxoId }]
+        : [];
+    if (spendInputs.length === 0) throw new Error("Transfer needs at least one input VTXO");
+    if (new Set(spendInputs.map((entry) => entry.vtxoId.toLowerCase())).size !== spendInputs.length) {
+      throw new Error("Transfer inputs contain a duplicate VTXO");
+    }
     const vault = this.vaults.get(vaultId);
     const signer = this.signers.get(vaultId);
     if (!vault || !signer) throw new Error("Unknown vault; create it before transferring");
@@ -730,9 +749,11 @@ export class TachiSdkAdapter implements TachiAdapter {
       );
     }
     const senderChangeAddress = xOnlyKeyToP2trAddress(senderXOnlyHex, this.config.network);
-    if (!/^[0-9a-f]{64}$/i.test(fundingTxid)) throw new Error(`Not a funding txid: ${fundingTxid}`);
-    if (!Number.isInteger(fundingVout) || fundingVout < 0) throw new Error(`Funding vout must be a non-negative integer, got ${fundingVout}`);
-    if (!/^[0-9a-f]{64}$/i.test(vtxoId)) throw new Error(`Not a VTXO id: ${vtxoId}`);
+    for (const entry of spendInputs) {
+      if (!/^[0-9a-f]{64}$/i.test(entry.fundingTxid)) throw new Error(`Not a funding txid: ${entry.fundingTxid}`);
+      if (!Number.isInteger(entry.fundingVout) || entry.fundingVout < 0) throw new Error(`Funding vout must be a non-negative integer, got ${entry.fundingVout}`);
+      if (!/^[0-9a-f]{64}$/i.test(entry.vtxoId)) throw new Error(`Not a VTXO id: ${entry.vtxoId}`);
+    }
 
     // The fee comes from the daemon's own estimate, capped — never a
     // hard-coded number. The experiment paid 1,000 sats because it was
@@ -746,39 +767,42 @@ export class TachiSdkAdapter implements TachiAdapter {
       throw new Error(`Daemon recommended fee ${feeSats} sats exceeds TACHI_MAX_FEE_SATS=${maxFeeSats}`);
     }
 
-    // The input must be a deposit-minted VTXO owned by the vault's user key:
-    // verify it on the ledger rather than trusting the caller's record. A
-    // vault-key-owned VTXO (a previous transfer's change, or a merchant's
-    // received payment) is refused here — spending it with the user key is
-    // exactly the daemon's code-6 rejection, and trying would burn a nonce.
-    const inputVtxo = await getVtxo(vtxoId, { baseUrl: this.config.daemonRpcUrl, timeoutMs: this.config.timeoutMs });
-    if (inputVtxo.spent) throw new Error(`VTXO ${vtxoId} is already spent`);
-    if (String(inputVtxo.owner).toLowerCase() !== senderXOnlyHex.toLowerCase()) {
-      throw new Error(
-        `VTXO ${vtxoId} is owned by ${String(inputVtxo.owner).slice(0, 16)}…, not by this vault's user key — ` +
-          `it is a vault-address VTXO (a payment sent to a vault P2TR address under the old model) and cannot be spent with the user key. ` +
-          `Top the vault up with a fresh deposit for a spendable VTXO.`,
-      );
-    }
-    // A VTXO locked for the vault cannot be transferred either (the daemon
-    // answers code 13). getVtxo carries no lock flag, so read it from the
-    // user-key listing, which does — a listed, locked VTXO stops here
-    // instead of after a nonce has been spent on a rejected transfer.
+    // Every input must be a VTXO owned by the vault's user key: verify on
+    // the ledger rather than trusting the caller's record. A vault-address
+    // VTXO is refused here — spending it with the user key is exactly the
+    // daemon's code-6 rejection, and trying would burn a nonce.
     const listed = await this.client.getAddressVtxos(senderXOnlyHex, true);
-    const listedInput = listed.vtxos.find((v) => v.id.toLowerCase() === vtxoId.toLowerCase());
-    if (listedInput?.locked) throw new Error(`VTXO ${vtxoId} is locked for the vault and cannot be transferred`);
-    const inputAmountSats = BigInt(inputVtxo.amountSats);
+    const verifiedInputs: Array<{ fundingTxid: string; fundingVout: number; vtxoId: string; amountSats: bigint }> = [];
+    for (const entry of spendInputs) {
+      const inputVtxo = await getVtxo(entry.vtxoId, { baseUrl: this.config.daemonRpcUrl, timeoutMs: this.config.timeoutMs });
+      if (inputVtxo.spent) throw new Error(`VTXO ${entry.vtxoId.slice(0, 8)}… is already spent`);
+      if (String(inputVtxo.owner).toLowerCase() !== senderXOnlyHex.toLowerCase()) {
+        throw new Error(
+          `VTXO ${entry.vtxoId.slice(0, 8)}… is not owned by this vault's user key, so it cannot be spent here. ` +
+            `Top the vault up with a fresh deposit for a spendable VTXO.`,
+        );
+      }
+      // A VTXO locked for the vault cannot be transferred either (the daemon
+      // answers code 13). getVtxo carries no lock flag, so read it from the
+      // user-key listing, which does.
+      const listedInput = listed.vtxos.find((v) => v.id.toLowerCase() === entry.vtxoId.toLowerCase());
+      if (listedInput?.locked) throw new Error(`VTXO ${entry.vtxoId.slice(0, 8)}… is locked for the vault and cannot be transferred`);
+      verifiedInputs.push({ ...entry, amountSats: BigInt(inputVtxo.amountSats) });
+    }
+    const inputAmountSats = verifiedInputs.reduce((sum, entry) => sum + entry.amountSats, 0n);
     if (inputAmountSats < amountSats + feeSats) {
+      const shortfall = amountSats + feeSats - inputAmountSats;
       throw new Error(
-        `No single VTXO covers ${amountSats} sats + ${feeSats} sats fee: the recorded VTXO ${vtxoId} holds ${inputAmountSats} sats. ` +
-          `Top the vault up with a fresh deposit; this version never splits a payment across VTXOs.`,
+        `Not enough spendable balance: this needs ${amountSats + feeSats} sats including the ${feeSats}-sat network fee, ` +
+          `and the selected balance holds ${inputAmountSats} sats — ${shortfall} sats short. ` +
+          `Receive another payment or top the vault up, then try again.`,
       );
     }
     const changeSats = inputAmountSats - amountSats - feeSats;
     if (changeSats > 0n && changeSats < SAFE_DUST_THRESHOLD_SATS) {
       throw new Error(
-        `Transfer would leave ${changeSats} sats of change, below the ${SAFE_DUST_THRESHOLD_SATS}-sat dust floor. ` +
-          `Pay an amount that leaves no change, or top the vault up again.`,
+        `That amount would leave ${changeSats} sats of change, below the ${SAFE_DUST_THRESHOLD_SATS}-sat minimum. ` +
+          `Choose a slightly different amount.`,
       );
     }
 
@@ -798,15 +822,13 @@ export class TachiSdkAdapter implements TachiAdapter {
         .map((v) => v.id),
     );
 
-    const psbtInputs = [
-      {
-        txid: fundingTxid,
-        vout: fundingVout,
-        valueSats: inputAmountSats,
-        scriptPubKey: Buffer.from(vault.p2tr.output).toString("hex"),
-        vtxoId: Buffer.from(vtxoId, "hex"),
-      },
-    ];
+    const psbtInputs = verifiedInputs.map((entry) => ({
+      txid: entry.fundingTxid,
+      vout: entry.fundingVout,
+      valueSats: entry.amountSats,
+      scriptPubKey: Buffer.from(vault.p2tr.output).toString("hex"),
+      vtxoId: Buffer.from(entry.vtxoId, "hex"),
+    }));
     const psbtOutputs: Array<{ address: string; valueSats: bigint }> = [
       { address: recipientAddress, valueSats: amountSats },
     ];
@@ -847,8 +869,9 @@ export class TachiSdkAdapter implements TachiAdapter {
     if (decoded.feeSats !== feeSats) throw new Error(`Daemon read a fee of ${decoded.feeSats} sats, expected ${feeSats}`);
     if (decoded.vin.length !== psbtInputs.length) throw new Error(`Daemon read ${decoded.vin.length} input(s), expected ${psbtInputs.length}`);
     if (decoded.vout.length !== psbtOutputs.length) throw new Error(`Daemon read ${decoded.vout.length} output(s), expected ${psbtOutputs.length}`);
-    if (decoded.vin.some((entry) => entry.valueSats < amountSats)) {
-      throw new Error("A decoded input is smaller than the amount being moved");
+    const decodedInputSats = decoded.vin.reduce((sum, entry) => sum + entry.valueSats, 0n);
+    if (decodedInputSats < amountSats + feeSats) {
+      throw new Error("The decoded inputs do not cover the amount plus fee");
     }
 
     const broadcast = await broadcastTachiTx(signed, {
@@ -913,7 +936,8 @@ export class TachiSdkAdapter implements TachiAdapter {
       changeVout,
       epoch: committed.epoch,
       feeSats,
-      inputVtxoId: vtxoId,
+      inputVtxoId: verifiedInputs[0].vtxoId,
+      inputVtxoIds: verifiedInputs.map((entry) => entry.vtxoId),
     };
   }
 

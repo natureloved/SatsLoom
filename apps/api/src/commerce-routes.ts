@@ -40,7 +40,7 @@ import {
   ONCHAIN_PAYOUT_NOTE,
   classifyDestination,
   merchantPayoutExecutor,
-  pickCredit,
+  selectCredits,
   readVaultBalances,
   transferPayout,
 } from "./merchant-payout.ts";
@@ -350,9 +350,18 @@ export function registerCommerceRoutes(app: FastifyInstance, deps: CommerceDeps)
       // Reserve the selected input synchronously, before any await, so a
       // concurrent preparation cannot select the same VTXO. The reservation
       // is persisted, so the hold survives a restart until it expires.
-      const candidate = pickCredit(credits, amountSats);
-      const reservationToken = candidate ? reserveVtxo(candidate.vtxoId, "prepare", PAYOUT_PREPARE_TTL_MS) : null;
-      if (candidate && !reservationToken) {
+      const selected = selectCredits(credits, amountSats);
+      const reservationTokens: string[] = [];
+      let reservationFailed = false;
+      for (const credit of selected ?? []) {
+        const token = reserveVtxo(credit.vtxoId, "prepare", PAYOUT_PREPARE_TTL_MS);
+        if (!token) { reservationFailed = true; break; }
+        reservationTokens.push(token);
+      }
+      if (reservationFailed) {
+        for (const token of reservationTokens) releaseVtxoReservation(token);
+      }
+      if (selected && reservationFailed) {
         const payout = addMerchantPayout(newPayout({
           amountSats: amountSats.toString(),
           destination: destination.toLowerCase(),
@@ -368,10 +377,11 @@ export function registerCommerceRoutes(app: FastifyInstance, deps: CommerceDeps)
           amountSats,
           destinationXOnly: destination.toLowerCase(),
           merchantXOnlyKey: vault.xOnlyKey,
-          credits: candidate ? [candidate] : credits,
+          credits: selected ?? credits,
         });
-        if (candidate && prepared.inputVtxoId !== candidate.vtxoId) {
-          throw new Error("Prepared transfer does not spend the reserved input.");
+        const preparedIds = prepared.inputVtxoIds ?? [prepared.inputVtxoId];
+        if (selected && !preparedIds.every((id) => selected.some((credit) => credit.vtxoId === id))) {
+          throw new Error("Prepared transfer does not spend the reserved inputs.");
         }
         const payout = addMerchantPayout(newPayout({
           amountSats: amountSats.toString(),
@@ -383,13 +393,14 @@ export function registerCommerceRoutes(app: FastifyInstance, deps: CommerceDeps)
           prepared,
           feeSats: prepared.feeSats,
         }));
-        if (reservationToken) {
-          const expiresAt = bindVtxoReservation(reservationToken, payout.id);
-          if (expiresAt) updateMerchantPayout(payout.id, { reservationExpiresAt: expiresAt });
+        let reservationExpiresAt: string | undefined;
+        for (const token of reservationTokens) {
+          reservationExpiresAt = bindVtxoReservation(token, payout.id) ?? reservationExpiresAt;
         }
+        if (reservationExpiresAt) updateMerchantPayout(payout.id, { reservationExpiresAt });
         return deps.envelope(request.id, getMerchantPayout(payout.id) ?? payout, { simulation: false, executed: false });
       } catch (error) {
-        if (reservationToken) releaseVtxoReservation(reservationToken);
+        for (const token of reservationTokens) releaseVtxoReservation(token);
         const message = error instanceof Error ? error.message : String(error);
         const payout = addMerchantPayout(newPayout({
           amountSats: amountSats.toString(),
@@ -440,9 +451,18 @@ export function registerCommerceRoutes(app: FastifyInstance, deps: CommerceDeps)
       ...credit,
     }))].filter((credit) => !reserved.has(credit.vtxoId) && !spent.has(credit.vtxoId));
     // Same reserve-before-await rule for the server-signed path.
-    const candidate = pickCredit(credits, amountSats);
-    const reservationToken = candidate ? reserveVtxo(candidate.vtxoId, "server-transfer", PAYOUT_PREPARE_TTL_MS) : null;
-    if (candidate && !reservationToken) {
+    const selected = selectCredits(credits, amountSats);
+    const reservationTokens: string[] = [];
+    let reservationFailed = false;
+    for (const credit of selected ?? []) {
+      const token = reserveVtxo(credit.vtxoId, "server-transfer", PAYOUT_PREPARE_TTL_MS);
+      if (!token) { reservationFailed = true; break; }
+      reservationTokens.push(token);
+    }
+    if (reservationFailed) {
+      for (const token of reservationTokens) releaseVtxoReservation(token);
+    }
+    if (selected && reservationFailed) {
       const payout = addMerchantPayout(newPayout({
         amountSats: amountSats.toString(),
         destination: destination.toLowerCase(),
@@ -454,9 +474,9 @@ export function registerCommerceRoutes(app: FastifyInstance, deps: CommerceDeps)
       return reply.code(409).send(deps.envelope(request.id, payout, { error: payout.note, simulation: false, executed: false }));
     }
     try {
-      const result = await transferPayout({ amountSats, destination, credits: candidate ? [candidate] : credits });
-      markVtxoSpent(result.spentVtxoId);
-      if (reservationToken) releaseVtxoReservation(reservationToken);
+      const result = await transferPayout({ amountSats, destination, credits: selected ?? credits });
+      for (const vtxoId of result.spentVtxoIds ?? [result.spentVtxoId]) markVtxoSpent(vtxoId);
+      for (const token of reservationTokens) releaseVtxoReservation(token);
       if (result.change) addExtraCredit(result.change);
       const payout = addMerchantPayout(newPayout({
         amountSats: amountSats.toString(),
@@ -540,7 +560,9 @@ export function registerCommerceRoutes(app: FastifyInstance, deps: CommerceDeps)
     const prepared = claim.prepared;
     try {
       const result = await submitClientTransfer(signedTxHex, prepared);
-      if (prepared.inputVtxoId) markVtxoSpent(prepared.inputVtxoId);
+      for (const vtxoId of prepared.inputVtxoIds ?? [prepared.inputVtxoId]) {
+        if (vtxoId) markVtxoSpent(vtxoId);
+      }
       releaseVtxoReservation(payout.id);
       if (result.change) addExtraCredit(result.change);
       const updated = updateMerchantPayout(payout.id, {

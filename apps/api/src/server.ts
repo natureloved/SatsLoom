@@ -2036,7 +2036,10 @@ app.post("/api/invoices/:id/refund", async (request: any, reply) => {
       return reply.code(409).send(envelope(request.id, null, { error: PAY_VAULT_REFUND_REASON, simulation: false, executed: false }));
     }
     try {
-      const result = await executeTachiInstantRefund(aggregate.tachiCredit);
+      const refundCandidates = [...aggregates.values()]
+        .filter((item) => item.lifecycle === "SETTLED" && item.tachiCredit?.rail === "tachi-pay-instant")
+        .map((item) => item.tachiCredit!);
+      const result = await executeTachiInstantRefund(aggregate.tachiCredit, refundCandidates);
       aggregate.invoice.status = "refunded";
       aggregate.lifecycle = "REFUNDED";
       const refund = {

@@ -13,7 +13,7 @@ import {
 } from "@tachibtc/taurus-vault-core";
 import { loadTachiConfig, xOnlyKeyToP2trAddress, type TachiNetwork } from "@satsloom/tachi-adapter";
 import type { TachiCredit } from "@satsloom/domain";
-import { NO_CREDIT_NOTE, pickCredit } from "./merchant-payout.ts";
+import { NO_CREDIT_NOTE, selectCredits } from "./merchant-payout.ts";
 
 /**
  * Unsigned Tachi transfer the merchant signs in the browser.
@@ -26,6 +26,7 @@ export type PreparedTransfer = {
   amountSats: string;
   feeSats: string;
   nonce: string;
+  /** First input, kept for older records/clients. */
   input: {
     txid: string;
     vout: number;
@@ -33,6 +34,15 @@ export type PreparedTransfer = {
     vtxoId: string;
     scriptPubKey: string;
   };
+  /** Every input the transfer spends (coin selection may combine VTXOs). */
+  inputs?: Array<{
+    txid: string;
+    vout: number;
+    valueSats: string;
+    vtxoId: string;
+    scriptPubKey: string;
+  }>;
+  inputVtxoIds?: string[];
   outputs: Array<{ address: string; valueSats: string }>;
   psbtBase64: string;
   /** Compressed node keys, in the order the vault leaf was built. */
@@ -88,6 +98,8 @@ export async function buildUnsignedTransfer(input: {
   feeSats: bigint;
   nonce: bigint;
   funding: { txid: string; vout: number; valueSats: bigint; vtxoId: string };
+  /** Additional inputs combined with `funding` to cover amount + fee. */
+  extraFunding?: Array<{ txid: string; vout: number; valueSats: bigint; vtxoId: string }>;
   nodePubkeys: string[];
   threshold: number;
   csvBlocks?: number;
@@ -100,7 +112,9 @@ export async function buildUnsignedTransfer(input: {
   }
   if (input.amountSats <= 0n) throw new Error("Enter an amount in sats.");
   if (input.feeSats <= 0n) throw new Error("The fee must be a positive number of sats.");
-  const changeSats = input.funding.valueSats - input.amountSats - input.feeSats;
+  const fundingInputs = [input.funding, ...(input.extraFunding ?? [])];
+  const inputSats = fundingInputs.reduce((sum, entry) => sum + entry.valueSats, 0n);
+  const changeSats = inputSats - input.amountSats - input.feeSats;
   if (changeSats < 0n) throw new Error(NO_CREDIT_NOTE);
   if (changeSats > 0n && changeSats < DUST_SATS) {
     throw new Error(`That would leave ${changeSats} sats of change, under the ${DUST_SATS}-sat dust limit. Choose another amount.`);
@@ -123,13 +137,13 @@ export async function buildUnsignedTransfer(input: {
     outputs.push({ address: changeAddress, valueSats: changeSats });
   }
   const scriptPubKey = Buffer.from(vault.p2tr.output).toString("hex");
-  const psbtInputs = [{
-    txid: input.funding.txid,
-    vout: input.funding.vout,
-    valueSats: input.funding.valueSats,
+  const psbtInputs = fundingInputs.map((entry) => ({
+    txid: entry.txid,
+    vout: entry.vout,
+    valueSats: entry.valueSats,
     scriptPubKey,
-    vtxoId: Buffer.from(input.funding.vtxoId, "hex"),
-  }];
+    vtxoId: Buffer.from(entry.vtxoId, "hex"),
+  }));
   const built = buildVtxoPsbt({ vault, inputs: psbtInputs, outputs, feeSats: input.feeSats });
   const nodePubkeys = vault.p2tr.cooperativeLeaf.nodeKeysCompressed.map((key) => Buffer.from(key).toString("hex"));
   return {
@@ -146,6 +160,14 @@ export async function buildUnsignedTransfer(input: {
       vtxoId: input.funding.vtxoId,
       scriptPubKey,
     },
+    inputs: fundingInputs.map((entry) => ({
+      txid: entry.txid,
+      vout: entry.vout,
+      valueSats: entry.valueSats.toString(),
+      vtxoId: entry.vtxoId,
+      scriptPubKey,
+    })),
+    inputVtxoIds: fundingInputs.map((entry) => entry.vtxoId),
     outputs: outputs.map((output) => ({ address: output.address, valueSats: output.valueSats.toString() })),
     psbtBase64: built.psbt.toBase64(),
     nodePubkeys,
@@ -162,19 +184,21 @@ async function prepareLive(input: {
   merchantXOnlyKey: string;
   credits: TachiCredit[];
 }): Promise<PreparedTransfer> {
-  const credit = pickCredit(input.credits, input.amountSats);
-  if (!credit || credit.rail !== "tachi-pay-instant") throw new Error(NO_CREDIT_NOTE);
+  const selected = selectCredits(input.credits, input.amountSats);
+  if (!selected) throw new Error(NO_CREDIT_NOTE);
   const config = loadTachiConfig();
   const query = { baseUrl: config.daemonRpcUrl, timeoutMs: config.timeoutMs };
   const nonceQuery = { baseUrl: config.daemonRpcUrl, requestTimeoutMs: config.timeoutMs };
-  const vtxo = await getVtxo(credit.vtxoId, query);
-  if (vtxo.spent) throw new Error(`VTXO ${credit.vtxoId} is already spent.`);
-  if (vtxo.owner.toLowerCase() !== input.merchantXOnlyKey.toLowerCase()) {
-    throw new Error("That payment is not owned by your key.");
-  }
   const listed = await getAddressVtxos(input.merchantXOnlyKey, { ...query, includeSpent: true });
-  const row = listed.vtxos.find((item) => item.id.toLowerCase() === credit.vtxoId.toLowerCase());
-  if (row?.locked) throw new Error(`VTXO ${credit.vtxoId} is locked and cannot be transferred.`);
+  for (const credit of selected) {
+    const vtxo = await getVtxo(credit.vtxoId, query);
+    if (vtxo.spent) throw new Error(`VTXO ${credit.vtxoId.slice(0, 8)}… is already spent.`);
+    if (vtxo.owner.toLowerCase() !== input.merchantXOnlyKey.toLowerCase()) {
+      throw new Error("That payment is not owned by your key.");
+    }
+    const row = listed.vtxos.find((item) => item.id.toLowerCase() === credit.vtxoId.toLowerCase());
+    if (row?.locked) throw new Error(`VTXO ${credit.vtxoId.slice(0, 8)}… is locked and cannot be transferred.`);
+  }
   const estimate = await getFeeEstimate(query);
   const feeSats = BigInt(Math.max(estimate.recommendedFeeSats, estimate.minFeeSats));
   const maxFeeSats = BigInt(process.env.TACHI_MAX_FEE_SATS ?? "1000");
@@ -203,11 +227,17 @@ async function prepareLive(input: {
     feeSats,
     nonce,
     funding: {
+      txid: selected[0].fundingTxid,
+      vout: selected[0].fundingVout,
+      valueSats: BigInt(selected[0].amountSats),
+      vtxoId: selected[0].vtxoId,
+    },
+    extraFunding: selected.slice(1).map((credit) => ({
       txid: credit.fundingTxid,
       vout: credit.fundingVout,
       valueSats: BigInt(credit.amountSats),
       vtxoId: credit.vtxoId,
-    },
+    })),
     nodePubkeys,
     threshold: vault.p2tr.cooperativeLeaf.threshold,
     csvBlocks: vault.p2tr.exitLeaf.csvBlocks,

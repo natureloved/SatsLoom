@@ -23,6 +23,13 @@ export type PreparedTransfer = {
     vtxoId: string;
     scriptPubKey: string;
   };
+  inputs?: Array<{
+    txid: string;
+    vout: number;
+    valueSats: string;
+    vtxoId: string;
+    scriptPubKey: string;
+  }>;
   outputs: Array<{ address: string; valueSats: string }>;
   psbtBase64: string;
   nodePubkeys: string[];
@@ -93,13 +100,13 @@ export async function signPreparedTransfer(mnemonic: string, prepared: PreparedT
     await signVtxoPsbtAsUser(psbt, signer, vault, { maxFeeSats: feeSats * 2n });
     const draft = buildTachiTxTransfer({
       vault,
-      inputs: [{
-        txid: prepared.input.txid,
-        vout: prepared.input.vout,
-        valueSats: BigInt(prepared.input.valueSats),
-        scriptPubKey: prepared.input.scriptPubKey,
-        vtxoId: Buffer.from(prepared.input.vtxoId, "hex"),
-      }],
+      inputs: (prepared.inputs && prepared.inputs.length > 0 ? prepared.inputs : [prepared.input]).map((entry) => ({
+        txid: entry.txid,
+        vout: entry.vout,
+        valueSats: BigInt(entry.valueSats),
+        scriptPubKey: entry.scriptPubKey,
+        vtxoId: Buffer.from(entry.vtxoId, "hex"),
+      })),
       outputs: prepared.outputs.map((output) => ({ address: output.address, valueSats: BigInt(output.valueSats) })),
       feeSats,
       nonce: BigInt(prepared.nonce),

@@ -332,4 +332,44 @@ describe("withdrawal VTXO reservation", () => {
     expect(releaseVtxoReservation(second!)).toBe(true);
     expect(reservedVtxoIds(t0 + 62_000).has(vtxoId)).toBe(false);
   });
+
+  it("reserves every input when a withdrawal combines VTXOs", async () => {
+    const device = createDeviceKey();
+    connectMerchantPublicKey(device.xOnlyKey);
+    const destination = createDeviceKey();
+    const first = seedCredit("600");
+    const second = seedCredit("1500");
+    const nodes = nodeKeys();
+    setTransferPreparer(async (input) => {
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      const [head, ...rest] = input.credits;
+      return buildUnsignedTransfer({
+        merchantXOnlyKey: device.xOnlyKey,
+        destinationXOnly: destination.xOnlyKey,
+        amountSats: input.amountSats,
+        feeSats: 1n,
+        nonce: 4n,
+        funding: { txid: head.fundingTxid, vout: head.fundingVout, valueSats: BigInt(head.amountSats), vtxoId: head.vtxoId },
+        extraFunding: rest.map((credit) => ({
+          txid: credit.fundingTxid,
+          vout: credit.fundingVout,
+          valueSats: BigInt(credit.amountSats),
+          vtxoId: credit.vtxoId,
+        })),
+        nodePubkeys: nodes,
+        threshold: 5,
+      });
+    });
+
+    const [a, b] = await Promise.all([
+      app.inject({ method: "POST", url: "/api/merchant/payouts", payload: { amountSats: "1000", destination: destination.xOnlyKey } }),
+      app.inject({ method: "POST", url: "/api/merchant/payouts", payload: { amountSats: "1000", destination: destination.xOnlyKey } }),
+    ]);
+    expect([a.statusCode, b.statusCode].sort()).toEqual([200, 409]);
+    const awaiting = listMerchantPayouts().filter((payout) => payout.status === "awaiting-signature");
+    expect(awaiting).toHaveLength(1);
+    expect(new Set(awaiting[0].prepared?.inputVtxoIds)).toEqual(new Set([first.vtxoId, second.vtxoId]));
+    expect(reservedVtxoIds().has(first.vtxoId)).toBe(true);
+    expect(reservedVtxoIds().has(second.vtxoId)).toBe(true);
+  });
 });

@@ -1,6 +1,16 @@
 import type { TachiCredit } from "@satsloom/domain";
 import { getCustomerVaultRuntime } from "./tachi-customer-vault.ts";
 import { getMerchantVault, getMerchantVaultRuntime } from "./tachi-merchant-vault.ts";
+import { selectCredits } from "./merchant-payout.ts";
+import {
+  addExtraCredit,
+  extraCredits,
+  markVtxoSpent,
+  releaseVtxoReservation,
+  reserveVtxo,
+  reservedVtxoIds,
+  spentVtxoIds,
+} from "./commerce.ts";
 
 /**
  * A refund that did not move sats. Callers must leave the invoice Settled.
@@ -25,16 +35,30 @@ export type ExecutedTachiRefund = {
   recipientVtxoId: string;
   feeSats: string;
   amountSats: string;
+  spentVtxoIds: string[];
 };
+
+const REFUND_RESERVATION_TTL_MS = 5 * 60_000;
 
 /**
  * Sends the invoice amount from the merchant's x-only key back to the
  * customer vault's x-only key — the same owner-signed transfer the payment
- * used, in reverse. Instant payments only. The daemon fee is taken from the
- * spent VTXO, so a VTXO that holds exactly the invoice amount cannot fund
- * the fee; that failure is returned and nothing is marked refunded.
+ * used, in reverse. Instant payments only.
+ *
+ * Coin selection: the recorded payment VTXO is preferred, but it usually
+ * holds exactly the invoice amount and cannot fund the daemon fee alone,
+ * so other spendable merchant VTXOs are combined with it in one
+ * multi-input transfer (change back to the merchant x-only key). Every
+ * selected input is reserved synchronously before any await, so a
+ * concurrent payout or refund cannot select the same VTXO. On success the
+ * inputs are marked spent and the change is recorded as a spendable
+ * credit; on failure the reservations are kept until expiry because a
+ * transfer failure can be ambiguous.
  */
-export async function executeTachiInstantRefund(credit: TachiCredit): Promise<ExecutedTachiRefund> {
+export async function executeTachiInstantRefund(
+  credit: TachiCredit,
+  candidateCredits: TachiCredit[] = [],
+): Promise<ExecutedTachiRefund> {
   if (credit.rail !== "tachi-pay-instant") throw new RefundNotExecuted(PAY_VAULT_REFUND_REASON);
   const active = getMerchantVault();
   if (active?.custody === "merchant") {
@@ -56,15 +80,68 @@ export async function executeTachiInstantRefund(credit: TachiCredit): Promise<Ex
     const detail = error instanceof Error ? error.message : String(error);
     throw new RefundNotExecuted(`The customer vault key is not available, so the refund was not sent. ${detail}`);
   }
+
+  // Synchronous selection + reservation, before any await.
+  const amountSats = BigInt(credit.amountSats);
+  const spent = spentVtxoIds();
+  const reserved = reservedVtxoIds();
+  const byId = new Map<string, TachiCredit>();
+  for (const candidate of [credit, ...candidateCredits, ...extraCredits().map((entry) => ({
+    rail: "tachi-pay-instant" as const,
+    ...entry,
+  }))]) {
+    if (!byId.has(candidate.vtxoId)) byId.set(candidate.vtxoId, candidate);
+  }
+  const candidates = [...byId.values()].filter(
+    (candidate) => !spent.has(candidate.vtxoId) && !reserved.has(candidate.vtxoId),
+  );
+  const selected = selectCredits(candidates, amountSats, credit.vtxoId);
+  if (!selected) {
+    const total = candidates.reduce((sum, entry) => sum + BigInt(entry.amountSats), 0n);
+    const shortfall = amountSats + 1n - total;
+    throw new RefundNotExecuted(
+      `Refund not sent — the invoice is still Settled. The spendable balance is ${total} sats, ` +
+        `which does not cover the ${amountSats}-sat refund plus the network fee` +
+        (shortfall > 0n ? ` (${shortfall} sats short).` : ".") +
+        " Receive another payment or top the vault up, then tap Refund again.",
+    );
+  }
+  const tokens: string[] = [];
+  for (const entry of selected) {
+    const token = reserveVtxo(entry.vtxoId, "server-transfer", REFUND_RESERVATION_TTL_MS);
+    if (!token) {
+      for (const held of tokens) releaseVtxoReservation(held);
+      throw new RefundNotExecuted(
+        "Refund not sent — part of the balance is held by another withdrawal or refund in progress. Try again shortly.",
+      );
+    }
+    tokens.push(token);
+  }
+
   try {
     const result = await merchant.adapter.transferToXOnlyKey({
       vaultId: merchant.vaultId,
       recipientXOnlyHex,
-      amountSats: BigInt(credit.amountSats),
-      fundingTxid: credit.fundingTxid,
-      fundingVout: credit.fundingVout,
-      vtxoId: credit.vtxoId,
+      amountSats,
+      inputs: selected.map((entry) => ({
+        fundingTxid: entry.fundingTxid,
+        fundingVout: entry.fundingVout,
+        vtxoId: entry.vtxoId,
+      })),
     });
+    const spentIds = result.inputVtxoIds ?? selected.map((entry) => entry.vtxoId);
+    for (const vtxoId of spentIds) markVtxoSpent(vtxoId);
+    for (const token of tokens) releaseVtxoReservation(token);
+    const inputSats = selected.reduce((sum, entry) => sum + BigInt(entry.amountSats), 0n);
+    const changeSats = inputSats - amountSats - result.feeSats;
+    if (result.changeVtxoId && result.changeVout != null && changeSats > 0n) {
+      addExtraCredit({
+        vtxoId: result.changeVtxoId,
+        fundingTxid: result.transferHash,
+        fundingVout: result.changeVout,
+        amountSats: changeSats.toString(),
+      });
+    }
     return {
       executed: true,
       simulation: false,
@@ -74,12 +151,11 @@ export async function executeTachiInstantRefund(credit: TachiCredit): Promise<Ex
       recipientVtxoId: result.recipientVtxoId,
       feeSats: result.feeSats.toString(),
       amountSats: credit.amountSats,
+      spentVtxoIds: spentIds,
     };
   } catch (error) {
+    // Keep reservations until expiry: the transfer may have committed.
     const message = error instanceof Error ? error.message : String(error);
-    throw new RefundNotExecuted(
-      `Tachi refund was not sent, and the invoice is still Settled. ${message} ` +
-        "A full refund spends the merchant VTXO plus the daemon fee, so a VTXO that holds exactly the invoice amount cannot fund the fee until the vault holds amount plus fee.",
-    );
+    throw new RefundNotExecuted(`Refund not sent — the invoice is still Settled. ${message}`);
   }
 }

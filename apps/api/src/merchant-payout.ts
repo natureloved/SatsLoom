@@ -22,7 +22,66 @@ export const MAINNET_PAYOUT_NOTE =
   "Nothing was broadcast. That is a mainnet address. SatsLoom withdraws on signet only, and it does not send on-chain withdrawals.";
 
 export const NO_CREDIT_NOTE =
-  "Nothing was sent. No received instant payment is large enough, or its outpoint was not recorded. Pay-to-vault deposits sit on the vault address and are not withdrawn here. The network fee comes out of the payment, so a payment cannot be withdrawn in full.";
+  "Nothing was sent. The spendable balance does not cover that amount plus the network fee. Pay-to-vault deposits sit on the vault address and are not withdrawn here.";
+
+/**
+ * Fee allowance used during synchronous coin selection, before the daemon
+ * fee is known. Matches the adapter cap (TACHI_MAX_FEE_SATS default), so a
+ * selected set always covers amount + actual fee; the surplus returns as
+ * change. Selection prefers one best-fit VTXO, then combines smallest
+ * first (consolidating dust), avoiding dust change where possible.
+ */
+export const FEE_ALLOWANCE_SATS = 1000n;
+export const DUST_CHANGE_SATS = 1000n;
+
+export function selectCredits(
+  credits: TachiCredit[],
+  amountSats: bigint,
+  preferredVtxoId?: string,
+): TachiCredit[] | null {
+  const usable = credits.filter((credit) => {
+    if (credit.rail !== "tachi-pay-instant") return false;
+    try { return BigInt(credit.amountSats) > 0n; } catch { return false; }
+  });
+  const total = usable.reduce((sum, credit) => sum + BigInt(credit.amountSats), 0n);
+  if (total < amountSats + 1n) return null;
+  const target = amountSats + FEE_ALLOWANCE_SATS;
+  const byAmount = [...usable].sort((a, b) => {
+    const left = BigInt(a.amountSats); const right = BigInt(b.amountSats);
+    return left < right ? -1 : left > right ? 1 : 0;
+  });
+  const changeOk = (sum: bigint) => {
+    const change = sum - amountSats - 1n;
+    return change === 0n || change >= DUST_CHANGE_SATS;
+  };
+  // Preferred (recorded) VTXO first: alone if it covers, else combined
+  // with the smallest others — the refund case where the recorded VTXO
+  // holds exactly the invoice amount and cannot fund the fee alone.
+  const preferred = preferredVtxoId ? usable.find((credit) => credit.vtxoId === preferredVtxoId) : undefined;
+  if (preferred) {
+    if (BigInt(preferred.amountSats) >= target && changeOk(BigInt(preferred.amountSats))) return [preferred];
+    const selected = [preferred];
+    let sum = BigInt(preferred.amountSats);
+    for (const credit of byAmount) {
+      if (sum >= target && changeOk(sum)) break;
+      if (credit.vtxoId === preferred.vtxoId) continue;
+      selected.push(credit);
+      sum += BigInt(credit.amountSats);
+    }
+    if (sum >= amountSats + 1n) return selected;
+    return null;
+  }
+  const single = byAmount.find((credit) => BigInt(credit.amountSats) >= target && changeOk(BigInt(credit.amountSats)));
+  if (single) return [single];
+  const selected: TachiCredit[] = [];
+  let sum = 0n;
+  for (const credit of byAmount) {
+    if (sum >= target && changeOk(sum)) break;
+    selected.push(credit);
+    sum += BigInt(credit.amountSats);
+  }
+  return sum >= amountSats + 1n ? selected : null;
+}
 
 export type DestinationKind = "x-only" | "signet-address" | "mainnet-address" | "invalid";
 
@@ -124,21 +183,24 @@ export async function transferPayout(input: {
   amountSats: bigint;
   destination: string;
   credits: TachiCredit[];
-}): Promise<PayoutExecution & { spentVtxoId: string; change?: { vtxoId: string; fundingTxid: string; fundingVout: number; amountSats: string } }> {
+}): Promise<PayoutExecution & { spentVtxoId: string; spentVtxoIds: string[]; change?: { vtxoId: string; fundingTxid: string; fundingVout: number; amountSats: string } }> {
   const runtime = getMerchantVaultRuntime();
   if (!runtime) throw new Error("Connect your vault in Settings before withdrawing.");
-  const credit = pickCredit(input.credits, input.amountSats);
-  if (!credit || credit.rail !== "tachi-pay-instant") throw new Error(NO_CREDIT_NOTE);
+  const selected = selectCredits(input.credits, input.amountSats);
+  if (!selected) throw new Error(NO_CREDIT_NOTE);
   const result = await runtime.adapter.transferToXOnlyKey({
     vaultId: runtime.vaultId,
     recipientXOnlyHex: input.destination.toLowerCase(),
     amountSats: input.amountSats,
-    fundingTxid: credit.fundingTxid,
-    fundingVout: credit.fundingVout,
-    vtxoId: credit.vtxoId,
+    inputs: selected.map((credit) => ({
+      fundingTxid: credit.fundingTxid,
+      fundingVout: credit.fundingVout,
+      vtxoId: credit.vtxoId,
+    })),
   });
   const feeSats = result.feeSats;
-  const changeSats = BigInt(credit.amountSats) - input.amountSats - feeSats;
+  const inputSats = selected.reduce((sum, credit) => sum + BigInt(credit.amountSats), 0n);
+  const changeSats = inputSats - input.amountSats - feeSats;
   const change = result.changeVtxoId && result.changeVout != null && changeSats > 0n
     ? {
       vtxoId: result.changeVtxoId,
@@ -155,8 +217,9 @@ export async function transferPayout(input: {
     changeVtxoId: result.changeVtxoId,
     changeVout: result.changeVout,
     changeSats: changeSats > 0n ? changeSats.toString() : undefined,
-    inputVtxoId: credit.vtxoId,
-    spentVtxoId: credit.vtxoId,
+    inputVtxoId: selected[0].vtxoId,
+    spentVtxoId: selected[0].vtxoId,
+    spentVtxoIds: result.inputVtxoIds ?? selected.map((credit) => credit.vtxoId),
     change,
   };
 }

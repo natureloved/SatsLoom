@@ -104,6 +104,7 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
   const [detail, setDetail] = useState<InvoiceRow | null>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [refundError, setRefundError] = useState("");
   const [busy, setBusy] = useState(false);
   const [creating, setCreating] = useState(false);
   const [amount, setAmount] = useState("");
@@ -214,7 +215,7 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
   const refund = async () => {
     if (!detail) return;
     setBusy(true);
-    setError("");
+    setRefundError("");
     try {
       await apiFetch(`/api/invoices/${detail.id}/refund`, {
         method: "POST",
@@ -225,7 +226,7 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
       await openDetail(detail.id);
       await load();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      setRefundError(cause instanceof Error ? cause.message : String(cause));
     } finally {
       setBusy(false);
     }
@@ -460,6 +461,7 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
               {detail.merchantStatus === "Settled" && detail.settlement?.routeId === "tachi-pay-instant" && detail.settlement.simulation === false && (
                 <div className="inv-actions">
                   <button type="button" className="mc-primary" disabled={busy} onClick={refund}>{busy ? "Refunding…" : "Refund"}</button>
+                  {refundError && <p className="mc-error" role="alert">{refundError}</p>}
                 </div>
               )}
               {detail.settlement?.routeId === "tachi-pay-vault" && detail.settlement.simulation === false && detail.merchantStatus === "Settled" && (
