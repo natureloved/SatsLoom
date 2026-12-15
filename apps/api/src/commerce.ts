@@ -56,18 +56,20 @@ export type PaymentLink = {
   createdAt: string;
 };
 
-export type MerchantPayoutStatus = "sent" | "not-sent" | "failed" | "awaiting-signature" | "cancelled" | "expired";
+export type MerchantPayoutStatus = "sent" | "not-sent" | "failed" | "awaiting-signature" | "submitting" | "cancelled" | "expired";
 
 /** How long a prepared withdrawal holds its input while awaiting a signature. */
 export const PAYOUT_RESERVATION_TTL_MS = 30 * 60_000;
 /** How long the input is held while the unsigned transfer is being built. */
 export const PAYOUT_PREPARE_TTL_MS = 5 * 60_000;
+/** A submit claim older than this is treated as abandoned by a crashed process. */
+export const PAYOUT_SUBMIT_CLAIM_TTL_MS = 5 * 60_000;
 
 export type VtxoReservation = {
   vtxoId: string;
   /** Opaque owner token; only the holder may release or bind the reservation. */
   token: string;
-  purpose: "prepare" | "awaiting-signature" | "server-transfer";
+  purpose: "prepare" | "awaiting-signature" | "submitting" | "server-transfer";
   payoutId?: string;
   createdAt: string;
   expiresAt: string;
@@ -89,6 +91,13 @@ export type MerchantPayout = {
   prepared?: PreparedTransfer;
   /** When the input reservation lapses; after this the VTXO may be reused. */
   reservationExpiresAt?: string;
+  /** When the current submit attempt claimed this payout. */
+  submissionClaimedAt?: string;
+  /**
+   * A submit attempt may have reached the daemon, so cancelling must not free
+   * the input until the bounded reservation window closes or a retry succeeds.
+   */
+  submissionUncertain?: boolean;
   createdAt: string;
 };
 
@@ -336,23 +345,63 @@ function payoutReservationExpiry(payout: MerchantPayout): number {
   return Number.isFinite(created) ? created + PAYOUT_RESERVATION_TTL_MS : 0;
 }
 
+function submissionClaimIsFresh(payout: MerchantPayout, now: number): boolean {
+  if (payout.status !== "submitting") return false;
+  const claimedAt = payout.submissionClaimedAt ? Date.parse(payout.submissionClaimedAt) : NaN;
+  return Number.isFinite(claimedAt) && claimedAt + PAYOUT_SUBMIT_CLAIM_TTL_MS > now;
+}
+
 /**
  * Drop lapsed reservations and expire withdrawals whose signature window has
- * closed. An expired withdrawal can no longer be submitted through this API;
- * its input returns to the spendable pool. Returns true when state changed.
+ * closed. A payout with a fresh submit claim is never expired or unreserved:
+ * its broadcast may already be in flight. A stale claim (the process died
+ * during submit) returns to awaiting-signature as submission-uncertain, with
+ * the input held for the bounded reservation window. Returns true when state
+ * changed.
  */
 export function sweepExpiredPayoutReservations(now = Date.now()): boolean {
   let changed = false;
+
+  for (const payout of state.payouts) {
+    if (payout.status === "submitting" && !submissionClaimIsFresh(payout, now)) {
+      payout.status = "awaiting-signature";
+      payout.submissionClaimedAt = undefined;
+      payout.submissionUncertain = true;
+      payout.note = "The previous submit attempt did not finish cleanly. Retry the same signed withdrawal; the balance stays held meanwhile.";
+      const holdUntil = now + PAYOUT_RESERVATION_TTL_MS;
+      if (payoutReservationExpiry(payout) < holdUntil) {
+        payout.reservationExpiresAt = new Date(holdUntil).toISOString();
+      }
+      for (const row of state.vtxoReservations) {
+        if (row.payoutId === payout.id && Date.parse(row.expiresAt) < holdUntil) {
+          row.purpose = "awaiting-signature";
+          row.expiresAt = new Date(holdUntil).toISOString();
+        }
+      }
+      changed = true;
+    }
+  }
+
+  const submittingPayoutIds = new Set(
+    state.payouts.filter((payout) => submissionClaimIsFresh(payout, now)).map((payout) => payout.id),
+  );
   const before = state.vtxoReservations.length;
-  state.vtxoReservations = state.vtxoReservations.filter((row) => Date.parse(row.expiresAt) > now);
+  state.vtxoReservations = state.vtxoReservations.filter(
+    (row) => Date.parse(row.expiresAt) > now || Boolean(row.payoutId && submittingPayoutIds.has(row.payoutId)),
+  );
   if (state.vtxoReservations.length !== before) changed = true;
+
   const expiredPayoutIds = new Set<string>();
   for (const payout of state.payouts) {
     if (payout.status === "awaiting-signature" && payoutReservationExpiry(payout) <= now) {
       payout.status = "expired";
       payout.executed = false;
-      payout.note = "This withdrawal expired before it was signed. Nothing was broadcast; start a new withdrawal.";
+      payout.note = payout.submissionUncertain
+        ? "This withdrawal expired after an unfinished submit attempt. Check the ledger before starting a new withdrawal."
+        : "This withdrawal expired before it was signed. Nothing was broadcast; start a new withdrawal.";
       payout.prepared = undefined;
+      payout.submissionClaimedAt = undefined;
+      payout.submissionUncertain = undefined;
       expiredPayoutIds.add(payout.id);
       changed = true;
     }
@@ -364,13 +413,75 @@ export function sweepExpiredPayoutReservations(now = Date.now()): boolean {
   return changed;
 }
 
+/**
+ * Claim a payout for submission synchronously, before any await. The status
+ * change and reservation extension are persisted in the same synchronous run,
+ * so concurrent submits, cancel, and the expiry sweep cannot interleave with
+ * the broadcast. Returns a snapshot of the prepared transfer so later state
+ * changes cannot mutate what the submitter is broadcasting.
+ */
+export function claimMerchantPayoutSubmission(
+  id: string,
+  now = Date.now(),
+): { payout: MerchantPayout; prepared: PreparedTransfer } | null {
+  sweepExpiredPayoutReservations(now);
+  const payout = state.payouts.find((item) => item.id === id);
+  if (!payout || payout.status !== "awaiting-signature" || !payout.prepared) return null;
+
+  const prepared = structuredClone(payout.prepared);
+  const holdUntil = Math.max(payoutReservationExpiry(payout), now + PAYOUT_RESERVATION_TTL_MS);
+  payout.status = "submitting";
+  payout.submissionClaimedAt = new Date(now).toISOString();
+  payout.submissionUncertain = true;
+  payout.reservationExpiresAt = new Date(holdUntil).toISOString();
+  payout.note = "Submitting the signed withdrawal to the Tachi ledger.";
+
+  const row = state.vtxoReservations.find((item) => item.payoutId === payout.id);
+  if (row) {
+    row.purpose = "submitting";
+    row.expiresAt = new Date(holdUntil).toISOString();
+  } else if (prepared.inputVtxoId) {
+    state.vtxoReservations.push({
+      vtxoId: prepared.inputVtxoId,
+      token: randomBytes(16).toString("hex"),
+      purpose: "submitting",
+      payoutId: payout.id,
+      createdAt: new Date(now).toISOString(),
+      expiresAt: new Date(holdUntil).toISOString(),
+    });
+  }
+  persist();
+  return { payout, prepared };
+}
+
+/**
+ * Record a failed/ambiguous submit without freeing the input. The payout can
+ * be retried with the same signed transfer, but cancel stays refused while
+ * submissionUncertain is set and the reservation window is open.
+ */
+export function failMerchantPayoutSubmission(id: string): MerchantPayout | null {
+  const payout = state.payouts.find((item) => item.id === id);
+  if (!payout || payout.status !== "submitting") return payout ?? null;
+  payout.status = "awaiting-signature";
+  payout.submissionClaimedAt = undefined;
+  payout.submissionUncertain = true;
+  payout.note = "The submit attempt did not finish cleanly. Retry the same signed withdrawal; the balance stays held meanwhile.";
+  for (const row of state.vtxoReservations) {
+    if (row.payoutId === payout.id) row.purpose = "awaiting-signature";
+  }
+  persist();
+  return payout;
+}
+
 /** VTXOs held by an in-flight withdrawal (preparing, awaiting signature, or sending). */
 export function reservedVtxoIds(now = Date.now()): Set<string> {
   sweepExpiredPayoutReservations(now);
   const ids = new Set<string>();
   for (const row of state.vtxoReservations) ids.add(row.vtxoId);
   for (const payout of state.payouts) {
-    if (payout.status === "awaiting-signature" && payout.prepared?.inputVtxoId) ids.add(payout.prepared.inputVtxoId);
+    if ((payout.status === "awaiting-signature" || payout.status === "submitting") && payout.prepared?.inputVtxoId) {
+      ids.add(payout.prepared.inputVtxoId);
+    }
   }
   return ids;
 }
@@ -445,6 +556,9 @@ export function extraCredits(): SpendableCredit[] {
 }
 
 export function addExtraCredit(credit: SpendableCredit): void {
+  // Idempotent by VTXO id: a retried/duplicated submit completion must never
+  // record the same change output twice.
+  if (state.credits.some((item) => item.vtxoId === credit.vtxoId)) return;
   state.credits.push(credit);
   persist();
 }

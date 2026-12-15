@@ -6,6 +6,8 @@ import {
   addExtraCredit,
   addMerchantPayout,
   bindVtxoReservation,
+  claimMerchantPayoutSubmission,
+  failMerchantPayoutSubmission,
   getMerchantPayout,
   PAYOUT_PREPARE_TTL_MS,
   releaseVtxoReservation,
@@ -489,8 +491,14 @@ export function registerCommerceRoutes(app: FastifyInstance, deps: CommerceDeps)
     if (!guard(request, reply, "/api/merchant/payouts/:id/cancel", false)) return;
     const payout = getMerchantPayout(request.params.id);
     if (!payout) return reply.code(404).send(deps.envelope(request.id, null, { error: "Withdrawal not found." }));
+    if (payout.status === "submitting") {
+      return reply.code(409).send(deps.envelope(request.id, payout, { error: "This withdrawal is already being submitted, so it cannot be cancelled." }));
+    }
     if (payout.status !== "awaiting-signature") {
       return reply.code(409).send(deps.envelope(request.id, payout, { error: "This withdrawal is not waiting for your signature, so it cannot be cancelled." }));
+    }
+    if (payout.submissionUncertain) {
+      return reply.code(409).send(deps.envelope(request.id, payout, { error: "A submit attempt may already have reached the ledger, so this withdrawal cannot be cancelled yet. Retry the same signed withdrawal." }));
     }
     releaseVtxoReservation(payout.id);
     const updated = updateMerchantPayout(payout.id, {
@@ -499,6 +507,8 @@ export function registerCommerceRoutes(app: FastifyInstance, deps: CommerceDeps)
       note: "Cancelled before signing. Nothing was broadcast and the balance is available again.",
       prepared: undefined,
       reservationExpiresAt: undefined,
+      submissionClaimedAt: undefined,
+      submissionUncertain: undefined,
     });
     return deps.envelope(request.id, updated, { simulation: false, executed: false });
   });
@@ -508,6 +518,9 @@ export function registerCommerceRoutes(app: FastifyInstance, deps: CommerceDeps)
     const payout = getMerchantPayout(request.params.id);
     if (!payout) return reply.code(404).send(deps.envelope(request.id, null, { error: "Withdrawal not found." }));
     if (payout.status === "sent") return deps.envelope(request.id, payout, { simulation: false, executed: true });
+    if (payout.status === "submitting") {
+      return reply.code(409).send(deps.envelope(request.id, payout, { error: "This withdrawal is already being submitted." }));
+    }
     if (payout.status !== "awaiting-signature" || !payout.prepared) {
       return reply.code(409).send(deps.envelope(request.id, null, { error: "This withdrawal is not waiting for your signature." }));
     }
@@ -515,9 +528,19 @@ export function registerCommerceRoutes(app: FastifyInstance, deps: CommerceDeps)
     if (!/^[0-9a-fA-F]+$/.test(signedTxHex)) {
       return reply.code(400).send(deps.envelope(request.id, null, { error: "Send the signed transaction as hex." }));
     }
+    // Claim synchronously before the broadcast await. From here, cancel and
+    // the expiry sweep refuse this payout, and a concurrent submit cannot
+    // also broadcast or record the change output.
+    const claim = claimMerchantPayoutSubmission(payout.id);
+    if (!claim) {
+      const current = getMerchantPayout(payout.id);
+      if (current?.status === "sent") return deps.envelope(request.id, current, { simulation: false, executed: true });
+      return reply.code(409).send(deps.envelope(request.id, current, { error: "This withdrawal is already being submitted or is no longer waiting for your signature." }));
+    }
+    const prepared = claim.prepared;
     try {
-      const result = await submitClientTransfer(signedTxHex, payout.prepared);
-      if (payout.prepared.inputVtxoId) markVtxoSpent(payout.prepared.inputVtxoId);
+      const result = await submitClientTransfer(signedTxHex, prepared);
+      if (prepared.inputVtxoId) markVtxoSpent(prepared.inputVtxoId);
       releaseVtxoReservation(payout.id);
       if (result.change) addExtraCredit(result.change);
       const updated = updateMerchantPayout(payout.id, {
@@ -529,14 +552,16 @@ export function registerCommerceRoutes(app: FastifyInstance, deps: CommerceDeps)
         feeSats: result.feeSats,
         prepared: undefined,
         reservationExpiresAt: undefined,
+        submissionClaimedAt: undefined,
+        submissionUncertain: undefined,
       });
       return deps.envelope(request.id, updated, { simulation: false, executed: true });
     } catch (error) {
-      // Keep the reservation: a submit failure may be ambiguous (the transfer
-      // could have committed), so the input stays held until expiry or a
-      // successful retry marks it spent.
+      // Ambiguous failure: the transfer may have committed. Keep the input
+      // held and the prepared transfer intact for a retry; do not free it.
+      const current = failMerchantPayoutSubmission(payout.id) ?? getMerchantPayout(payout.id);
       const message = error instanceof Error ? error.message : String(error);
-      return reply.code(409).send(deps.envelope(request.id, payout, { error: message, simulation: false, executed: false }));
+      return reply.code(409).send(deps.envelope(request.id, current, { error: message, simulation: false, executed: false }));
     }
   });
 
