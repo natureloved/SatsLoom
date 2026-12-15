@@ -62,6 +62,7 @@ test.describe("phone browser without an Xverse provider", () => {
   test("merchant entry offers Open in Xverse app with install fallback", async ({ page }) => {
     await mockNoVault(page);
     await page.goto("/#start");
+    await page.getByRole("radio", { name: /Connect Xverse wallet/ }).click();
 
     const open = page.getByRole("link", { name: "Open in Xverse app", exact: true });
     await expect(open).toBeVisible();
@@ -118,6 +119,7 @@ test.describe("desktop browser without an Xverse provider", () => {
   test("entry and checkout keep the in-place button plus install guidance", async ({ page }) => {
     await mockNoVault(page);
     await page.goto("/#start");
+    await page.getByRole("radio", { name: /Connect Xverse wallet/ }).click();
     await expect(page.getByRole("button", { name: "Connect Xverse", exact: true })).toBeVisible();
     await expect(page.getByRole("link", { name: "Get Xverse" })).toHaveAttribute(
       "href",
@@ -151,6 +153,7 @@ test.describe("phone browser with an injected Xverse provider", () => {
     });
     await mockNoVault(page);
     await page.goto("/#start");
+    await page.getByRole("radio", { name: /Connect Xverse wallet/ }).click();
     await expect(page.getByRole("button", { name: "Connect Xverse", exact: true })).toBeVisible();
     await expect(page.getByRole("link", { name: "Open in Xverse app" })).toHaveCount(0);
 

@@ -21,16 +21,16 @@ const CHOICES: Array<{
   tag: string;
 }> = [
   {
-    id: "xverse",
-    title: "Connect Xverse wallet",
-    body: "Your wallet holds the key. Xverse switches to Tachi signet and settled invoices land in your wallet.",
+    id: "key",
+    title: "Use Tachi vault key",
+    body: "Paste your 64-character x-only public key, or create a vault on this device and keep the words. Self-custody, straight on Tachi signet.",
     tag: "Recommended",
   },
   {
-    id: "key",
-    title: "Use Tachi vault key",
-    body: "Paste your 64-character x-only public key, or create a vault on this device and keep the words.",
-    tag: "Self-custody",
+    id: "xverse",
+    title: "Connect Xverse wallet",
+    body: "Your wallet holds the key. Xverse switches to Tachi signet and settled invoices land in your wallet.",
+    tag: "Your wallet",
   },
   {
     id: "demo",
@@ -44,12 +44,13 @@ const CHOICES: Array<{
  * Merchant entry choice (#start, 15 Dec 2026). Wallet connect used to live
  * only on the customer checkout, and the merchant key/demo options were
  * buried in Settings, so a merchant opening SatsLoom never saw the choice.
- * This surface names it up front: Xverse, vault key, or demo vault.
+ * This surface names it up front: vault key (recommended for merchants),
+ * Xverse, or demo vault.
  * Customers never see this — checkout stays account-free.
  */
 export function MerchantEntry() {
   const { theme, toggle } = useTheme();
-  const [choice, setChoice] = useState<VaultSection>("xverse");
+  const [choice, setChoice] = useState<VaultSection>("key");
   const [vault, setVault] = useState<Vault>(null);
   const [vaultKnown, setVaultKnown] = useState(false);
   const [busy, setBusy] = useState(false);

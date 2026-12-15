@@ -3,8 +3,9 @@ import { expect, test, type Page } from "@playwright/test";
 /**
  * Merchant entry choice (#start, 15 Dec 2026): wallet connect used to live
  * only on customer checkout and merchant key options were buried in
- * Settings. The entry surface names the choice up front — Xverse, vault
- * key, demo vault — with the operator token explained inline. Customers
+ * Settings. The entry surface names the choice up front — vault key
+ * (recommended for merchants), Xverse, demo vault — with the operator
+ * token explained inline. Customers
  * never see this; checkout stays account-free.
  */
 
@@ -45,20 +46,23 @@ async function mockVault(page: Page, initial: object | null) {
   return posts;
 }
 
-test("entry choice renders three paths with Xverse first and token explained", async ({ page }) => {
+test("entry choice renders three paths with vault key recommended and token explained", async ({ page }) => {
   await mockVault(page, null);
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/#start");
 
   await expect(page.getByRole("heading", { name: "Where should settled sats land?" })).toBeVisible();
-  await expect(page.getByRole("radio", { name: /Connect Xverse wallet/ })).toHaveAttribute("aria-checked", "true");
-  await expect(page.getByRole("radio", { name: /Use Tachi vault key/ })).toBeVisible();
+  const vaultKey = page.getByRole("radio", { name: /Use Tachi vault key/ });
+  await expect(vaultKey).toHaveAttribute("aria-checked", "true");
+  await expect(vaultKey).toContainText("Recommended");
+  await expect(page.getByRole("radio", { name: /Connect Xverse wallet/ })).toBeVisible();
   await expect(page.getByRole("radio", { name: /Try demo vault/ })).toBeVisible();
   await expect(page.getByText(/Saving a receiving key on the live store needs the operator token/)).toBeVisible();
   await expect(page.getByText(/Customers never need an account/)).toBeVisible();
 
   // No Xverse provider in headless Chromium: tapping Connect must explain
   // inline, never silently do nothing.
+  await page.getByRole("radio", { name: /Connect Xverse wallet/ }).click();
   await page.getByRole("button", { name: "Connect Xverse", exact: true }).click();
   const alert = page.locator(".mc-vault [role=alert]");
   await expect(alert).toBeVisible();

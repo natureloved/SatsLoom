@@ -248,7 +248,7 @@ export function Landing() {
             </p>
             <div className="lp-actions">
               <a className="lp-cta" href="/example-store.html">Pay it for real →</a>
-              <a className="lp-secondary" href="#start">Connect wallet or key</a>
+              <a className="lp-secondary" href="#start">Connect key or wallet</a>
             </div>
             <div className="lp-proof" aria-label="Proof from the demo payment">
               <span>
