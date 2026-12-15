@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { apiFetch, operatorHeaders, operatorToken } from "../lib/api";
 import { friendlyActionError } from "../lib/action-error";
 import { rememberSessionMnemonic, saveLocalKey } from "../lib/merchant-key-store";
@@ -12,6 +12,13 @@ type Vault = {
 } | null;
 
 const CHECKS = [3, 12, 21];
+
+/* The free-tier API sleeps when idle and can take about a minute to wake;
+   a fresh demo vault also waits on the Tachi daemon (30s-bounded calls).
+   Bound the wait well past both, and say so once it stops looking instant —
+   an unexplained spinner reads as a hang. */
+const VAULT_ACTION_TIMEOUT_MS = 120_000;
+const SLOW_HINT_AFTER_MS = 8_000;
 
 /* Feedback renders next to the button that was tapped (spot), never only in
    the page-top banner: on a phone that banner is a full screen above the
@@ -42,6 +49,14 @@ export function VaultSettings({
   const [notice, setNotice] = useState("");
   const [spot, setSpot] = useState<Spot>("paste");
   const [phase, setPhase] = useState("");
+  const [slow, setSlow] = useState(false);
+
+  useEffect(() => {
+    setSlow(false);
+    if (!phase) return;
+    const timer = setTimeout(() => setSlow(true), SLOW_HINT_AFTER_MS);
+    return () => clearTimeout(timer);
+  }, [phase]);
 
   const fail = (at: Spot, cause: unknown) => {
     setSpot(at);
@@ -61,6 +76,11 @@ export function VaultSettings({
     <>
       {spot === at && error && <p className="mc-error" role="alert">{error}</p>}
       {spot === at && notice && <p className="mc-notice" role="status">{notice}</p>}
+      {spot === at && phase && slow && (
+        <p className="mc-muted" role="status">
+          Still working. If the store server was asleep, waking it can take about a minute. Keep this tab open.
+        </p>
+      )}
     </>
   );
 
@@ -75,6 +95,7 @@ export function VaultSettings({
         method: "POST",
         headers: operatorHeaders(),
         body: JSON.stringify({ xOnlyKey }),
+        timeoutMs: VAULT_ACTION_TIMEOUT_MS,
       });
       setPasted("");
       setWords(null);
@@ -147,7 +168,12 @@ export function VaultSettings({
     setPhase("Creating demo vault…");
     setError("");
     setNotice("");
-    apiFetch("/api/tachi/merchant-vault", { method: "POST", headers: operatorHeaders(), body: "{}" })
+    apiFetch("/api/tachi/merchant-vault", {
+      method: "POST",
+      headers: operatorHeaders(),
+      body: "{}",
+      timeoutMs: VAULT_ACTION_TIMEOUT_MS,
+    })
       .then(() => {
         succeed("demo", "Demo vault ready.");
         onConnected();

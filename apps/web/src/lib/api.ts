@@ -28,7 +28,17 @@ function assertHeaderSafe(headers: Headers) {
   });
 }
 
-export async function apiFetch<T = any>(path: string, init?: RequestInit): Promise<ApiEnvelope<T>> {
+export type ApiFetchInit = RequestInit & {
+  /**
+   * Hard bound on the wait. Without one, a request held by a waking free-tier
+   * host (or a dead connection) leaves the tapped button spinning forever
+   * with no error and no retry path. Opt-in per call: payment calls that
+   * legitimately wait on settlement keep their own bounds.
+   */
+  timeoutMs?: number;
+};
+
+export async function apiFetch<T = any>(path: string, init?: ApiFetchInit): Promise<ApiEnvelope<T>> {
   let headers: Headers;
   try {
     headers = new Headers(init?.headers);
@@ -38,8 +48,26 @@ export async function apiFetch<T = any>(path: string, init?: RequestInit): Promi
     throw new Error("A request header contains characters that cannot be sent. Paste only the credential itself, not a snippet.");
   }
   if (init?.body != null && !headers.has("content-type")) headers.set("content-type", "application/json");
-  const response = await fetch(`${apiBase()}${path}`, { ...init, headers });
-  const text = await response.text();
+  const { timeoutMs, ...requestInit } = init ?? {};
+  const controller = timeoutMs && timeoutMs > 0 && !requestInit.signal ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  let response: Response;
+  let text: string;
+  try {
+    response = await fetch(`${apiBase()}${path}`, {
+      ...requestInit,
+      headers,
+      ...(controller ? { signal: controller.signal } : {}),
+    });
+    text = await response.text();
+  } catch (error) {
+    if (controller?.signal.aborted) {
+      throw new Error(`Request timed out after ${Math.round((timeoutMs ?? 0) / 1000)} seconds.`);
+    }
+    throw error;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
   let body: ApiEnvelope<T> = { data: null as T };
   if (text) {
     try {

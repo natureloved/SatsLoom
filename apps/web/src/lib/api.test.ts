@@ -20,4 +20,33 @@ describe("header-safe credentials", () => {
     })).rejects.toThrow("Paste only the credential itself");
     expect(fetchMock).not.toHaveBeenCalled();
   });
+
+  it("aborts a hung request at timeoutMs instead of spinning forever", async () => {
+    // A waking free-tier host can hold the request open; the caller must get
+    // a bounded, named failure rather than an endless pending promise.
+    const fetchMock = vi.fn((_url: string, init?: RequestInit) =>
+      new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () =>
+          reject(new DOMException("The operation was aborted.", "AbortError")),
+        );
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(apiFetch("/api/tachi/merchant-vault", { method: "POST", body: "{}", timeoutMs: 20 }))
+      .rejects.toThrow("Request timed out");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not time out a request that answers in time", async () => {
+    const fetchMock = vi.fn(async () =>
+      new Response(JSON.stringify({ data: { ok: true } }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(apiFetch("/api/health", { timeoutMs: 5_000 })).resolves.toEqual({ data: { ok: true } });
+  });
 });

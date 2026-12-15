@@ -110,3 +110,28 @@ test("valid input proceeds and confirms inline", async ({ page }) => {
   await button.click();
   await expect(page.locator(".mc-vault [role=status]")).toContainText("Key connected");
 });
+
+test("a slow demo vault explains the wait instead of spinning silently", async ({ page }) => {
+  // Regression (15 Dec 2026): tapping "Use demo vault" against a waking
+  // free-tier API left "Creating demo vault..." on screen with no bound and
+  // no explanation, which read as a hang. The wait is now bounded and,
+  // past a few seconds, says why it is slow.
+  await page.route("**/api/tachi/merchant-vault", async (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    await new Promise((resolve) => setTimeout(resolve, 9_500));
+    return route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ data: { custody: "server", custodyLabel: "Demo vault" } }),
+    });
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/#settings");
+  const button = page.getByRole("button", { name: "Use demo vault" });
+  await button.scrollIntoViewIfNeeded();
+  await button.click();
+  await expect(page.getByRole("button", { name: "Creating demo vault…" })).toBeVisible();
+  await expect(page.locator(".mc-vault")).toContainText("Still working", { timeout: 15_000 });
+  await expect(page.locator(".mc-vault")).toContainText("waking it can take about a minute");
+  await expect(page.locator(".mc-vault [role=status]")).toContainText("Demo vault ready.", { timeout: 15_000 });
+});

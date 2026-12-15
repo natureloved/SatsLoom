@@ -18,6 +18,12 @@ describe("friendlyActionError", () => {
     expect(friendlyActionError(new TypeError("Failed to fetch"))).toContain("Could not reach the store API");
   });
 
+  it("maps a timeout to refresh-and-retry guidance that names retry safety", () => {
+    const text = friendlyActionError(new Error("Request timed out after 120 seconds."));
+    expect(text).toContain("refresh this page to check");
+    expect(text).toContain("reuses the same vault");
+  });
+
   it("passes plain server messages through unchanged", () => {
     expect(friendlyActionError(new Error("That public key is not 64 hex characters."))).toBe(
       "That public key is not 64 hex characters.",

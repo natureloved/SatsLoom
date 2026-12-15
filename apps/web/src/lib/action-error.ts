@@ -15,6 +15,9 @@ export function friendlyActionError(cause: unknown): string {
   if (/SATSLOOM_TACHI_FUND_ENABLED/.test(message)) {
     return "The demo vault is not switched on for this store yet (SATSLOOM_TACHI_FUND_ENABLED on the API). Your own key above works without it.";
   }
+  if (/timed out/i.test(message)) {
+    return "That took too long, so the wait was stopped. The server may still have finished — refresh this page to check. If nothing changed, tap again; repeating this is safe and reuses the same vault.";
+  }
   if (/failed to fetch|networkerror|load failed/i.test(message)) {
     return "Could not reach the store API. Check your connection and try again.";
   }
