@@ -83,10 +83,40 @@ export async function apiFetch<T = any>(path: string, init?: ApiFetchInit): Prom
   return body;
 }
 
-export function parseCheckoutHash(hash = window.location.hash): { invoiceId: string; token: string | null } | null {
-  const match = hash.match(/^#checkout\/([0-9a-fA-F-]{36})(?:\/([A-Za-z0-9_-]{32,128}))?$/);
+export function parseCheckoutHash(
+  hash = window.location.hash,
+): { invoiceId: string; token: string | null; handoffCode: string | null } | null {
+  const match = hash.match(
+    /^#checkout\/([0-9a-fA-F-]{36})(?:\/(handoff)\/([A-Za-z0-9_-]{32,128})|\/([A-Za-z0-9_-]{32,128}))?$/,
+  );
   if (!match) return null;
-  return { invoiceId: match[1], token: match[2] ?? null };
+  return { invoiceId: match[1], token: match[4] ?? null, handoffCode: match[3] ?? null };
+}
+
+/**
+ * Exchange this invoice's checkout token for a single-use handoff code.
+ * Only the code (5-minute expiry) may ride the Xverse app deep link; the
+ * bearer token itself never enters a third-party URL.
+ */
+export async function requestCheckoutHandoffCode(invoiceId: string, token: string): Promise<string> {
+  const body = await apiFetch<{ code: string }>(`/api/invoices/${invoiceId}/checkout-handoff`, {
+    method: "POST",
+    headers: { authorization: `Checkout ${token}` },
+    body: "{}",
+    timeoutMs: 120_000,
+  });
+  if (!body.data?.code) throw new Error("The hand-off code was not issued.");
+  return body.data.code;
+}
+
+/** Redeem a handoff code (in the Xverse app browser) for a fresh checkout token. */
+export async function redeemCheckoutHandoffCode(invoiceId: string, code: string): Promise<string> {
+  const body = await apiFetch<{ checkoutToken: string }>(
+    `/api/invoices/${invoiceId}/checkout-handoff/redeem`,
+    { method: "POST", body: JSON.stringify({ code }), timeoutMs: 120_000 },
+  );
+  if (!body.data?.checkoutToken) throw new Error("The hand-off link could not be redeemed.");
+  return body.data.checkoutToken;
 }
 
 const OPERATOR_KEY = "satsloom-operator-token";

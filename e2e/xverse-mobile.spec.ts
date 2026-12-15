@@ -14,6 +14,8 @@ const IPHONE_UA =
   "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1";
 const INVOICE_ID = "123e4567-e89b-12d3-a456-426614174000";
 const CHECKOUT_TOKEN = "AbC_123-xyzTokenValue0123456789abcd";
+const HANDOFF_CODE = "handoffCodeValue0123456789abcdefghij";
+const FRESH_TOKEN = "freshTokenValue0123456789abcdefghijkl";
 
 async function mockNoVault(page: Page) {
   await page.route("**/api/tachi/merchant-vault**", (route) =>
@@ -28,6 +30,12 @@ async function mockNoVault(page: Page) {
 async function mockLiveCheckout(page: Page) {
   await page.route("**/api/tachi/merchant-vault", (route) =>
     route.fulfill({ contentType: "application/json", body: JSON.stringify({ data: { custody: "server" } }) }),
+  );
+  await page.route(`**/api/invoices/${INVOICE_ID}/checkout-handoff`, (route) =>
+    route.fulfill({
+      contentType: "application/json",
+      body: JSON.stringify({ data: { code: HANDOFF_CODE, expiresAt: new Date(Date.now() + 300_000).toISOString() } }),
+    }),
   );
   await page.route(`**/api/invoices/${INVOICE_ID}`, (route) =>
     route.fulfill({
@@ -86,14 +94,18 @@ test.describe("phone browser without an Xverse provider", () => {
     }
   });
 
-  test("checkout offers Open in Xverse app carrying invoice and token", async ({ page }) => {
+  test("checkout offers Open in Xverse app carrying a handoff code, never the token", async ({ page }) => {
     await mockLiveCheckout(page);
     await page.goto(`/#checkout/${INVOICE_ID}/${CHECKOUT_TOKEN}`);
 
     const open = page.getByRole("link", { name: "Open in Xverse app", exact: true });
     await expect(open).toBeVisible();
-    // The encoded hand-off URL is this exact checkout, token included.
-    expectAppLink(await open.getAttribute("href"), page.url());
+    // The bearer token must not enter the third-party bridge URL; only the
+    // single-use handoff code rides it.
+    const href = await open.getAttribute("href");
+    expect(href).not.toContain(CHECKOUT_TOKEN);
+    const origin = new URL(page.url()).origin;
+    expectAppLink(href, `${origin}/#checkout/${INVOICE_ID}/handoff/${HANDOFF_CODE}`);
     await expect(page.getByText("Send exactly 5,000 sats.")).toBeVisible();
     await expect(page.getByText(/Paying continues inside the Xverse app/)).toBeVisible();
     await expect(page.getByText(/approve the Tachi signet switch there/)).toBeVisible();
@@ -112,6 +124,34 @@ test.describe("phone browser without an Xverse provider", () => {
         fullPage: true,
       });
     }
+  });
+});
+
+test.describe("arriving in the Xverse app browser via handoff code", () => {
+  test.use({
+    userAgent: IPHONE_UA,
+    viewport: { width: 390, height: 844 },
+    hasTouch: true,
+    isMobile: true,
+  });
+
+  test("redeems the code, rewrites the hash, and reaches payable state", async ({ page }) => {
+    await page.addInitScript(() => {
+      (window as unknown as Record<string, unknown>).XverseProviders = { BitcoinProvider: {} };
+    });
+    await mockLiveCheckout(page);
+    await page.route(`**/api/invoices/${INVOICE_ID}/checkout-handoff/redeem`, (route) =>
+      route.fulfill({
+        contentType: "application/json",
+        body: JSON.stringify({ data: { checkoutToken: FRESH_TOKEN, expiresAt: new Date(Date.now() + 3_600_000).toISOString() } }),
+      }),
+    );
+    await page.goto(`/#checkout/${INVOICE_ID}/handoff/${HANDOFF_CODE}`);
+
+    await expect(page.getByRole("button", { name: "Pay instantly with Tachi" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Pay with Xverse", exact: true })).toBeVisible();
+    await expect.poll(() => page.url()).toContain(`#checkout/${INVOICE_ID}/${FRESH_TOKEN}`);
+    expect(page.url()).not.toContain(HANDOFF_CODE);
   });
 });
 

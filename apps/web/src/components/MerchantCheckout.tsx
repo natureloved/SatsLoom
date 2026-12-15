@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { apiBase, apiFetch, parseCheckoutHash } from "../lib/api";
+import { apiBase, apiFetch, parseCheckoutHash, redeemCheckoutHandoffCode } from "../lib/api";
 import { formatFiat, formatSats, paymentLabel } from "../lib/payment-label";
 import { TEST_PAYMENT_NOTE } from "../lib/mode-copy";
 import { Logo } from "./Logo";
@@ -50,11 +50,12 @@ export function MerchantCheckout() {
   const [receiptPlaying, setReceiptPlaying] = useState(false);
   /* Provider injected (extension / Xverse in-app browser) pays in place;
      a phone browser without one hands off to the Xverse app, which
-     reopens this checkout (invoice + token in the hash) in its own
+     reopens this checkout in its own
      browser where the provider exists; desktop keeps install guidance. */
   const xverseRoute = useXverseRoute();
   const onReceiptPlaying = useCallback((playing: boolean) => setReceiptPlaying(playing), []);
-  const token = route?.token ?? "";
+  const [token, setToken] = useState(route?.token ?? "");
+  const redeemedRef = useRef("");
 
   const load = async () => {
     if (!route) return;
@@ -65,6 +66,21 @@ export function MerchantCheckout() {
     setInvoice(body.data);
     setError("");
   };
+
+  // Arrived via the Xverse app hand-off: redeem the single-use code for a
+  // fresh checkout token (the original token never rode the deep link),
+  // then rewrite the hash so reloads keep working.
+  useEffect(() => {
+    const code = route?.handoffCode;
+    if (!route || !code || redeemedRef.current === code) return;
+    redeemedRef.current = code;
+    redeemCheckoutHandoffCode(route.invoiceId, code)
+      .then((fresh) => {
+        window.history.replaceState(null, "", `#checkout/${route.invoiceId}/${fresh}`);
+        setToken(fresh);
+      })
+      .catch((cause) => setPayError(cause instanceof Error ? cause.message : String(cause)));
+  }, [route?.invoiceId, route?.handoffCode]);
 
   useEffect(() => {
     apiFetch<{ custody?: string }>("/api/tachi/merchant-vault")
@@ -117,7 +133,7 @@ export function MerchantCheckout() {
       controller.abort();
       window.clearInterval(poll);
     };
-  }, [route?.invoiceId]);
+  }, [route?.invoiceId, token]);
 
   useEffect(() => {
     if (!invoice?.expiresAt || invoice.merchantStatus === "Settled" || invoice.merchantStatus === "Refunded") return;
@@ -400,6 +416,7 @@ export function MerchantCheckout() {
                   <div className="co-choice">
                     {xverseRoute.route === "app" ? (
                       <>
+                        {xverseRoute.appUrl ? (
                         <a
                           className="co-primary"
                           href={xverseRoute.appUrl}
@@ -413,6 +430,12 @@ export function MerchantCheckout() {
                         >
                           Open in Xverse app
                         </a>
+                        ) : (
+                          <button type="button" className="co-primary" disabled>
+                            {xverseRoute.appUrlPending ? "Preparing Xverse app…" : "Open in Xverse app"}
+                          </button>
+                        )}
+                        {xverseRoute.appUrlError && <p className="co-error" role="alert">{xverseRoute.appUrlError}</p>}
                         <p>Send exactly {formatSats(invoice.amountSats)} sats.</p>
                         <p>
                           Paying continues inside the Xverse app: this checkout opens in the Xverse

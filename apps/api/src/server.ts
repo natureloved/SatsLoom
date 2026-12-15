@@ -476,6 +476,21 @@ function requireAdmin(request: any, reply: any): boolean {
 }
 
 /**
+ * A checkout credential is the invoice's original checkout token or an
+ * unexpired session token issued by redeeming a single-use handoff code
+ * (the Xverse app hand-off never carries the original token through a
+ * third-party URL; it carries a 5-minute code exchanged in-app).
+ */
+function checkoutCredentialMatches(aggregate: InvoiceAggregate | undefined, token: string | null): boolean {
+  if (!aggregate || !token) return false;
+  if (checkoutTokenMatches(aggregate.checkoutTokenHash, token)) return true;
+  const now = Date.now();
+  return (aggregate.checkoutSessionTokenHashes ?? []).some(
+    (session) => Date.parse(session.expiresAt) > now && checkoutTokenMatches(session.tokenHash, token),
+  );
+}
+
+/**
  * Paying one invoice needs that invoice's checkout token, or the operator
  * token. The checkout token cannot list invoices, refund, or move any other
  * invoice. Demo mode (local) still allows the pay routes without a token so
@@ -484,7 +499,7 @@ function requireAdmin(request: any, reply: any): boolean {
 function authorizeInvoicePayer(request: any, reply: any, invoiceId: string): boolean {
   if (process.env.NODE_ENV === "test") return true;
   const token = presentedCheckoutToken(typeof request.headers.authorization === "string" ? request.headers.authorization : undefined);
-  if (checkoutTokenMatches(aggregates.get(invoiceId)?.checkoutTokenHash, token)) return true;
+  if (checkoutCredentialMatches(aggregates.get(invoiceId), token)) return true;
   if (adminToken && isValidAdminToken(bearerToken(request))) return true;
   if (demoMode) return true;
   reply.code(401).header("www-authenticate", "Checkout").send(envelope(request.id, null, {
@@ -859,7 +874,7 @@ function publicInvoiceView(aggregate: InvoiceAggregate) {
 function invoiceReadAuthorized(request: any, aggregate: InvoiceAggregate): boolean {
   if (demoMode) return true;
   const authorization = typeof request.headers.authorization === "string" ? request.headers.authorization : undefined;
-  if (checkoutTokenMatches(aggregate.checkoutTokenHash, presentedCheckoutToken(authorization))) return true;
+  if (checkoutCredentialMatches(aggregate, presentedCheckoutToken(authorization))) return true;
   if (adminToken && isValidAdminToken(bearerToken(request))) return true;
   return checkStoreKey(bearerToken(request), "GET", "/api/invoices", false).state === "ok";
 }
@@ -1061,7 +1076,7 @@ app.addHook("preHandler", async (request: any, reply) => {
   const payInvoiceId = customerPayInvoiceId(request);
   if (payInvoiceId) {
     const token = presentedCheckoutToken(typeof request.headers.authorization === "string" ? request.headers.authorization : undefined);
-    if (checkoutTokenMatches(aggregates.get(payInvoiceId)?.checkoutTokenHash, token)) return;
+    if (checkoutCredentialMatches(aggregates.get(payInvoiceId), token)) return;
   }
   const routePath = request.routeOptions?.url ?? request.url.split("?")[0];
   const keyCheck = checkStoreKey(bearerToken(request), request.method, routePath, false);
@@ -1081,13 +1096,17 @@ app.addHook("preHandler", async (request: any, reply) => {
     routePath === "/api/invoices/:id/settlement" ||
     routePath === "/api/invoices/:id/events" ||
     routePath === "/api/transactions/:txid" ||
-    routePath === "/api/pay/links/:id"
+    routePath === "/api/pay/links/:id" ||
+    routePath === "/api/invoices/:id/checkout-handoff" ||
+    routePath === "/api/invoices/:id/checkout-handoff/redeem"
   );
   const publicWrite = request.method === "POST" && (
     routePath === "/api/invoices" ||
     routePath === "/api/checkout/session" ||
     routePath === "/api/pay/button" ||
-    routePath === "/api/pay/links/:id"
+    routePath === "/api/pay/links/:id" ||
+    routePath === "/api/invoices/:id/checkout-handoff" ||
+    routePath === "/api/invoices/:id/checkout-handoff/redeem"
   );
   if (!publicRead && !publicWrite && !requireAdmin(request, reply)) return reply;
 });
@@ -1868,6 +1887,64 @@ app.get("/api/invoices/:id", async (request: any, reply) => {
     ? invoiceView(aggregate, true)
     : publicInvoiceView(aggregate);
   return envelope(request.id, view);
+});
+
+/**
+ * Xverse app hand-off: the checkout bearer token must never travel through
+ * the connect.xverse.app bridge URL (third-party query string/logs). The
+ * phone browser exchanges it here for a single-use code (5 minutes, hash
+ * stored); only that code rides the deep link, and the in-app page redeems
+ * it for a fresh scoped checkout token. The original token stays valid in
+ * the original tab.
+ */
+const CHECKOUT_HANDOFF_TTL_MS = 5 * 60_000;
+const CHECKOUT_SESSION_TTL_MS = 24 * 60 * 60_000;
+
+app.post("/api/invoices/:id/checkout-handoff", async (request: any, reply) => {
+  const aggregate = aggregates.get(request.params.id);
+  if (!aggregate) return reply.code(404).send(envelope(request.id, null, { error: "invoice not found" }));
+  const authorization = typeof request.headers.authorization === "string" ? request.headers.authorization : undefined;
+  const authorized = demoMode
+    || checkoutCredentialMatches(aggregate, presentedCheckoutToken(authorization))
+    || (adminToken && isValidAdminToken(bearerToken(request)));
+  if (!authorized) {
+    return reply.code(401).header("www-authenticate", "Checkout").send(envelope(request.id, null, {
+      error: "A checkout token for this invoice is required (Authorization: Checkout <token>).",
+    }));
+  }
+  const now = Date.now();
+  aggregate.checkoutHandoffs = (aggregate.checkoutHandoffs ?? []).filter(
+    (handoff) => !handoff.redeemedAt && Date.parse(handoff.expiresAt) > now,
+  );
+  const code = newCheckoutToken();
+  const expiresAt = new Date(now + CHECKOUT_HANDOFF_TTL_MS).toISOString();
+  aggregate.checkoutHandoffs.push({ codeHash: hashCheckoutToken(code), expiresAt });
+  persist();
+  return envelope(request.id, { code, expiresAt });
+});
+
+app.post("/api/invoices/:id/checkout-handoff/redeem", async (request: any, reply) => {
+  const aggregate = aggregates.get(request.params.id);
+  if (!aggregate) return reply.code(404).send(envelope(request.id, null, { error: "invoice not found" }));
+  const code = typeof request.body?.code === "string" ? request.body.code : "";
+  const now = Date.now();
+  const handoff = (aggregate.checkoutHandoffs ?? []).find(
+    (entry) => !entry.redeemedAt && Date.parse(entry.expiresAt) > now && checkoutTokenMatches(entry.codeHash, code),
+  );
+  if (!handoff) {
+    return reply.code(401).send(envelope(request.id, null, {
+      error: "This hand-off link has expired or was already used. Go back to the original checkout tab and tap Open in Xverse app again.",
+    }));
+  }
+  handoff.redeemedAt = new Date(now).toISOString();
+  const checkoutToken = newCheckoutToken();
+  const expiresAt = new Date(now + CHECKOUT_SESSION_TTL_MS).toISOString();
+  aggregate.checkoutSessionTokenHashes = (aggregate.checkoutSessionTokenHashes ?? []).filter(
+    (session) => Date.parse(session.expiresAt) > now,
+  );
+  aggregate.checkoutSessionTokenHashes.push({ tokenHash: hashCheckoutToken(checkoutToken), expiresAt });
+  persist();
+  return envelope(request.id, { checkoutToken, expiresAt });
 });
 
 app.post("/api/invoices/:id/test-pay", async (request: any, reply) => {

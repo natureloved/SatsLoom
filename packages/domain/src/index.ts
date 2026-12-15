@@ -65,6 +65,11 @@ export type InvoiceAggregate = {
   purpose?: "x402-demo" | "x402-live";
   /** sha256 of the customer checkout token. Never returned by invoice reads. */
   checkoutTokenHash?: string;
+  /** Single-use, short-lived codes exchanging for a fresh checkout token
+   *  (Xverse app hand-off). Only sha256 hashes are stored. */
+  checkoutHandoffs?: Array<{ codeHash: string; expiresAt: string; redeemedAt?: string }>;
+  /** Checkout tokens issued by handoff redemption, with expiry. Hashes only. */
+  checkoutSessionTokenHashes?: Array<{ tokenHash: string; expiresAt: string }>;
   events?: InvoiceTimelineEvent[];
   /** Sats attributed to this invoice. A shortfall is a partial payment and does not settle. */
   amountReceivedSats?: bigint;

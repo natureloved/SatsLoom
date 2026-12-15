@@ -65,11 +65,18 @@ export const WALLET_INSTALL_URLS: Record<WalletProviderId, string> = {
 export const XVERSE_APP_BROWSER_URL = "https://connect.xverse.app/browser";
 
 /**
- * Deep link that opens `currentUrl` inside the Xverse app browser. The
- * full URL — hash route and checkout token included — is encoded as one
- * parameter value so nothing is truncated at the first `#` or `&`.
+ * Deep link that opens `currentUrl` inside the Xverse app browser.
+ *
+ * The checkout bearer token must NEVER ride this link: the target URL sits
+ * in connect.xverse.app's query string, visible to a third party and its
+ * logs. A `#checkout/<id>/<token>` hash is therefore stripped to
+ * `#checkout/<id>`, or — when the caller exchanged the token for a
+ * single-use handoff code first — to `#checkout/<id>/handoff/<code>`,
+ * which the in-app page redeems for a fresh scoped token. Token-like
+ * query parameters are dropped too. The sanitized URL is encoded as one
+ * parameter value so nothing truncates at the first `#` or `&`.
  */
-export function xverseAppBrowserUrl(currentUrl: string): string {
+export function xverseAppBrowserUrl(currentUrl: string, handoffCode?: string): string {
   let parsed: URL;
   try {
     parsed = new URL(currentUrl);
@@ -79,7 +86,16 @@ export function xverseAppBrowserUrl(currentUrl: string): string {
   if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
     throw new Error("Cannot open this page in the Xverse app: only http(s) pages can be handed off.");
   }
-  return `${XVERSE_APP_BROWSER_URL}?url=${encodeURIComponent(currentUrl)}`;
+  const checkout = parsed.hash.match(/^#checkout\/([0-9a-fA-F-]{36})(?:\/.*)?$/);
+  if (checkout) {
+    parsed.hash = handoffCode
+      ? `#checkout/${checkout[1]}/handoff/${handoffCode}`
+      : `#checkout/${checkout[1]}`;
+  }
+  for (const key of [...parsed.searchParams.keys()]) {
+    if (/token|secret|authorization/i.test(key)) parsed.searchParams.delete(key);
+  }
+  return `${XVERSE_APP_BROWSER_URL}?url=${encodeURIComponent(parsed.toString())}`;
 }
 
 export type MobileBrowserEnv = {

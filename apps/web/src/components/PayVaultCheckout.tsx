@@ -315,7 +315,7 @@ export function PayVaultCheckout({ onPaid }: Props) {
                     <button type="button" className="live-go" disabled={walletBusy} onClick={() => { void connectXverse(); }}>
                       {walletBusy ? "Connecting…" : "Connect Xverse"}
                     </button>
-                  ) : xverseRoute.route === "app" ? (
+                  ) : xverseRoute.route === "app" && xverseRoute.appUrl ? (
                     <a
                       className="live-go"
                       href={xverseRoute.appUrl}
@@ -328,6 +328,8 @@ export function PayVaultCheckout({ onPaid }: Props) {
                     >
                       Open in Xverse app
                     </a>
+                  ) : xverseRoute.route === "app" ? (
+                    <button type="button" className="live-go" disabled>Preparing Xverse app…</button>
                   ) : (
                     <a href={WALLET_INSTALL_URLS.xverse} target="_blank" rel="noreferrer">Install Xverse ↗</a>
                   )}

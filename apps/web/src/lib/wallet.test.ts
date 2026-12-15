@@ -185,15 +185,34 @@ describe("xverseAppBrowserUrl", () => {
     );
   });
 
-  it("preserves the checkout invoice and token inside the encoded URL", () => {
-    const checkout =
-      "https://satsloom.vercel.app/#checkout/123e4567-e89b-12d3-a456-426614174000/AbC_123-xyzTokenValue0123456789abcd";
+  it("never carries the checkout bearer token into the deep link", () => {
+    const token = "AbC_123-xyzTokenValue0123456789abcd";
+    const checkout = `https://satsloom.vercel.app/#checkout/123e4567-e89b-12d3-a456-426614174000/${token}`;
     const deep = xverseAppBrowserUrl(checkout);
     expect(deep.startsWith("https://connect.xverse.app/browser?url=")).toBe(true);
-    expect(decodeURIComponent(deep.slice(deep.indexOf("url=") + 4))).toBe(checkout);
-    // Nothing leaks unencoded: the only raw # or & would truncate the route.
+    expect(deep).not.toContain(token);
+    expect(decodeURIComponent(deep.slice(deep.indexOf("url=") + 4))).toBe(
+      "https://satsloom.vercel.app/#checkout/123e4567-e89b-12d3-a456-426614174000",
+    );
     expect(deep).not.toContain("#");
     expect(deep).not.toContain("&");
+  });
+
+  it("carries only the single-use handoff code when one is provided", () => {
+    const token = "AbC_123-xyzTokenValue0123456789abcd";
+    const code = "handoffCodeValue0123456789abcdefghij";
+    const checkout = `https://satsloom.vercel.app/#checkout/123e4567-e89b-12d3-a456-426614174000/${token}`;
+    const deep = xverseAppBrowserUrl(checkout, code);
+    expect(deep).not.toContain(token);
+    expect(decodeURIComponent(deep.slice(deep.indexOf("url=") + 4))).toBe(
+      `https://satsloom.vercel.app/#checkout/123e4567-e89b-12d3-a456-426614174000/handoff/${code}`,
+    );
+  });
+
+  it("drops token-like query parameters", () => {
+    const deep = xverseAppBrowserUrl("https://satsloom.vercel.app/?token=secretvalue&a=1#start");
+    expect(deep).not.toContain("secretvalue");
+    expect(decodeURIComponent(deep.slice(deep.indexOf("url=") + 4))).toContain("a=1");
   });
 
   it("encodes query strings without splitting parameters", () => {
