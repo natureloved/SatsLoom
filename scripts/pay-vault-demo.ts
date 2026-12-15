@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { getTachiTx } from "@tachibtc/taurus-vault-core";
 import { TachiSdkAdapter } from "@satsloom/tachi-adapter";
+import { decryptMnemonic } from "../apps/api/src/vault-secret.ts";
 
 /**
  * Pay-to-vault demo run (signet only).
@@ -91,6 +92,9 @@ async function main(): Promise<void> {
   const jobRecord = JSON.parse(readFileSync(FUND_JOB_FILE, "utf8")) as { mnemonic: string; job: { fundingAddress: string } };
   const merchantRecord = JSON.parse(readFileSync(MERCHANT_VAULT_FILE, "utf8")) as { mnemonic: string };
   if (!jobRecord.mnemonic || !merchantRecord.mnemonic) throw new Error("Missing mnemonic in a persisted vault file; refusing to proceed");
+  // Records may be encrypted at rest (SATSLOOM_VAULT_KEY); legacy plaintext passes through.
+  jobRecord.mnemonic = decryptMnemonic(jobRecord.mnemonic) ?? "";
+  merchantRecord.mnemonic = decryptMnemonic(merchantRecord.mnemonic) ?? "";
   const adapter = new TachiSdkAdapter();
   const sourceVault = await adapter.createVault({ mnemonic: jobRecord.mnemonic });
   const targetVault = await adapter.createVault({ mnemonic: merchantRecord.mnemonic });

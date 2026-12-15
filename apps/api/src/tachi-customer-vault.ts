@@ -3,6 +3,7 @@ import { dirname, join, resolve } from "node:path";
 import { TachiSdkAdapter, type TachiAdapter } from "@satsloom/tachi-adapter";
 import { satsloomDataDir } from "./data-dir.ts";
 import { scheduleDurableSync } from "./durable-sync.ts";
+import { decryptMnemonic, encryptMnemonic } from "./vault-secret.ts";
 import { tachiFundJobsDir } from "./tachi-fund.ts";
 
 /**
@@ -138,7 +139,7 @@ function persist(required: boolean): void {
   const record: PersistedCustomerVault = {
     version: 1,
     vault: entry.vault,
-    mnemonic: entry.mnemonic,
+    mnemonic: encryptMnemonic(entry.mnemonic),
     vaultId: entry.runtime?.vaultId ?? null,
     funding: entry.funding,
     topUp: entry.topUp,
@@ -284,6 +285,12 @@ export async function restoreCustomerVault(): Promise<CustomerVault | null> {
     record = JSON.parse(readFileSync(file, "utf8")) as PersistedCustomerVault;
   } catch (error) {
     console.error("[tachi-customer-vault] skipping unreadable customer vault file:", error instanceof Error ? error.message : String(error));
+    return null;
+  }
+  try {
+    record.mnemonic = decryptMnemonic(record.mnemonic);
+  } catch (error) {
+    console.error("[tachi-customer-vault] customer vault unavailable:", error instanceof Error ? error.message : String(error));
     return null;
   }
   if (!record?.vault?.vaultAddress || !record.mnemonic) return null;

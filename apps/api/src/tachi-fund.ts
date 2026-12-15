@@ -5,6 +5,7 @@ import { generateMnemonic } from "@tachibtc/taurus-wallet-aggregator";
 import { TachiSdkAdapter, type TachiAdapter } from "@satsloom/tachi-adapter";
 import { satsloomDataDir } from "./data-dir.ts";
 import { scheduleDurableSync } from "./durable-sync.ts";
+import { decryptMnemonic, encryptMnemonic } from "./vault-secret.ts";
 
 /**
  * Opt-in "Fund Tachi vault" flow.
@@ -147,7 +148,7 @@ function persistEntry(entry: JobEntry, required: boolean): void {
   const record: PersistedFundJob = {
     version: 1,
     job: entry.job,
-    mnemonic: entry.mnemonic,
+    mnemonic: encryptMnemonic(entry.mnemonic),
     vaultId: entry.runtime?.vaultId ?? null,
   };
   try {
@@ -241,7 +242,14 @@ export function restoreTachiFundJobs(): TachiFundJob[] {
       continue;
     }
     if (!record?.job?.id || jobs.has(record.job.id)) continue;
-    const entry: JobEntry = { job: record.job, runtime: null, mnemonic: record.mnemonic ?? null };
+    let mnemonic: string | null;
+    try {
+      mnemonic = decryptMnemonic(record.mnemonic ?? null);
+    } catch (error) {
+      console.error(`[tachi-fund] skipping job ${record.job.id}:`, error instanceof Error ? error.message : String(error));
+      continue;
+    }
+    const entry: JobEntry = { job: record.job, runtime: null, mnemonic };
     jobs.set(record.job.id, entry);
     restored.push(publicTachiFundJob(record.job));
     if (record.job.status !== "running") continue;

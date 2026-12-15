@@ -4,6 +4,7 @@ import { generateMnemonic } from "@tachibtc/taurus-wallet-aggregator";
 import { xOnlyKeyToP2trAddress, TachiSdkAdapter, type TachiAdapter } from "@satsloom/tachi-adapter";
 import { satsloomDataDir } from "./data-dir.ts";
 import { scheduleDurableSync } from "./durable-sync.ts";
+import { decryptMnemonic, encryptMnemonic } from "./vault-secret.ts";
 
 /**
  * The merchant's receiving key.
@@ -190,7 +191,7 @@ function persist(required: boolean): void {
     version: entry.merchantKey ? 2 : 1,
     active: entry.active,
     vault: entry.vault,
-    mnemonic: entry.mnemonic,
+    mnemonic: encryptMnemonic(entry.mnemonic),
     vaultId: entry.runtime?.vaultId ?? null,
     consumedDepositTxids: entry.consumedDepositTxids,
     merchantKey: entry.merchantKey,
@@ -397,6 +398,15 @@ export async function restoreMerchantVault(): Promise<MerchantVault | null> {
   } catch (error) {
     console.error("[tachi-merchant-vault] skipping unreadable merchant vault file:", error instanceof Error ? error.message : String(error));
     return null;
+  }
+  try {
+    record.mnemonic = decryptMnemonic(record.mnemonic);
+  } catch (error) {
+    // Encrypted record without its key: the demo vault stays unavailable
+    // (and its record untouched) until the key is restored; a merchant-held
+    // key in the same record still restores below.
+    console.error("[tachi-merchant-vault] demo vault unavailable:", error instanceof Error ? error.message : String(error));
+    record.mnemonic = null;
   }
   const merchantKey = record.merchantKey?.xOnlyKey ? record.merchantKey : null;
   let runtime: VaultRuntime | null = null;
