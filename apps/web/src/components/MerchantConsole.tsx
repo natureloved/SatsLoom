@@ -112,6 +112,7 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
   const [buyerEmail, setBuyerEmail] = useState("");
   const [redirectUrl, setRedirectUrl] = useState("");
   const [issuedLink, setIssuedLink] = useState("");
+  const [copiedRef, setCopiedRef] = useState(false);
   const [tokenDraft, setTokenDraft] = useState(operatorToken());
   const [tokenMsg, setTokenMsg] = useState<{ kind: "error" | "notice"; text: string } | null>(null);
   const [settings, setSettings] = useState<StoreSettings>({ currency: "sats", sandbox: false });
@@ -401,34 +402,69 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
             </section>
           )}
           {detail && (
-            <section className="mc-panel">
-              <button type="button" className="mc-text" onClick={() => setDetail(null)}>All invoices</button>
-              <h2>{detail.orderId ? `Order ${detail.orderId}` : "Invoice"}</h2>
-              <p className="mc-lead">{detail.memo || "Payment"} · {amountLabel(detail)}</p>
-              <p><span className={`pay-label pay-${detail.merchantStatus.toLowerCase()}`}>{paymentLabel(detail.merchantStatus)}</span></p>
-              {detail.merchantStatus === "Settled" && detail.settlement?.routeId === "tachi-pay-instant" && detail.settlement.simulation === false && (
-                <button type="button" className="mc-primary" disabled={busy} onClick={refund}>Refund</button>
-              )}
-              {detail.settlement?.routeId === "tachi-pay-vault" && detail.settlement.simulation === false && detail.merchantStatus === "Settled" && (
-                <p className="mc-muted">Refund this from your wallet. It stays Paid here.</p>
-              )}
-              <details className="mc-details">
-                <summary>Payment details</summary>
-                <ul>
-                  {(detail.payments ?? []).length === 0 && <li>No payment yet.</li>}
-                  {(detail.payments ?? []).map((payment) => (
-                    <li key={payment.id}>
-                      {formatSats(payment.amountSats)} sats · {payment.status}
-                      {payment.explorerUrl && <> · <a href={payment.explorerUrl} target="_blank" rel="noreferrer">Tachi</a></>}
-                      {payment.bitcoinExplorerUrl && <> · <a href={payment.bitcoinExplorerUrl} target="_blank" rel="noreferrer">Bitcoin</a></>}
+            <section className="mc-panel inv-detail">
+              <button type="button" className="mc-text inv-back" onClick={() => setDetail(null)}>← All invoices</button>
+              <div className="inv-head">
+                <h2>{detail.orderId ? `Order ${detail.orderId}` : "Invoice"}</h2>
+                <span className={`pay-label pay-${detail.merchantStatus.toLowerCase()}`}>{paymentLabel(detail.merchantStatus)}</span>
+              </div>
+              <p className="inv-amount">{amountLabel(detail)}</p>
+              {detail.memo && <p className="inv-memo">{detail.memo}</p>}
+              {(detail.events ?? []).length > 0 && (
+                <ol className="inv-timeline">
+                  {(detail.events ?? []).map((event) => (
+                    <li key={event.id}>
+                      <span className="inv-dot" aria-hidden="true" />
+                      <span className="inv-event">{event.type.replaceAll(".", " ")}</span>
+                      <time>{when(event.at)}</time>
                     </li>
                   ))}
-                  {detail.settlement?.txid && <li>Reference {detail.settlement.txid}</li>}
-                  {(detail.events ?? []).map((event) => (
-                    <li key={event.id}>{when(event.at)} · {event.type.replaceAll(".", " ")}</li>
-                  ))}
-                </ul>
-              </details>
+                </ol>
+              )}
+              <h3 className="inv-details-title">Payment details</h3>
+              <dl className="inv-rows">
+                {(detail.payments ?? []).length === 0 && (
+                  <div className="inv-row"><dt>Payment</dt><dd>No payment yet.</dd></div>
+                )}
+                {(detail.payments ?? []).map((payment) => (
+                  <div className="inv-row" key={payment.id}>
+                    <dt>Received</dt>
+                    <dd>
+                      {formatSats(payment.amountSats)} sats · {payment.status}
+                      {payment.explorerUrl && <> · <a href={payment.explorerUrl} target="_blank" rel="noreferrer">Tachi explorer ↗</a></>}
+                      {payment.bitcoinExplorerUrl && <> · <a href={payment.bitcoinExplorerUrl} target="_blank" rel="noreferrer">Bitcoin explorer ↗</a></>}
+                    </dd>
+                  </div>
+                ))}
+                {detail.settlement?.txid && (
+                  <div className="inv-row">
+                    <dt>Reference</dt>
+                    <dd className="inv-ref">
+                      <code title={detail.settlement.txid}>{detail.settlement.txid}</code>
+                      <button
+                        type="button"
+                        className="inv-copy"
+                        onClick={() => {
+                          navigator.clipboard.writeText(detail.settlement!.txid!).catch(() => {});
+                          setCopiedRef(true);
+                          window.setTimeout(() => setCopiedRef(false), 1800);
+                        }}
+                      >{copiedRef ? "Copied" : "Copy"}</button>
+                      {detail.settlement.explorerUrl && (
+                        <a href={detail.settlement.explorerUrl} target="_blank" rel="noreferrer">View ↗</a>
+                      )}
+                    </dd>
+                  </div>
+                )}
+              </dl>
+              {detail.merchantStatus === "Settled" && detail.settlement?.routeId === "tachi-pay-instant" && detail.settlement.simulation === false && (
+                <div className="inv-actions">
+                  <button type="button" className="mc-primary" disabled={busy} onClick={refund}>{busy ? "Refunding…" : "Refund"}</button>
+                </div>
+              )}
+              {detail.settlement?.routeId === "tachi-pay-vault" && detail.settlement.simulation === false && detail.merchantStatus === "Settled" && (
+                <p className="mc-muted inv-actions">Refund this from your wallet. It stays Paid here.</p>
+              )}
             </section>
           )}
         </main>
