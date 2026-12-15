@@ -165,6 +165,21 @@ describe("LightningRail over the fixture backend", () => {
     if (!second.credited) expect(second.reason).toBe("duplicate");
   });
 
+  it("credits from an already-received paid observation even when the next lookup fails", async () => {
+    const created = await rail.createRequest({ amountMsat: 9_000n, description: "observed paid", expirySeconds: 900 });
+    backend.settle(created.paymentHash);
+    const observation = await rail.observe(created.railRequestId);
+    expect(observation.state).toBe("paid");
+    // The node now fails every lookup: a credit path that re-queries would
+    // discard this observed settlement. creditObserved must not.
+    backend.forget(created.paymentHash);
+    const requery = await rail.credit(created);
+    expect(requery.credited).toBe(false);
+    const verdict = rail.creditObserved(created, observation);
+    expect(verdict.credited).toBe(true);
+    if (verdict.credited) expect(verdict.amountMsat).toBe(9_000n);
+  });
+
   it("refuses an invoice the node has forgotten", async () => {
     const created = await rail.createRequest({ amountMsat: 1_000n, description: "vanished", expirySeconds: 900 });
     backend.forget(created.paymentHash);

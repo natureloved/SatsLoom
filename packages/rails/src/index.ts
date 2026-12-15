@@ -488,15 +488,17 @@ export class LightningRail implements PaymentRail {
   }
 
   /**
-   * Read the rail, verify the observation against the caller's persisted request, and claim the
-   * settlement exactly once. The request is passed in rather than looked up here because
-   * durable state belongs to the ledger, not to a rail instance.
+   * Verify an observation the caller already holds and claim the settlement
+   * exactly once, without querying the node again. The watcher hands over
+   * the paid observation it just read; re-querying for the credit decision
+   * would let a transient lookup failure (or a briefly stale non-paid
+   * answer) discard a payment that was already observed settled.
    */
-  async credit(
+  creditObserved(
     request: PaymentRequest,
+    observation: PaymentObservation,
     nowSeconds = Math.floor(Date.now() / 1000),
-  ): Promise<PaymentVerdict & { observation: PaymentObservation }> {
-    const observation = await this.observe(request.railRequestId);
+  ): PaymentVerdict & { observation: PaymentObservation } {
     const verdict = verifyPayment(request, observation, this.creditPolicy, nowSeconds);
     if (verdict.credited && !this.registry.claim(this.id, verdict.preimage)) {
       return {
@@ -508,6 +510,19 @@ export class LightningRail implements PaymentRail {
       };
     }
     return { ...verdict, observation };
+  }
+
+  /**
+   * Read the rail, verify the observation against the caller's persisted request, and claim the
+   * settlement exactly once. The request is passed in rather than looked up here because
+   * durable state belongs to the ledger, not to a rail instance.
+   */
+  async credit(
+    request: PaymentRequest,
+    nowSeconds = Math.floor(Date.now() / 1000),
+  ): Promise<PaymentVerdict & { observation: PaymentObservation }> {
+    const observation = await this.observe(request.railRequestId);
+    return this.creditObserved(request, observation, nowSeconds);
   }
 
   async liquidity(): Promise<RailLiquidity> {

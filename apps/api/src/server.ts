@@ -254,21 +254,43 @@ const railSummary = () => {
  * Deliberately narrow: the watcher reports an observation, this turns it into a verified
  * preimage-backed payment record, and it refuses anything that does not hash to the committed
  * payment hash. It never invents money, and a second call with the same preimage is a no-op.
+ *
+ * The credit decision uses the observation already received. Re-querying the
+ * node for it would let a transient lookup failure discard a payment the
+ * watcher had just observed settled — and the watcher had already stopped
+ * watching. Returns false when credit processing failed transiently, so the
+ * watcher keeps the target and reports it again on the next poll.
  */
-async function onRailObservation(observation: PaymentObservation) {
+async function onRailObservation(observation: PaymentObservation): Promise<boolean> {
   const paymentHash = observation.paymentHash.toLowerCase();
   const request = paymentRequests.get(paymentHash);
-  if (!request) return; // somebody else's invoice: not ours to credit
-  if (observation.state !== "paid") return;
+  if (!request) return true; // somebody else's invoice: not ours to credit
+  if (observation.state !== "paid") return true;
   const invoiceId = correspondence.invoiceIdFor(paymentHash);
-  if (!invoiceId) return;
+  if (!invoiceId) return true;
   const aggregate = aggregates.get(invoiceId);
-  if (!aggregate || aggregate.lifecycle === "SETTLED") return;
+  if (!aggregate || aggregate.lifecycle === "SETTLED") return true;
 
-  const verdict = await activeRail.credit(request);
+  let verdict = activeRail.creditObserved(request, observation);
+  if (!verdict.credited && verdict.reason !== "duplicate") {
+    // The supplied observation could not credit (e.g. no preimage revealed
+    // yet). One fresh read may carry what it lacked; a failure here is
+    // transient until proven otherwise, so keep watching rather than drop
+    // an observed paid payment.
+    try {
+      verdict = await activeRail.credit(request);
+    } catch (error) {
+      app.log?.warn?.({ err: error, invoiceId }, "settlement credit lookup failed; keeping the watch");
+      return false;
+    }
+  }
   if (!verdict.credited) {
-    app.log?.warn?.({ reason: verdict.reason, detail: verdict.detail, invoiceId }, "settlement refused by the credit path");
-    return;
+    const transient = verdict.reason === "not_paid"
+      || verdict.reason === "unknown_state"
+      || verdict.reason === "missing_preimage"
+      || verdict.reason === "underpaid";
+    app.log?.warn?.({ reason: verdict.reason, detail: verdict.detail, invoiceId, transient }, "settlement refused by the credit path");
+    return !transient;
   }
   // The invoice state machine owns the lifecycle; this only records the verified payment.
   try {
@@ -301,6 +323,7 @@ async function onRailObservation(observation: PaymentObservation) {
   publishInvoiceEvent(invoiceId, "payment.received", received);
   persist();
   app.log?.info?.(received, "real lightning payment credited");
+  return true;
 }
 
 /**

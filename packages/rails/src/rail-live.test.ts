@@ -54,6 +54,34 @@ describe("InvoiceWatcher", () => {
     watcher.stop();
   });
 
+  it("keeps watching a paid observation the handler could not process yet", async () => {
+    const { backend, rail } = makeRail();
+    const seen: PaymentObservation[] = [];
+    let attempts = 0;
+    const watcher = new InvoiceWatcher({
+      rail,
+      onChange: (observation) => {
+        seen.push(observation);
+        attempts += 1;
+        // First delivery: credit processing fails transiently.
+        return attempts > 1;
+      },
+    });
+    const request = await rail.createRequest({ amountMsat: 10_000n, description: "retry me", expirySeconds: 600 });
+    watcher.watch({ railRequestId: request.paymentHash, expiresAt: request.expiresAt, invoiceId: "inv-retry" });
+    backend.settle(request.paymentHash);
+
+    await watcher.pollOnce();
+    expect(seen).toHaveLength(1);
+    expect(watcher.watching).toContain(request.paymentHash);
+
+    await watcher.pollOnce();
+    expect(seen).toHaveLength(2);
+    expect(seen[1].state).toBe("paid");
+    expect(watcher.watching).toHaveLength(0);
+    watcher.stop();
+  });
+
   it("credits the settlement through the rail's own credit path, exactly once", async () => {
     const { backend, rail } = makeRail();
     const request = await rail.createRequest({ amountMsat: 10_000n, description: "credit me", expirySeconds: 600 });

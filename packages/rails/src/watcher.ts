@@ -31,8 +31,10 @@ export type WatcherOptions = {
   rail: PaymentRail;
   intervalMs?: number;
   maxIntervalMs?: number;
-  /** Called for every state change observed. Never throws (a bad listener must not kill the poller). */
-  onChange: (observation: PaymentObservation) => void | Promise<void>;
+  /** Called for every state change observed. Never throws (a bad listener must not kill the poller).
+   * Returning false means "not handled yet — keep watching": a paid observation whose credit
+   * processing failed transiently must be reported again on the next poll, not dropped. */
+  onChange: (observation: PaymentObservation) => void | boolean | Promise<void | boolean>;
   onError?: (error: Error, context: { railRequestId: string; consecutiveFailures: number }) => void;
 };
 
@@ -43,7 +45,7 @@ export class InvoiceWatcher extends EventEmitter {
   private readonly rail: PaymentRail;
   private readonly targets = new Map<string, WatchTarget>();
   private readonly seen = new Map<string, string>();
-  private readonly onChange: (observation: PaymentObservation) => void | Promise<void>;
+  private readonly onChange: (observation: PaymentObservation) => void | boolean | Promise<void | boolean>;
   private readonly onError?: (error: Error, context: { railRequestId: string; consecutiveFailures: number }) => void;
   private readonly baseIntervalMs: number;
   private readonly maxIntervalMs: number;
@@ -122,8 +124,12 @@ export class InvoiceWatcher extends EventEmitter {
       const isReportable = observation.state === "paid" || observation.state === "cancelled" || observation.state === "expired";
       if (isReportable) {
         this.seen.set(key, observation.state);
-        this.unwatch(key);
-        await this.emitChange(observation);
+        // Report first, unwatch after: removing the target before the
+        // handler runs would drop an observed paid payment whenever credit
+        // processing hit a transient failure. The handler returns false to
+        // keep the target watched and be reported again next poll.
+        const handled = await this.emitChange(observation);
+        if (handled !== false) this.unwatch(key);
       } else {
         // Track non-terminal state silently so a later transition can be detected, without
         // turning every "still pending" poll into an event.
@@ -143,13 +149,15 @@ export class InvoiceWatcher extends EventEmitter {
     }
   }
 
-  private async emitChange(observation: PaymentObservation): Promise<void> {
+  private async emitChange(observation: PaymentObservation): Promise<boolean | void> {
     // A listener that throws must not take the poller down with it: the observation is already
     // recorded by the credit path, and losing the poll loop would lose the *next* payment.
+    // A throw is treated as "not handled" so a paid observation is reported again.
     try {
-      await this.onChange(observation);
+      return await this.onChange(observation);
     } catch (error) {
       this.onError?.(error as Error, { railRequestId: observation.railRequestId, consecutiveFailures: 0 });
+      return false;
     }
   }
 

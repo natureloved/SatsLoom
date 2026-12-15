@@ -49,7 +49,8 @@ export type LightningReconcileDeps = {
   /** True when the invoice is already credited/settled and needs no watch. */
   isCredited: (invoiceId: string) => boolean;
   observe: (railRequestId: string) => Promise<PaymentObservation>;
-  onPaid: (observation: PaymentObservation) => Promise<void>;
+  /** False means credit processing failed transiently: re-register the watch. */
+  onPaid: (observation: PaymentObservation) => Promise<boolean | void>;
   watch: (target: { railRequestId: string; expiresAt: number; invoiceId: string }) => void;
   onError?: (error: Error, invoiceId: string) => void;
   nowSeconds?: () => number;
@@ -72,10 +73,11 @@ export async function reconcileLightningRequests(
     try {
       const observation = await deps.observe(request.railRequestId);
       if (observation.state === "paid") {
-        await deps.onPaid(observation);
-        continue;
-      }
-      if (observation.state === "cancelled" || observation.state === "expired") continue;
+        const handled = await deps.onPaid(observation);
+        if (handled !== false) continue;
+        // Credit failed transiently: fall through and re-register the watch
+        // so the next poll reports the paid observation again.
+      } else if (observation.state === "cancelled" || observation.state === "expired") continue;
     } catch (error) {
       deps.onError?.(error instanceof Error ? error : new Error(String(error)), invoiceId);
       // Node unreachable at boot: still watch, the poller backs off and a
