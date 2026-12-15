@@ -98,7 +98,10 @@ describe("InvoiceWatcher", () => {
     const { rail } = makeRail();
     const seen: PaymentObservation[] = [];
     const watcher = new InvoiceWatcher({ rail, onChange: (o) => void seen.push(o) });
-    const request = await rail.createRequest({ amountMsat: 1_000n, description: "never paid", expirySeconds: 1 });
+    // Long expiry on purpose: the watcher gets a past expiresAt directly below.
+    // A 1-second expiry races the clock — crossing a second boundary makes
+    // createRequest throw "already-expired invoice" before the test starts.
+    const request = await rail.createRequest({ amountMsat: 1_000n, description: "never paid", expirySeconds: 600 });
     watcher.watch({ railRequestId: request.paymentHash, expiresAt: Math.floor(Date.now() / 1000) - 1, invoiceId: "inv-expired" });
     await watcher.pollOnce();
     expect(seen.map((o) => o.state)).toEqual(["expired"]);
