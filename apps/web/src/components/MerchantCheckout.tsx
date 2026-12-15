@@ -1,10 +1,11 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { apiBase, apiFetch, parseCheckoutHash } from "../lib/api";
 import { formatFiat, formatSats, paymentLabel } from "../lib/payment-label";
 import { TEST_PAYMENT_NOTE } from "../lib/mode-copy";
 import { Logo } from "./Logo";
 import { QrCard } from "./QrCard";
-import { CountdownRing, SettledKnot } from "./motifs";
+import { CountdownRing } from "./motifs";
+import { ReceiptVaultMotion } from "./ReceiptVaultMotion";
 import {
   buildDepositRecipients,
   connectUniSat,
@@ -45,6 +46,8 @@ export function MerchantCheckout() {
   const [redirectLeft, setRedirectLeft] = useState<number | null>(null);
   const [custody, setCustody] = useState<string>("");
   const [copiedKey, setCopiedKey] = useState("");
+  const [receiptPlaying, setReceiptPlaying] = useState(false);
+  const onReceiptPlaying = useCallback((playing: boolean) => setReceiptPlaying(playing), []);
   const token = route?.token ?? "";
 
   const load = async () => {
@@ -223,8 +226,6 @@ export function MerchantCheckout() {
   const clock = `${String(Math.floor(remaining / 60)).padStart(2, "0")}:${String(remaining % 60).padStart(2, "0")}`;
   const spanRef = useRef(0);
   if (remaining > spanRef.current) spanRef.current = remaining;
-  const pendingSeen = useRef(false);
-  if (invoice && !done) pendingSeen.current = true;
   const clockLabel = remaining > 0 ? `Expires in ${clock}` : "Expired";
   const qrPayload = invoice
     ? address
@@ -248,18 +249,37 @@ export function MerchantCheckout() {
   // receipt so both states read as one family. The unit sits inline
   // with the number and the block can never push past the card edge.
   const fiat = invoice?.pricing && invoice.pricing.currency !== "sats" ? invoice.pricing : null;
-  const amountBlock = invoice && (
-    <>
-      {fiat && <p className="co-amount">{formatFiat(fiat.currency, fiat.amount)}</p>}
-      <p className={fiat ? "co-sats" : "co-amount"}>
-        {formatSats(invoice.amountSats)} <span>sats</span>
-      </p>
-      {fiat && (
-        <p className="co-memo">{fiat.fallback ? (fiat.note || "Price feed was down. This stand-in rate is locked.") : "Rate locked for this payment."}</p>
-      )}
-      {invoice.memo && <p className="co-memo">{invoice.memo}</p>}
-    </>
-  );
+  // On the paid receipt the amount and memo rise in behind Paid while
+  // the beads rain (co-rise, loom.css). The content is in the DOM and
+  // reachable the whole time; only its paint is staggered.
+  const riseStyle = (delayMs: number) =>
+    ({ "--rise-delay": `${delayMs}ms` }) as React.CSSProperties;
+  const renderAmountBlock = (stagger: boolean) =>
+    invoice && (
+      <>
+        {fiat && (
+          <p className={stagger ? "co-amount co-rise" : "co-amount"} style={stagger ? riseStyle(90) : undefined}>
+            {formatFiat(fiat.currency, fiat.amount)}
+          </p>
+        )}
+        <p
+          className={`${fiat ? "co-sats" : "co-amount"}${stagger ? " co-rise" : ""}`}
+          style={stagger ? riseStyle(fiat ? 140 : 90) : undefined}
+        >
+          {formatSats(invoice.amountSats)} <span>sats</span>
+        </p>
+        {fiat && (
+          <p className={stagger ? "co-memo co-rise" : "co-memo"} style={stagger ? riseStyle(180) : undefined}>
+            {fiat.fallback ? (fiat.note || "Price feed was down. This stand-in rate is locked.") : "Rate locked for this payment."}
+          </p>
+        )}
+        {invoice.memo && (
+          <p className={stagger ? "co-memo co-rise" : "co-memo"} style={stagger ? riseStyle(180) : undefined}>
+            {invoice.memo}
+          </p>
+        )}
+      </>
+    );
   // Payment details as label/value rows, same arrangement as the invoice
   // detail (inv-* rows): the reference hash truncates in its chip with
   // Copy + View beside it instead of overflowing the card.
@@ -313,7 +333,7 @@ export function MerchantCheckout() {
 
   return (
     <div className="loom co-page">
-      <main className="co-card">
+      <main className={receiptPlaying ? "co-card is-receipt-playing" : "co-card"}>
         {error && <p className="co-error" role="alert">{error}</p>}
         {invoice && (
           <>
@@ -324,18 +344,25 @@ export function MerchantCheckout() {
             {invoice.sandbox
               ? <p className="co-test">{TEST_PAYMENT_NOTE}</p>
               : !done && <p className="co-live-pill"><i aria-hidden="true" />Live · Tachi signet</p>}
-            {!done && amountBlock}
+            {!done && renderAmountBlock(false)}
             {done ? (
-              <section className={pendingSeen.current ? "co-receipt is-on" : "co-receipt"}>
-                <div className="co-knot-wrap" aria-hidden="true">
-                  <div className="co-knot-tile"><SettledKnot /></div>
-                </div>
-                <h2>{label}</h2>
-                {amountBlock}
+              <section className="co-receipt">
+                <ReceiptVaultMotion
+                  play={invoice.merchantStatus === "Settled"}
+                  onPlayingChange={onReceiptPlaying}
+                />
+                <h2 className="co-rise" style={riseStyle(0)}>{label}</h2>
+                {renderAmountBlock(true)}
                 {invoice.redirectUrl && (
                   <>
-                    {redirectLeft !== null && <p className="co-return-note">Returning to the store in {redirectLeft}s.</p>}
-                    <a className="co-primary co-return" href={invoice.redirectUrl}>Return to store</a>
+                    {redirectLeft !== null && (
+                      <p className="co-return-note co-rise" style={riseStyle(300)}>
+                        Returning to the store in {redirectLeft}s.
+                      </p>
+                    )}
+                    <a className="co-primary co-return co-rise" style={riseStyle(380)} href={invoice.redirectUrl}>
+                      Return to store
+                    </a>
                   </>
                 )}
               </section>
@@ -380,7 +407,7 @@ export function MerchantCheckout() {
             )}
             {payError && <p className="co-error" role="alert">{payError}</p>}
             {hasDetails && (done ? (
-              <section className="co-details" aria-label="Payment details">
+              <section className="co-details co-rise" style={riseStyle(520)} aria-label="Payment details">
                 <h3 className="co-details-title">Payment details</h3>
                 {detailsRows}
               </section>

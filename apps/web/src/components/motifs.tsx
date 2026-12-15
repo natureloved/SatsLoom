@@ -44,17 +44,6 @@ export function WeaveMeter({ paid, waiting }: { paid: number; waiting: number })
   );
 }
 
-export function SettledKnot() {
-  return (
-    <svg className="knot" viewBox="0 0 220 140" aria-hidden="true">
-      <path className="knot-thread knot-b" d="M18 62 C44 58 56 78 70 92 L96 118" />
-      <path className="knot-thread knot-a" d="M78 126 L172 34" />
-      <path className="knot-thread knot-over" d="M58 80 L98 120" />
-      <path className="knot-thread knot-tail" d="M172 34 C190 46 194 64 178 74" />
-    </svg>
-  );
-}
-
 export function CountdownRing({ remaining, total, label }: { remaining: number; total: number; label: string }) {
   const radius = 16;
   const circumference = 2 * Math.PI * radius;
