@@ -5,13 +5,17 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   CUSTOMER_TOP_UP_SATS,
   CUSTOMER_VAULT_ADDRESS,
+  PAY_INSTANT_POOL_LOW_THRESHOLD_SATS,
   TOP_UP_SOURCE_FUNDING_ADDRESS,
   clearCustomerVault,
+  clearCustomerVaultFunding,
   getCustomerTopUp,
   getCustomerVault,
   getCustomerVaultFunding,
+  getPayInstantPoolStatus,
   importCustomerVault,
   restoreCustomerVault,
+  setCustomerVaultFunding,
   setTachiCustomerVaultAdapterFactory,
   startCustomerVaultTopUp,
 } from "./tachi-customer-vault";
@@ -253,5 +257,39 @@ describe("startCustomerVaultTopUp", () => {
     startCustomerVaultTopUp();
     await waitForTopUp();
     expect(getCustomerTopUp()?.status).toBe("complete");
+  });
+});
+
+describe("getPayInstantPoolStatus", () => {
+  it("reports no vault before one is imported", () => {
+    expect(getPayInstantPoolStatus()).toEqual({
+      vaultPresent: false,
+      usableSats: null,
+      thresholdSats: PAY_INSTANT_POOL_LOW_THRESHOLD_SATS.toString(),
+      low: false,
+      needsTopUp: false,
+      topUpStatus: null,
+    });
+  });
+
+  it("reports the recorded funding VTXO as the usable pool, not a spendable total", async () => {
+    setTachiCustomerVaultAdapterFactory(() => stubAdapter());
+    await importCustomerVault("test customer mnemonic");
+    // Imported but never topped up: the pool cannot pay and owes a top-up.
+    expect(getPayInstantPoolStatus()).toMatchObject({ vaultPresent: true, usableSats: "0", low: true, needsTopUp: true });
+    setCustomerVaultFunding({ txid: "e".repeat(64), vout: 0, vtxoId: "b".repeat(64), amountSats: "33996" });
+    expect(getPayInstantPoolStatus()).toMatchObject({ usableSats: "33996", low: false, needsTopUp: false });
+  });
+
+  it("warns below the threshold and not at it", async () => {
+    setTachiCustomerVaultAdapterFactory(() => stubAdapter());
+    await importCustomerVault("test customer mnemonic");
+    setCustomerVaultFunding({ txid: "e".repeat(64), vout: 0, vtxoId: "b".repeat(64), amountSats: "19999" });
+    expect(getPayInstantPoolStatus().low).toBe(true);
+    setCustomerVaultFunding({ txid: "e".repeat(64), vout: 0, vtxoId: "b".repeat(64), amountSats: "20000" });
+    expect(getPayInstantPoolStatus().low).toBe(false);
+    // A payment that spends the VTXO with no change empties the pool.
+    clearCustomerVaultFunding();
+    expect(getPayInstantPoolStatus()).toMatchObject({ usableSats: "0", low: true, needsTopUp: true });
   });
 });

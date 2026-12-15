@@ -186,6 +186,15 @@ describe("merchant invoices", () => {
     const overview = await app.inject({ method: "GET", url: "/api/overview" });
     expect(BigInt(overview.json().data.settledSats)).toBeGreaterThanOrEqual(5000n);
     expect(overview.json().simulation).toBe(false);
+    // The demo pool pay-instant just spent from: 50,000 - 5,000 - 1 fee,
+    // reported on the operator overview with its low-warning threshold.
+    expect(overview.json().data.payInstantPool).toMatchObject({
+      vaultPresent: true,
+      usableSats: "44999",
+      thresholdSats: "20000",
+      low: false,
+      needsTopUp: false,
+    });
     const payouts = await app.inject({ method: "GET", url: "/api/payouts" });
     expect(payouts.json().data.some((row: { invoiceId?: string }) => row.invoiceId === invoiceId)).toBe(false);
 

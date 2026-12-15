@@ -58,6 +58,7 @@ import {
   getCustomerTopUp,
   getCustomerVault,
   getCustomerVaultSpendable,
+  getPayInstantPoolStatus,
   restoreCustomerVault,
   startCustomerVaultTopUp,
 } from "./tachi-customer-vault.ts";
@@ -1299,6 +1300,7 @@ app.get("/api/tachi/telemetry", async (request) => envelope(request.id, {
   payInstant: {
     enabled: isTachiFundEnabled(),
     customerVault: "GET /api/tachi/customer-vault — the demo customer vault, its spendable balance, and its top-up state",
+    pool: "GET /api/overview (operator token) — payInstantPool: usable sats in the finite demo pool pay-instant spends from, with a low-pool warning below 20,000 sats. Usable is the recorded funding VTXO, not the spendable total: refund VTXOs are not re-recorded, so pay-instant cannot spend them.",
     topUp: "POST /api/tachi/customer-vault/top-up (env-gated, admin token) — one 50,000-sat L1 deposit from the completed fund run, then register; yields one spendable VTXO",
     start: "POST /api/tachi/invoices/:id/pay-instant (env-gated; checkout token for that invoice, or the operator token)",
     status: "GET /api/tachi/invoices/:id/pay-instant/:paymentId",
@@ -1666,6 +1668,10 @@ app.get("/api/overview", async (request) => {
     pendingSats: pending.reduce((sum, item) => sum + item.invoice.amountSats, 0n),
     refundedSats: refunded.reduce((sum, item) => sum + item.invoice.amountSats, 0n),
     revenueSats: settledSats,
+    // The finite demo pool pay-instant spends from. Overview is operator-
+    // authenticated in production (not a public read), so the usable pool
+    // balance and its low warning live here, not on a public route.
+    payInstantPool: getPayInstantPoolStatus(),
     routingLiquiditySats: 0n,
     simulatedRoutingLiquiditySats: 1_350_000n,
     reservedLiquiditySats: liquidity.reservedSats,

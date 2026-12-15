@@ -4,6 +4,7 @@ import { formatFiat, formatSats, paymentLabel } from "../lib/payment-label";
 import { friendlyActionError } from "../lib/action-error";
 import { dashboardVaultCopy } from "../lib/custody-copy";
 import { LIVE_MODE_BANNER, TEST_MODE_BANNER, TEST_MODE_SETTING_HELP } from "../lib/mode-copy";
+import { payInstantPoolView, type PayInstantPool } from "../lib/pay-instant-pool";
 import type { ConsoleSection } from "../lib/routes";
 import { Logo } from "./Logo";
 import { QrCard } from "./QrCard";
@@ -37,6 +38,7 @@ type Overview = {
   pendingCount?: number;
   pendingSats?: string;
   revenueSats?: string;
+  payInstantPool?: PayInstantPool;
 };
 
 type StoreSettings = { currency?: "sats" | "USD" | "NGN"; sandbox?: boolean };
@@ -256,6 +258,7 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
 
   const paidSats = Number(overview?.revenueSats ?? overview?.settledSats ?? 0);
   const waitingSats = Number(overview?.pendingSats ?? 0);
+  const poolView = payInstantPoolView(overview?.payInstantPool);
 
   return (
     <div className="loom mc-page">
@@ -319,6 +322,16 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
               <small>{overview?.settledCount ?? 0} settled · {overview?.pendingCount ?? 0} open</small>
             </div>
           </section>
+          {poolView && (
+            <section
+              className={poolView.state === "ok" ? "mc-pool-card" : "mc-pool-card mc-pool-low"}
+              aria-label="Demo pay-instant pool"
+              role={poolView.state === "ok" ? undefined : "alert"}
+            >
+              <h2>{poolView.headline}</h2>
+              <p>{poolView.detail}</p>
+            </section>
+          )}
           {(vault?.xOnlyKey || vault?.vaultAddress) && (
             <section className="mc-vault-card" aria-label="Your Tachi vault">
               <h2>Your Tachi vault</h2>

@@ -61,6 +61,14 @@ export const CUSTOMER_VAULT_ADDRESS = "tb1pyaz8v5fha6ke2t00kvzahm9qjuacfquhzntgl
 /** One top-up deposit, in sats. Yields one spendable VTXO. */
 export const CUSTOMER_TOP_UP_SATS = 50_000n;
 
+/**
+ * Low-pool warning threshold for the demo pay-instant pool, in sats.
+ * Below this the operator console warns: at 5,000 sats an invoice the pool
+ * covers fewer than four more instant payments, which is inside one demo
+ * rehearsal plus recording.
+ */
+export const PAY_INSTANT_POOL_LOW_THRESHOLD_SATS = 20_000n;
+
 /** Env override for the vault file (tests point it at a temp dir). */
 export const TACHI_CUSTOMER_VAULT_FILE_ENV = "SATSLOOM_TACHI_CUSTOMER_VAULT_FILE";
 
@@ -183,6 +191,49 @@ export function getCustomerVaultFunding(): CustomerVaultFunding | null {
 /** The top-up's last recorded state, or null when one never ran. */
 export function getCustomerTopUp(): CustomerTopUp | null {
   return entry?.topUp ? { ...entry.topUp } : null;
+}
+
+export type PayInstantPoolStatus = {
+  /** False when no customer vault is loaded; the pool fields are then null. */
+  vaultPresent: boolean;
+  /**
+   * Sats the next pay-instant payments can actually draw on: the recorded
+   * funding VTXO, the single input a pay-instant transfer spends. This is
+   * deliberately not the vault spendable total — refund VTXOs and other
+   * unrecorded VTXOs sit in that total but pay-instant cannot spend them,
+   * so the total overstates the usable pool. Null with no vault, "0" when
+   * the recorded VTXO is spent and a top-up is owed.
+   */
+  usableSats: string | null;
+  thresholdSats: string;
+  /** True when usableSats is below the warning threshold. */
+  low: boolean;
+  /** True when the vault exists but holds no recorded spendable VTXO. */
+  needsTopUp: boolean;
+  topUpStatus: CustomerTopUp["status"] | null;
+};
+
+/**
+ * Operator-facing status of the finite demo pool pay-instant spends from.
+ * Read from the persisted funding record, so it costs no daemon call; the
+ * record is re-written after every payment and top-up. Served only on the
+ * operator-authenticated overview — the public customer-vault read keeps
+ * reporting the spendable total it already reported, nothing new leaks.
+ */
+export function getPayInstantPoolStatus(): PayInstantPoolStatus {
+  const thresholdSats = PAY_INSTANT_POOL_LOW_THRESHOLD_SATS.toString();
+  if (!entry) {
+    return { vaultPresent: false, usableSats: null, thresholdSats, low: false, needsTopUp: false, topUpStatus: null };
+  }
+  const usable = entry.funding ? BigInt(entry.funding.amountSats) : 0n;
+  return {
+    vaultPresent: true,
+    usableSats: usable.toString(),
+    thresholdSats,
+    low: usable < PAY_INSTANT_POOL_LOW_THRESHOLD_SATS,
+    needsTopUp: entry.funding === null,
+    topUpStatus: entry.topUp?.status ?? null,
+  };
 }
 
 /**

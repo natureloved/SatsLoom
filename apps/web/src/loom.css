@@ -636,6 +636,34 @@ html[data-theme="dark"] .loom-rail {
   font-weight: 600;
 }
 
+/* Demo pay-instant pool: quiet status normally, amber warning when low.
+   Amber here means operator action needed, matching the test-mode banner. */
+.mc-pool-card {
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 16px 18px;
+}
+
+.mc-pool-card h2 {
+  font-size: 1.05rem;
+  font-weight: 650;
+  margin: 0 0 6px;
+}
+
+.mc-pool-card p {
+  color: var(--ink-soft);
+  margin: 0;
+  line-height: 1.5;
+}
+
+.mc-pool-low {
+  border-color: var(--orange-ink);
+}
+
+.mc-pool-low h2 {
+  color: var(--orange-ink);
+}
+
 .console-body,
 .mc-narrow {
   display: grid;
