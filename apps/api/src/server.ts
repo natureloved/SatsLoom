@@ -1904,8 +1904,11 @@ app.post("/api/invoices/:id/checkout-handoff", async (request: any, reply) => {
   const aggregate = aggregates.get(request.params.id);
   if (!aggregate) return reply.code(404).send(envelope(request.id, null, { error: "invoice not found" }));
   const authorization = typeof request.headers.authorization === "string" ? request.headers.authorization : undefined;
+  // Issuance is original-token only: a redeemed session token keeps
+  // read/pay for its 24h, but must not mint further handoffs, or that
+  // expiry would be illusory (each redemption would renew it forever).
   const authorized = demoMode
-    || checkoutCredentialMatches(aggregate, presentedCheckoutToken(authorization))
+    || checkoutTokenMatches(aggregate.checkoutTokenHash, presentedCheckoutToken(authorization))
     || (adminToken && isValidAdminToken(bearerToken(request)));
   if (!authorized) {
     return reply.code(401).header("www-authenticate", "Checkout").send(envelope(request.id, null, {

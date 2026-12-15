@@ -98,6 +98,48 @@ describe("checkout handoff (production)", () => {
     expect(replay.statusCode).toBe(401);
   });
 
+  it("session token cannot mint further handoffs; original token still can", async () => {
+    const invoice = await createInvoice();
+    const issued = await app.inject({
+      method: "POST",
+      url: `/api/invoices/${invoice.id}/checkout-handoff`,
+      headers: { authorization: `Checkout ${invoice.checkoutToken}` },
+      payload: {},
+    });
+    expect(issued.statusCode).toBe(200);
+    const redeemed = await app.inject({
+      method: "POST",
+      url: `/api/invoices/${invoice.id}/checkout-handoff/redeem`,
+      payload: { code: issued.json().data.code },
+    });
+    expect(redeemed.statusCode).toBe(200);
+    const sessionToken = redeemed.json().data.checkoutToken as string;
+
+    // The 24h session keeps read access but must not renew itself by
+    // minting a fresh handoff.
+    const detail = await app.inject({
+      method: "GET",
+      url: `/api/invoices/${invoice.id}`,
+      headers: { authorization: `Checkout ${sessionToken}` },
+    });
+    expect(detail.json().data.buyerEmail).toBe("buyer@example.com");
+    const sessionIssue = await app.inject({
+      method: "POST",
+      url: `/api/invoices/${invoice.id}/checkout-handoff`,
+      headers: { authorization: `Checkout ${sessionToken}` },
+      payload: {},
+    });
+    expect(sessionIssue.statusCode).toBe(401);
+
+    const originalIssue = await app.inject({
+      method: "POST",
+      url: `/api/invoices/${invoice.id}/checkout-handoff`,
+      headers: { authorization: `Checkout ${invoice.checkoutToken}` },
+      payload: {},
+    });
+    expect(originalIssue.statusCode).toBe(200);
+  });
+
   it("rejects unknown codes", async () => {
     const invoice = await createInvoice();
     const redeemed = await app.inject({

@@ -127,6 +127,37 @@ test.describe("phone browser without an Xverse provider", () => {
   });
 });
 
+test.describe("phone checkout when the handoff exchange fails", () => {
+  test.use({
+    userAgent: IPHONE_UA,
+    viewport: { width: 390, height: 844 },
+    hasTouch: true,
+    isMobile: true,
+  });
+
+  test("one request only, error visible, button not stuck preparing", async ({ page }) => {
+    await mockLiveCheckout(page);
+    let handoffRequests = 0;
+    await page.route(`**/api/invoices/${INVOICE_ID}/checkout-handoff`, (route) => {
+      handoffRequests += 1;
+      return route.fulfill({
+        status: 500,
+        contentType: "application/json",
+        body: JSON.stringify({ data: null, error: "handoff unavailable" }),
+      });
+    });
+    await page.goto(`/#checkout/${INVOICE_ID}/${CHECKOUT_TOKEN}`);
+
+    await expect(page.getByText(/Could not prepare the Xverse app hand-off/)).toBeVisible();
+    await expect(page.getByRole("button", { name: /Preparing Xverse app/ })).toHaveCount(0);
+    // The route hook polls every 400ms at first; a failed exchange must
+    // back off instead of refetching on every poll.
+    await page.waitForTimeout(5_000);
+    expect(handoffRequests).toBe(1);
+    await expect(page.getByText(/Could not prepare the Xverse app hand-off/)).toBeVisible();
+  });
+});
+
 test.describe("arriving in the Xverse app browser via handoff code", () => {
   test.use({
     userAgent: IPHONE_UA,

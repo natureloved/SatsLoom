@@ -50,6 +50,10 @@ export function useXverseRoute(): XverseRouteState {
   );
   const handoffRef = useRef<{ key: string; code: string; fetchedAt: number } | null>(null);
   const fetchingRef = useRef<string>("");
+  // A failed exchange must not retry on every poll: remember the failure
+  // per checkout key and surface its error until the backoff lapses or
+  // the hash (key) changes.
+  const failureRef = useRef<{ key: string; failedAt: number; message: string } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -65,25 +69,28 @@ export function useXverseRoute(): XverseRouteState {
       let appUrl = "";
       let appUrlPending = false;
       let appUrlError = "";
+      const failure = failureRef.current?.key === handoffKey ? failureRef.current : null;
+      const failureFresh = failure && Date.now() - failure.failedAt < 30_000;
+
       try {
-        if (needsHandoff && !codeFresh) {
+        if (needsHandoff && !codeFresh && failureFresh) {
+          appUrlError = failure.message;
+        } else if (needsHandoff && !codeFresh) {
           appUrlPending = true;
           if (fetchingRef.current !== handoffKey) {
             fetchingRef.current = handoffKey;
             requestCheckoutHandoffCode(checkout!.invoiceId, checkout!.token!)
               .then((code) => {
                 handoffRef.current = { key: handoffKey, code, fetchedAt: Date.now() };
+                if (failureRef.current?.key === handoffKey) failureRef.current = null;
               })
               .catch(() => {
-                if (!cancelled) {
-                  setState((current) => ({
-                    ...current,
-                    appUrl: "",
-                    appUrlPending: false,
-                    appUrlError:
-                      "Could not prepare the Xverse app hand-off. Check your connection and reload this checkout.",
-                  }));
-                }
+                failureRef.current = {
+                  key: handoffKey,
+                  failedAt: Date.now(),
+                  message:
+                    "Could not prepare the Xverse app hand-off. Check your connection and reload this checkout.",
+                };
               })
               .finally(() => {
                 if (fetchingRef.current === handoffKey) fetchingRef.current = "";
@@ -98,7 +105,7 @@ export function useXverseRoute(): XverseRouteState {
         // to their install guidance instead of rendering a dead link.
       }
 
-      const route = appUrl || appUrlPending
+      const route = appUrl || appUrlPending || appUrlError
         ? xverseConnectRoute({ providerPresent, mobile })
         : providerPresent
           ? "provider"
