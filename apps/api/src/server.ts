@@ -31,7 +31,7 @@ import { getStoreSettings, spentVtxoIds } from "./commerce.ts";
 import { quoteFiat, registerCommerceRoutes } from "./commerce-routes.ts";
 import { webhookPoster } from "./webhook-poster.ts";
 import { webhookSignature } from "./webhook-sign.ts";
-import { databaseUrl, flushDurableSync, hydrateDurableFiles } from "./durable-sync.ts";
+import { databaseUrl, flushDurableSync, hydrateDurableFiles, pingDurableSync } from "./durable-sync.ts";
 import { PersistentStore, type IdempotencyRecord, type WebhookLog, type WebhookOutboxEntry } from "./storage.ts";
 import { IdempotencyReservations, type IdempotentOutcome } from "./idempotency.ts";
 import { reconcileLightningRequests, restoreLightningRequests, serializeLightningRequest } from "./lightning-requests.ts";
@@ -1072,6 +1072,7 @@ app.addHook("preHandler", async (request: any, reply) => {
   if (keyCheck.state === "ok") return;
   const publicRead = request.method === "GET" && (
     routePath === "/api/health" ||
+    routePath === "/api/health/ready" ||
     routePath === "/api/merchant" ||
     routePath.startsWith("/api/tachi/") ||
     routePath === "/api/x402/resource" ||
@@ -1145,6 +1146,9 @@ app.get("/api/health", async (request) => {
   return envelope(request.id, {
     ok: true,
     service: "satsloom-api",
+    // Deployed commit, so deploy drift against main head is exact rather
+    // than inferred. Render sets RENDER_GIT_COMMIT; locally it is unknown.
+    commit: process.env.RENDER_GIT_COMMIT?.trim() || "unknown",
     paymentExecution,
     tachi: {
       enabled: tachiEnabled,
@@ -1159,6 +1163,59 @@ app.get("/api/health", async (request) => {
     persistence: databaseUrl() ? "postgres" : storeFile ? "single-process-local-json" : "ephemeral-process-memory",
     sharedDatabase: Boolean(databaseUrl()),
   });
+});
+
+/**
+ * Readiness, kept distinct from liveness. /api/health is Render's health
+ * check and the uptime ping: it must stay cheap and must not fail when a
+ * dependency hiccups, or the host restart-loops a service that could still
+ * serve. This endpoint is the honest dependency signal for monitoring:
+ * live bounded checks of the Tachi daemon (the settlement path) and
+ * persistence, 503 when either is down.
+ */
+type TachiStatusProbe = () => Promise<{ reachable: boolean; network?: string; version?: string }>;
+let tachiStatusProbe: TachiStatusProbe | null = null;
+/** Test hook: swap the daemon probe so degraded readiness is testable offline. */
+export function setTachiStatusProbeForTests(probe: TachiStatusProbe | null): void {
+  tachiStatusProbe = probe;
+}
+
+async function probeTachiDaemon(): Promise<{ reachable: boolean; network?: string; version?: string; detail?: string }> {
+  const probe = tachiStatusProbe ?? (async () => new TachiSdkAdapter().getStatus());
+  try {
+    return await Promise.race([
+      probe(),
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error("tachi daemon probe timed out")), 1_500)),
+    ]);
+  } catch (error) {
+    return { reachable: false, detail: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+app.get("/api/health/ready", async (request, reply) => {
+  const tachiEnabled = isTachiFundEnabled();
+  const [daemon, persistencePing] = await Promise.all([
+    tachiEnabled ? probeTachiDaemon() : Promise.resolve(null),
+    pingDurableSync(),
+  ]);
+  const storage = databaseUrl() ? "postgres" : storeFile ? "json" : "memory";
+  const persistence = {
+    storage,
+    // Local JSON/memory persistence has no remote dependency to probe;
+    // Postgres readiness is the live ping.
+    reachable: storage === "postgres" ? persistencePing.reachable : true,
+    ...(persistencePing.detail && storage === "postgres" ? { detail: persistencePing.detail } : {}),
+  };
+  const tachi = tachiEnabled
+    ? { enabled: true, reachable: daemon?.reachable === true, network: daemon?.network ?? "signet", version: daemon?.version, detail: daemon?.detail }
+    : { enabled: false, reachable: false, network: "signet" };
+  const ready = persistence.reachable && (!tachiEnabled || tachi.reachable);
+  return reply.code(ready ? 200 : 503).send(envelope(request.id, {
+    ready,
+    service: "satsloom-api",
+    commit: process.env.RENDER_GIT_COMMIT?.trim() || "unknown",
+    checks: { tachi, persistence },
+  }));
 });
 
 function safeConfiguredOrigin(configured: string | undefined): string | null {

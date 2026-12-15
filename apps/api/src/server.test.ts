@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, it } from "vitest";
-import { app } from "./server.js";
+import { app, setTachiStatusProbeForTests } from "./server.js";
 
 afterAll(async () => app.close());
 
@@ -222,6 +222,37 @@ describe("invoice API workflow", () => {
     expect(health.json().data.service).toBe("satsloom-api");
     expect(health.json().data.storage).toBe("memory");
     expect(health.json().data.sharedDatabase).toBe(false);
+    // Deployed commit is always present so deploy drift is exact; locally
+    // there is no Render env, so it reports unknown rather than omitting it.
+    expect(health.json().data.commit).toBe(process.env.RENDER_GIT_COMMIT?.trim() || "unknown");
+  });
+
+  it("reports readiness separately from liveness, degraded when the Tachi daemon is down", async () => {
+    const previous = process.env.SATSLOOM_TACHI_FUND_ENABLED;
+    process.env.SATSLOOM_TACHI_FUND_ENABLED = "true";
+    try {
+      setTachiStatusProbeForTests(async () => ({ reachable: false, network: "signet" }));
+      const degraded = await app.inject({ method: "GET", url: "/api/health/ready" });
+      expect(degraded.statusCode).toBe(503);
+      expect(degraded.json().data.ready).toBe(false);
+      expect(degraded.json().data.checks.tachi).toMatchObject({ enabled: true, reachable: false });
+      expect(degraded.json().data.commit).toBe(process.env.RENDER_GIT_COMMIT?.trim() || "unknown");
+      // Liveness stays up while readiness is degraded: no restart loops.
+      const live = await app.inject({ method: "GET", url: "/api/health" });
+      expect(live.statusCode).toBe(200);
+      expect(live.json().data.ok).toBe(true);
+
+      setTachiStatusProbeForTests(async () => ({ reachable: true, network: "signet", version: "test" }));
+      const ready = await app.inject({ method: "GET", url: "/api/health/ready" });
+      expect(ready.statusCode).toBe(200);
+      expect(ready.json().data.ready).toBe(true);
+      expect(ready.json().data.checks.tachi.reachable).toBe(true);
+      expect(ready.json().data.checks.persistence.reachable).toBe(true);
+    } finally {
+      setTachiStatusProbeForTests(null);
+      if (previous === undefined) delete process.env.SATSLOOM_TACHI_FUND_ENABLED;
+      else process.env.SATSLOOM_TACHI_FUND_ENABLED = previous;
+    }
   });
 
   it("counts a settled invoice in overview paid totals and lists each invoice once", async () => {

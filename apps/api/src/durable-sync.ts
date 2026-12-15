@@ -169,6 +169,24 @@ export async function flushDurableSync(): Promise<void> {
   await chain;
 }
 
+/**
+ * Bounded persistence probe for the readiness endpoint. Liveness
+ * (/api/health) must never wait on the database; readiness may, briefly.
+ */
+export async function pingDurableSync(timeoutMs = 1_500): Promise<{ configured: boolean; reachable: boolean; detail?: string }> {
+  if (!databaseUrl()) return { configured: false, reachable: false, detail: "DATABASE_URL is not set" };
+  try {
+    const client = await getPool();
+    await Promise.race([
+      client.query("SELECT 1"),
+      new Promise((_, reject) => setTimeout(() => reject(new Error("persistence probe timed out")), timeoutMs)),
+    ]);
+    return { configured: true, reachable: true };
+  } catch (error) {
+    return { configured: true, reachable: false, detail: error instanceof Error ? error.message : String(error) };
+  }
+}
+
 /** Test hook. Production code never swaps the pool. */
 export function resetDurableSyncForTests(): void {
   if (timer) clearTimeout(timer);
