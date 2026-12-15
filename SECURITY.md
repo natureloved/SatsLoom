@@ -23,6 +23,11 @@ ranges so a fresh install cannot silently jump a major.
   Xverse connect test with the override in place. Exposure is limited:
   axios runs in the visitor's browser as part of the wallet-connect flow,
   not on the API server, and SatsLoom is signet-only.
+- **@noble/curves pinned to ~2.4.0** in packages/bolt11: 2.5.0 dropped the
+  extensionless `./secp256k1` export that a bundled CommonJS dependency
+  requires, which broke API startup (caught by the fresh-clone dev smoke
+  test, not by unit tests). The API bundle now inlines @noble/* instead of
+  externalising it, since it is not resolvable from `dist/` at runtime.
 - **Major-version upgrades held back** until they can be verified:
   TypeScript 7, dotenv 18, @noble/hashes 2, @tachibtc/tachi-sdk-ts 0.3,
   @tachibtc/taurus-vault-core 0.4. The Tachi SDKs in particular move the

@@ -26,7 +26,9 @@ await build({
   target: "node22",
   format: "esm",
   // npm deps stay external for the runtime; @satsloom/* resolve to their TS sources.
-  external: ["fastify", "pg", "@noble/*"],
+  // @noble/* is bundled, not external: it is only a transitive/workspace
+  // dependency, so Node cannot resolve it from dist/server.mjs at runtime.
+  external: ["fastify", "pg"],
   plugins: [
     {
       name: "satsloom-workspace",
