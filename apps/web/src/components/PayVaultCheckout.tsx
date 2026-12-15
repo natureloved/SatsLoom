@@ -12,9 +12,12 @@
  *
  * Creating the payment intent is an operator action (admin token, like the
  * fund flow): it starts the background watcher on the API. The customer side
- * needs nothing but the address and the amount — sent manually from any
- * signet wallet, or in one click from a connected wallet (Xverse / UniSat)
- * that signs the deposit in-wallet. Keys never leave the customer's wallet;
+ * needs the address, the amount, and a wallet ON TACHI SIGNET — the vault
+ * lives on Tachi's signet chain, not public signet, and a payment from
+ * public signet or mainnet lands on the wrong chain and never credits.
+ * Xverse is asked to add/switch to Tachi signet via sats-connect
+ * wallet_addNetwork before connecting or sending; UniSat and manual sends
+ * rely on the unmissable copy warning. Keys never leave the customer's wallet;
  * there is no mnemonic handling anywhere in this flow. Every transaction
  * links out: the L1 deposit to mempool.space (the Tachi explorer does not
  * index L1 Bitcoin transactions, so its link renders an empty page for them)
@@ -28,6 +31,8 @@ import {
   payWithUniSat,
   pickPaymentAddress,
   signetTxUrl,
+  switchXverseToTachiSignet,
+  TACHI_SIGNET_WARNING,
   walletErrorMessage,
   WALLET_INSTALL_URLS,
   type ConnectedWallet,
@@ -139,14 +144,17 @@ export function PayVaultCheckout({ onPaid }: Props) {
     setWalletBusy(true);
     try {
       const satsConnect = await import("sats-connect");
+      await switchXverseToTachiSignet((method, params) =>
+          satsConnect.request(method, { ...params, type: satsConnect.BitcoinNetworkType.Signet }),
+        );
       const response = await satsConnect.request("getAccounts", {
         purposes: [satsConnect.AddressPurpose.Payment],
-        message: "SatsLoom wants your signet payment address to pay this invoice.",
+        message: "SatsLoom wants your Tachi signet payment address to pay this invoice.",
       });
       if (response.status === "error") throw new Error(response.error.message);
       const address = pickPaymentAddress(response.result);
       if (!address) {
-        throw new Error("Xverse is not on signet (expected a tb1… address). Switch the wallet to Signet and reconnect.");
+        throw new Error("Xverse did not return a Tachi signet address (expected tb1…). Check the wallet is on Tachi signet and reconnect.");
       }
       setWallet({ provider: "xverse", address, network: "signet" });
     } catch (cause) {
@@ -183,6 +191,9 @@ export function PayVaultCheckout({ onPaid }: Props) {
       let txid: string;
       if (wallet.provider === "xverse") {
         const satsConnect = await import("sats-connect");
+        await switchXverseToTachiSignet((method, params) =>
+          satsConnect.request(method, { ...params, type: satsConnect.BitcoinNetworkType.Signet }),
+        );
         const response = await satsConnect.request("sendTransfer", {
           recipients: buildDepositRecipients(payment.vaultAddress, amountSats),
         });
@@ -249,12 +260,13 @@ export function PayVaultCheckout({ onPaid }: Props) {
           disabled={busy || watching || !amount || Number(amount) <= 0}
           onClick={() => { void startPayment(); }}
         >
-          {busy ? "Starting…" : watching ? "Waiting for payment…" : "Pay with BTC (signet)"}
+          {busy ? "Starting…" : watching ? "Waiting for payment…" : "Pay with BTC (Tachi signet)"}
         </button>
       </div>
 
       <div className="live-notes">
-        <span>Pay the exact amount in L1 BTC to the merchant vault address below — any signet wallet works, or connect yours below to send it in one click.</span>
+        <span><b>{TACHI_SIGNET_WARNING}</b></span>
+        <span>Pay the exact amount in L1 BTC to the merchant vault address below from a wallet on Tachi signet, or connect Xverse below and SatsLoom will ask it to switch.</span>
         <span>The merchant's funds land in Tachi as a VTXO. Test coins only — they have no fiat value.</span>
       </div>
 
@@ -264,7 +276,7 @@ export function PayVaultCheckout({ onPaid }: Props) {
         </summary>
         <ol className="live-steps">
           <li>
-            <b>Pay the vault address.</b> Send exactly the invoice amount to the merchant's Tachi vault P2TR address shown below. A deposit is a plain Bitcoin transaction your wallet signs alone.
+            <b>Pay the vault address, on Tachi signet.</b> Send exactly the invoice amount to the merchant's Tachi vault P2TR address shown below, from a wallet connected to Tachi signet (rpc-signet.tachibtc.com). Public signet looks identical — same tb1… addresses — but it is a different chain and the payment will never credit. A deposit is a plain Bitcoin transaction your wallet signs alone.
           </li>
           <li>
             <b>The API watches and registers.</b> Once a block confirms the deposit, the API registers it as a VTXO (TxVaultOpen) and marks the invoice paid — usually within one signet block (~10 minutes).
@@ -318,8 +330,9 @@ export function PayVaultCheckout({ onPaid }: Props) {
           {payment.status === "watching" && (
             <div style={{ marginTop: 12 }}>
               <div>
-                <b>Pay from your wallet</b> — one click; keys stay in your wallet.
+                <b>Pay from your wallet</b> — one click; keys stay in your wallet. Xverse will be asked to switch to Tachi signet first; UniSat must already be on Tachi signet.
               </div>
+              <div className="live-error" role="note" style={{ marginTop: 8 }}>{TACHI_SIGNET_WARNING}</div>
               {!wallet ? (
                 <div className="live-form" style={{ marginTop: 8 }}>
                   {availability.xverse ? (
@@ -352,7 +365,7 @@ export function PayVaultCheckout({ onPaid }: Props) {
               )}
               {!availability.xverse && !availability.unisat && (
                 <div style={{ marginTop: 8 }}>
-                  No wallet detected. Install Xverse or UniSat, switch it to Signet, then reload — or pay manually from any signet wallet using the address above.
+                  No wallet detected. Install Xverse (SatsLoom will ask it to switch to Tachi signet), then reload — or pay manually from a wallet already on Tachi signet using the address above. Public signet will not credit.
                 </div>
               )}
               {walletError && <div className="live-error" role="status">{walletError}</div>}

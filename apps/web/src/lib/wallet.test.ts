@@ -7,6 +7,8 @@ import {
   payWithUniSat,
   pickPaymentAddress,
   signetTxUrl,
+  switchXverseToTachiSignet,
+  tachiSignetAddNetworkParams,
   walletErrorMessage,
 } from "./wallet";
 
@@ -109,7 +111,7 @@ describe("UniSat flow (mocked provider)", () => {
       requestAccounts: vi.fn(async () => [MAINNET]),
       sendBitcoin: vi.fn(async () => TXID),
     };
-    await expect(connectUniSat(mainnet)).rejects.toThrow("not on signet");
+    await expect(connectUniSat(mainnet)).rejects.toThrow(/Tachi signet/);
     const noTxid = {
       requestAccounts: vi.fn(async () => [P2WPKH]),
       sendBitcoin: vi.fn(async () => "not-a-txid"),
@@ -117,5 +119,33 @@ describe("UniSat flow (mocked provider)", () => {
     await expect(payWithUniSat(noTxid, { vaultAddress: VAULT, amountSats: 10_000 })).rejects.toThrow(
       "did not return a transaction id",
     );
+  });
+});
+
+describe("Tachi signet network switch", () => {
+  it("builds wallet_addNetwork params for the Tachi signet RPC", () => {
+    expect(tachiSignetAddNetworkParams()).toEqual({
+      chain: "bitcoin",
+      type: "Signet",
+      name: "Tachi signet",
+      rpcUrl: "https://rpc-signet.tachibtc.com",
+      blockExplorerUrl: "https://signet.tachibtcscan.com",
+      switch: true,
+    });
+  });
+
+  it("requests the switch and resolves when the wallet accepts", async () => {
+    const request = vi.fn(async () => ({ status: "success" }));
+    await switchXverseToTachiSignet(request);
+    expect(request).toHaveBeenCalledWith("wallet_addNetwork", tachiSignetAddNetworkParams());
+  });
+
+  it("throws a loud wrong-chain warning when the wallet refuses", async () => {
+    const refused = vi.fn(async () => ({ status: "error", error: { message: "unsupported" } }));
+    await expect(switchXverseToTachiSignet(refused)).rejects.toThrow(/could not switch to Tachi signet/);
+    const threw = vi.fn(async () => {
+      throw new Error("method not found");
+    });
+    await expect(switchXverseToTachiSignet(threw)).rejects.toThrow(/would not credit/);
   });
 });

@@ -9,6 +9,8 @@ import {
   connectUniSat,
   detectWallets,
   payWithUniSat,
+  switchXverseToTachiSignet,
+  TACHI_SIGNET_WARNING,
   walletErrorMessage,
   type UniSatLike,
 } from "../lib/wallet";
@@ -125,17 +127,25 @@ export function MerchantCheckout() {
       if (!payAddress) throw new Error("No payment address yet.");
       const wallets = detectWallets(window);
       const amountSats = Number(invoice.amountSats);
-      if (wallets.unisat) {
-        const unisat = (window as unknown as { unisat?: UniSatLike }).unisat;
-        if (!unisat) throw new Error("UniSat is not installed.");
-        await connectUniSat(unisat);
-        await payWithUniSat(unisat, { vaultAddress: payAddress, amountSats });
-      } else if (wallets.xverse) {
+      // Xverse first: it can be asked to add/switch to Tachi signet, so the
+      // deposit cannot silently land on public signet. UniSat has no
+      // switch API here, so it relies on the warning copy above the button.
+      if (wallets.xverse) {
         const satsConnect = await import("sats-connect");
+        await switchXverseToTachiSignet((method, params) =>
+          satsConnect.request(method, { ...params, type: satsConnect.BitcoinNetworkType.Signet }),
+        );
         const response = await satsConnect.request("sendTransfer", {
           recipients: buildDepositRecipients(payAddress, amountSats),
         });
         if (response.status === "error") throw new Error(response.error.message);
+      } else if (wallets.unisat) {
+        const unisat = (window as unknown as { unisat?: UniSatLike }).unisat;
+        if (!unisat) throw new Error("UniSat is not installed.");
+        await connectUniSat(unisat);
+        await payWithUniSat(unisat, { vaultAddress: payAddress, amountSats });
+      } else {
+        throw new Error("No wallet detected. Install Xverse — SatsLoom will ask it to switch to Tachi signet — or pay instantly with Tachi below.");
       }
       await load();
     } catch (cause) {
@@ -234,7 +244,8 @@ export function MerchantCheckout() {
                 {custody === "server" && (
                   <div className="co-choice">
                     <button type="button" className="co-primary" disabled={busy} onClick={pay}>{busy ? "Paying…" : "Pay from my wallet"}</button>
-                    <p>Demo vault (SatsLoom holds keys, signet only). Send from Xverse or UniSat.</p>
+                    <p><b>{TACHI_SIGNET_WARNING}</b></p>
+                    <p>Demo vault (SatsLoom holds keys, Tachi signet only). Xverse will be asked to switch to Tachi signet; UniSat must already be on it. Send exactly {formatSats(invoice.amountSats)} sats — off-amount deposits are not credited.</p>
                   </div>
                 )}
                 {custody === "merchant" && <p className="co-memo">On-chain pay is the demo vault only.</p>}

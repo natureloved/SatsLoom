@@ -1,24 +1,32 @@
 /**
  * Customer wallet connect for pay-to-vault checkout.
  *
- * A visitor pays an invoice by sending L1 BTC (signet) to the merchant's
- * Tachi vault address. They can do it manually (copy address + amount) or
- * connect their own signet wallet — Xverse (via sats-connect) or UniSat —
- * and send the exact deposit in one click. The wallet signs and broadcasts
- * in-wallet; the existing pay-vault watcher confirms the deposit and the
- * API registers the VTXO.
+ * A visitor pays an invoice by sending L1 BTC on TACHI signet to the
+ * merchant's Tachi vault address. Tachi signet (tachi-signet-1) is its own
+ * chain: addresses look like public signet (tb1…), but a payment sent on
+ * public signet or mainnet lands on the wrong chain, is never seen by the
+ * Tachi daemon, and never credits the invoice. Every surface that offers
+ * wallet payment must say so, and the Xverse flow asks the wallet to add
+ * and switch to the Tachi signet network before connecting or sending.
+ *
+ * They can pay manually (copy address + amount, from a wallet already on
+ * Tachi signet) or connect Xverse (via sats-connect) / UniSat and send the
+ * exact deposit in one click. The wallet signs and broadcasts in-wallet;
+ * the existing pay-vault watcher confirms the deposit and the API
+ * registers the VTXO.
  *
  * Hard rules, enforced by construction:
  * - Keys NEVER leave the user's wallet. This module never asks for, reads,
  *   or handles a mnemonic, seed phrase, or private key — there is no
  *   import/paste UI anywhere in this flow.
- * - The deposit is a plain Bitcoin transfer to a signet address. The
+ * - The deposit is a plain Bitcoin transfer to a Tachi signet address. The
  *   recipient is always the merchant vault address from the payment
  *   record, the amount is always the invoice amount, and both are
  *   validated before any wallet call.
- * - A wallet on the wrong network cannot pay: only tb1… (signet) payment
- *   addresses are accepted, so a mainnet wallet fails loudly instead of
- *   sending real funds.
+ * - A wallet on mainnet cannot pay: only tb1… payment addresses are
+ *   accepted, so a mainnet wallet fails loudly instead of sending real
+ *   funds. Note the tb1… check cannot distinguish Tachi signet from
+ *   public signet — that is what the network switch and the copy are for.
  *
  * This module is pure and dependency-free so it can be unit-tested in
  * node: wallet SDK calls (sats-connect) live in the component, and the
@@ -43,6 +51,45 @@ export const WALLET_INSTALL_URLS: Record<WalletProviderId, string> = {
   xverse: "https://www.xverse.app/download",
   unisat: "https://unisat.io/download",
 };
+
+/**
+ * The only network a pay-to-vault deposit can settle on. Tachi signet is
+ * not public signet: same tb1… address format, different chain.
+ */
+export const TACHI_SIGNET = {
+  name: "Tachi signet",
+  rpcUrl: "https://rpc-signet.tachibtc.com",
+  explorerUrl: "https://signet.tachibtcscan.com",
+} as const;
+
+/** One-line network warning shown wherever wallet payment is offered. */
+export const TACHI_SIGNET_WARNING =
+  "Tachi signet only — this vault lives on Tachi's signet chain, not public signet. A payment sent from public signet or mainnet lands on the wrong chain and will not credit this invoice.";
+
+/**
+ * sats-connect wallet_addNetwork params that add Tachi signet as a custom
+ * Bitcoin network and switch the wallet to it. Supported by the installed
+ * sats-connect (AddNetworkParams bitcoin variant); whether a given wallet
+ * build honours it can only be proven with the real wallet, so callers
+ * must fail loudly — never silently send on whatever network is active.
+ */
+export function tachiSignetAddNetworkParams(): {
+  chain: "bitcoin";
+  type: "Signet";
+  name: string;
+  rpcUrl: string;
+  blockExplorerUrl: string;
+  switch: true;
+} {
+  return {
+    chain: "bitcoin",
+    type: "Signet",
+    name: TACHI_SIGNET.name,
+    rpcUrl: TACHI_SIGNET.rpcUrl,
+    blockExplorerUrl: TACHI_SIGNET.explorerUrl,
+    switch: true,
+  };
+}
 
 /** Mempool.space signet transaction link for a sent deposit. */
 export function signetTxUrl(txid: string): string {
@@ -101,6 +148,33 @@ export function pickPaymentAddress(
   return anySignet?.address ?? null;
 }
 
+/**
+ * Ask Xverse (via sats-connect) to add Tachi signet and switch to it.
+ * Throws with a plain-language message when the wallet refuses or does
+ * not support custom networks — callers must not connect or send after
+ * that, because the payment would land on the wrong chain.
+ */
+export async function switchXverseToTachiSignet(
+  request: (method: "wallet_addNetwork", params: ReturnType<typeof tachiSignetAddNetworkParams>) => Promise<{
+    status: string;
+    error?: { message: string };
+  }>,
+): Promise<void> {
+  let response: { status: string; error?: { message: string } };
+  try {
+    response = await request("wallet_addNetwork", tachiSignetAddNetworkParams());
+  } catch (cause) {
+    throw new Error(
+      `Xverse could not switch to Tachi signet (${walletErrorMessage(cause)}). Nothing was sent — a payment from public signet would not credit this invoice.`,
+    );
+  }
+  if (response.status === "error") {
+    throw new Error(
+      `Xverse could not switch to Tachi signet (${response.error?.message ?? "wallet refused the network"}). Nothing was sent — a payment from public signet would not credit this invoice.`,
+    );
+  }
+}
+
 /** Plain-language error for a failed wallet request. Nothing was sent. */
 export function walletErrorMessage(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error ?? "");
@@ -125,7 +199,9 @@ export async function connectUniSat(unisat: UniSatLike): Promise<ConnectedWallet
   const address = accounts?.[0];
   if (!address) throw new Error("UniSat returned no accounts.");
   if (!isSignetAddress(address)) {
-    throw new Error("UniSat is not on signet (expected a tb1… address). Switch the wallet to Signet and reconnect.");
+    throw new Error(
+      "UniSat is not on a signet network (expected a tb1… address). Switch UniSat to Tachi signet — public signet payments will not credit — and reconnect.",
+    );
   }
   return { provider: "unisat", address, network: "signet" };
 }

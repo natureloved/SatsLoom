@@ -267,7 +267,7 @@ export function Landing() {
           <section className="lp-demo" aria-label="Demo checkout">
             <div className="lp-demo-head">
               <h2>Pay it for real — 5,000 sats</h2>
-              <span className="lp-demo-tag">Signet</span>
+              <span className="lp-demo-tag">Tachi signet</span>
             </div>
             <p>
               Example café · $2.50 · expires in 14:32 · send <b>exactly</b> 5,000 sats
@@ -300,7 +300,8 @@ export function Landing() {
               5,000 <small>sats</small>
             </p>
             <p>
-              Pay from your own signet wallet — Xverse or UniSat — or the manual address. Off-amount
+              Pay from a wallet on <b>Tachi signet</b> — Xverse will be asked to switch; public
+              signet looks the same but will not credit. Or use the manual address. Off-amount
               deposits are not credited.
             </p>
             <div className="lp-demo-actions">
