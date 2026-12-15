@@ -11,7 +11,6 @@ import {
   detectWallets,
   payWithUniSat,
   switchXverseToTachiSignet,
-  TACHI_SIGNET_WARNING,
   walletErrorMessage,
   type UniSatLike,
 } from "../lib/wallet";
@@ -154,7 +153,7 @@ export function MerchantCheckout() {
       const amountSats = Number(invoice.amountSats);
       // Xverse first: it can be asked to add/switch to Tachi signet, so the
       // deposit cannot silently land on public signet. UniSat has no
-      // switch API here, so it relies on the warning copy above the button.
+      // switch API here.
       if (wallets.xverse) {
         const satsConnect = await import("sats-connect");
         await switchXverseToTachiSignet((method, params) =>
@@ -298,8 +297,7 @@ export function MerchantCheckout() {
                 {custody === "server" && (
                   <div className="co-choice">
                     <button type="button" className="co-primary" disabled={busy} onClick={pay}>{busy ? "Paying…" : "Pay from my wallet"}</button>
-                    <p><b>{TACHI_SIGNET_WARNING}</b></p>
-                    <p>Demo vault (SatsLoom holds keys, Tachi signet only). Xverse will be asked to switch to Tachi signet; UniSat must already be on it. Send exactly {formatSats(invoice.amountSats)} sats — off-amount deposits are not credited.</p>
+                    <p>Send exactly {formatSats(invoice.amountSats)} sats.</p>
                   </div>
                 )}
                 {custody === "merchant" && <p className="co-memo">On-chain pay is the demo vault only.</p>}
