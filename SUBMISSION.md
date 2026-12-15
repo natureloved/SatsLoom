@@ -53,7 +53,7 @@ Live settlement on the deployment is the Tachi flows only (instant transfer + pa
 |---|---|---|
 | **Pay-to-Vault Settlement** | ✅ Live | `POST /api/tachi/invoices/:id/pay-vault` → deposit confirmed on Bitcoin; registration committed on the Tachi ledger (`docs/signet-support-plan.md`) |
 | **Instant Settlement (Tachi)** | ✅ Live | `POST /api/tachi/invoices/:id/pay-instant` → owner-signed transfer committed in seconds; merchant VTXO owned by the merchant's x-only key |
-| **Customer Wallet Connect** | ✅ Live | Checkout: Xverse (sats-connect, asked to switch to Tachi signet) pays the exact deposit from the visitor's own wallet; Xverse is the only connected wallet offered, since UniSat cannot be switched to Tachi signet; keys never leave the wallet; no mnemonic handling |
+| **Customer Wallet Connect** | ✅ Live | Checkout: Xverse (sats-connect, asked to switch to Tachi signet) pays the exact deposit from the visitor's own wallet; Xverse is the only connected wallet offered, since UniSat cannot be switched to Tachi signet; keys never leave the wallet; no mnemonic handling. Customer-side only — merchants receive to a Tachi vault key (recommended) or the demo vault; merchant Xverse connect was removed 15 Dec 2026 (receive-only, no payout signing) |
 | **Live Mode (demo split)** | ✅ Live | `SATSLOOM_DEMO_MODE=false` + `NODE_ENV=production`: real invoices (`simulation: false`), simulation-only routes 503; see `apps/api/src/live-mode.test.ts` |
 | **API Deployment (Render + Neon)** | ✅ Live | Render free web service, state in Neon Postgres; `GET https://satsloom.vercel.app/api/health` 200, live mode, verified 15 Dec 2026 |
 | **BOLT11 Codec** | ✅ Live | Spec vectors reproduced byte-for-byte in `packages/bolt11/src/index.test.ts` |

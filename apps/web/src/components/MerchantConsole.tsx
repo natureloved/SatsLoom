@@ -281,7 +281,7 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
         <strong className="mc-store">{store}</strong>
         <span style={{ display: "inline-flex", alignItems: "center", gap: 10 }}>
           {vault?.custody === "merchant" && (
-            <span className="mc-wallet-pill">Wallet connected · signet</span>
+            <span className="mc-wallet-pill">Vault key connected · signet</span>
           )}
           <ThemeToggle theme={theme} onToggle={toggle} className="mc-top-toggle" />
         </span>
@@ -309,7 +309,7 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
                   <span>Paid</span>
                   <strong>{formatSats(overview?.revenueSats ?? overview?.settledSats)}</strong>
                   <small>sats settled</small>
-                  <a className="mc-vault-empty" href="#start">Connect vault key or wallet</a>
+                  <a className="mc-vault-empty" href="#start">Connect vault key</a>
                 </>
               )}
             </div>

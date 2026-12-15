@@ -42,6 +42,16 @@ CI runs `npm audit` on every push and pull request as a report-only step
 (see `.github/workflows/ci.yml`) so new findings are visible immediately;
 it becomes a hard gate once the tree audits clean.
 
+## Merchant wallet connect removed (15 Dec 2026)
+
+Merchant Xverse connect was removed: it registered a wallet key as the
+receiving key with no payout/refund signing path (receive-only), inviting
+seed pasting at the payout words field. Merchants now receive to a Tachi
+vault key or the demo vault. Xverse remains the customer checkout wallet
+(Pay with Xverse / Open in Xverse app). The merchant-vault connect API
+endpoint stays for vault-key registration; no web surface registers a
+wallet key.
+
 ## Vault mnemonics at rest
 
 The demo/customer/fund vault records hold signet mnemonics in JSON files

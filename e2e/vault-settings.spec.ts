@@ -181,3 +181,47 @@ test("demo vault active reads as connected; pasted address is named, no API call
   );
   expect(connectCalls).toBe(0);
 });
+
+/**
+ * Merchant Xverse connect removed (15 Dec 2026, receive-only audit high).
+ * A key registered from Xverse before removal is the same merchant-custody
+ * record as a pasted vault key: Settings must show the state plainly, warn
+ * off seed pasting, and keep the switch paths (vault key / demo) open —
+ * with no Connect Xverse surface anywhere.
+ */
+test("merchant-custody key shows switch guidance and no Connect Xverse", async ({ page }) => {
+  await page.route("**/api/tachi/merchant-vault", (route) => {
+    if (route.request().method() !== "GET") return route.continue();
+    return route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        data: {
+          custody: "merchant",
+          custodyLabel: "Your key (you hold it)",
+          xOnlyKey: "d581fae4" + "ab".repeat(28),
+          spendableSats: "5000",
+        },
+      }),
+    });
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+  for (const [name, theme] of [["settings-390", "light"], ["settings-390-dark", "dark"]] as const) {
+    await page.goto("/#settings");
+    await page.evaluate((value) => window.localStorage.setItem("satsloom-theme", value), theme);
+    await page.reload();
+    await expect(page.locator(".mc-vault")).toContainText("Your key is connected");
+    await expect(page.locator(".mc-vault")).toContainText("merchant Xverse connect was removed");
+    await expect(page.locator(".mc-vault")).toContainText("never paste a wallet seed phrase");
+    await expect(page.getByRole("button", { name: /connect xverse/i })).toHaveCount(0);
+    await expect(page.getByRole("link", { name: /open in xverse/i })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Use demo vault" })).toBeVisible();
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    );
+    expect(overflow).toBeLessThanOrEqual(0);
+    if (process.env.SCREENSHOT_DIR) {
+      await page.screenshot({ path: `${process.env.SCREENSHOT_DIR}/${name}.png`, fullPage: true });
+    }
+  }
+});

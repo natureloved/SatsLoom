@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { dashboardVaultCopy, VAULT_WORDS_WARNING, XVERSE_RECEIVE_ONLY_NOTE } from "./custody-copy";
+import { dashboardVaultCopy, VAULT_WORDS_WARNING } from "./custody-copy";
 
 describe("custody copy", () => {
   it("never claims the key is yours on the demo vault", () => {
@@ -15,9 +15,9 @@ describe("custody copy", () => {
     expect(dashboardVaultCopy("")).not.toMatch(/key is yours/);
   });
 
-  it("labels merchant Xverse receive-only and warns off seed pasting", () => {
-    expect(XVERSE_RECEIVE_ONLY_NOTE).toMatch(/Receive-only/);
-    expect(XVERSE_RECEIVE_ONLY_NOTE).toMatch(/withdrawals and refunds .* not supported/);
+  it("warns off seed pasting and points wallet-registered keys at switching", () => {
     expect(VAULT_WORDS_WARNING).toMatch(/Never paste a wallet seed phrase/);
+    expect(VAULT_WORDS_WARNING).toMatch(/cannot withdraw from SatsLoom/);
+    expect(dashboardVaultCopy("server")).not.toMatch(/wallet/);
   });
 });

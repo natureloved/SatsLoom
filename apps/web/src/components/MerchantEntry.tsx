@@ -4,7 +4,6 @@ import { friendlyActionError } from "../lib/action-error";
 import { Logo } from "./Logo";
 import { ThemeToggle, useTheme } from "./ThemeProvider";
 import { VaultSettings, type VaultSection } from "./VaultSettings";
-import { XVERSE_RECEIVE_ONLY_NOTE } from "../lib/custody-copy";
 
 type Vault = {
   custody?: string;
@@ -28,12 +27,6 @@ const CHOICES: Array<{
     tag: "Recommended",
   },
   {
-    id: "xverse",
-    title: "Connect Xverse wallet",
-    body: "Your wallet holds the key and settled invoices land in it. " + XVERSE_RECEIVE_ONLY_NOTE,
-    tag: "Receive-only",
-  },
-  {
     id: "demo",
     title: "Try demo vault",
     body: "SatsLoom holds a signet-only demo key so you can run the full loop now. Switch to your own key any time.",
@@ -45,8 +38,10 @@ const CHOICES: Array<{
  * Merchant entry choice (#start, 15 Dec 2026). Wallet connect used to live
  * only on the customer checkout, and the merchant key/demo options were
  * buried in Settings, so a merchant opening SatsLoom never saw the choice.
- * This surface names it up front: vault key (recommended for merchants),
- * Xverse, or demo vault.
+ * This surface names it up front: vault key (recommended for merchants)
+ * or demo vault. Merchant Xverse connect was removed 15 Dec 2026: it was
+ * receive-only (no payout/refund signing path), so settled sats stranded
+ * in-product. Xverse remains the customer checkout wallet.
  * Customers never see this — checkout stays account-free.
  */
 export function MerchantEntry() {

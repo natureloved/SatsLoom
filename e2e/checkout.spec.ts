@@ -115,8 +115,10 @@ test("landing main CTA lands on merchant entry, not the example store", async ({
   await expect(page.locator(".lp-demo-qr")).toHaveCount(0);
   await cta.click();
   await expect(page.getByRole("heading", { name: /where should settled sats land/i })).toBeVisible();
-  // Merchant Xverse is labelled receive-only at the choice point.
-  await expect(page.getByText(/receive-only/i).first()).toBeVisible();
+  // Merchant Xverse connect was removed (receive-only): two cards, no
+  // wallet-connect path for merchants. Customer checkout keeps Xverse.
+  await expect(page.getByRole("radio")).toHaveCount(2);
+  await expect(page.getByRole("button", { name: /connect xverse/i })).toHaveCount(0);
 });
 
 test("expired checkout offers no payment actions", async ({ page }) => {

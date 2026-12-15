@@ -9,6 +9,7 @@ Set `SATSLOOM_STORE_NAME="Acme Coffee"` before starting the API.
 1. `npm ci`, then `npm run dev`.
 2. Open `http://localhost:5174`. The page is one headline, **Open the demo store**, and **Try checkout**.
 3. The console is Dashboard, Invoices, Payment links, Payouts, Settings, and API keys. Leave the operator token empty. Customers are not asked for it.
+4. Merchant receiving key: **Start as merchant** offers a Tachi vault key (recommended) or the demo vault. Xverse is the customer's checkout wallet only — there is no merchant wallet connect.
 
 ## 1. Merchant creates Order #1042 (45 seconds)
 

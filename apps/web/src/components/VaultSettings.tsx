@@ -2,10 +2,7 @@ import React, { useEffect, useState } from "react";
 import { apiFetch, operatorHeaders, operatorToken } from "../lib/api";
 import { friendlyActionError } from "../lib/action-error";
 import { rememberSessionMnemonic, saveLocalKey } from "../lib/merchant-key-store";
-import { detectWallets, pickMerchantXverseKey, switchXverseToTachiSignet, walletErrorMessage, WALLET_INSTALL_URLS } from "../lib/wallet";
-import { useXverseRoute } from "../lib/use-xverse-route";
 import { xOnlyKeyProblem } from "../lib/xonly-key";
-import { XVERSE_RECEIVE_ONLY_NOTE } from "../lib/custody-copy";
 
 type Vault = {
   custody?: string;
@@ -27,9 +24,9 @@ const SLOW_HINT_AFTER_MS = 8_000;
 /* Feedback renders next to the button that was tapped (spot), never only in
    the page-top banner: on a phone that banner is a full screen above the
    form, so a failure there reads as the button doing nothing. */
-type Spot = "paste" | "words" | "demo" | "xverse";
+type Spot = "paste" | "words" | "demo";
 
-export type VaultSection = "xverse" | "key" | "demo";
+export type VaultSection = "key" | "demo";
 
 export function VaultSettings({
   vault,
@@ -37,7 +34,7 @@ export function VaultSettings({
   onBusy,
   onError,
   onConnected,
-  sections = ["xverse", "key", "demo"],
+  sections = ["key", "demo"],
   hideTokenHint = false,
 }: {
   vault: Vault;
@@ -45,7 +42,7 @@ export function VaultSettings({
   onBusy: (busy: boolean) => void;
   onError: (message: string) => void;
   onConnected: () => void;
-  /** Entry choice renders one path at a time; Settings shows all three. */
+  /** Entry choice renders one path at a time; Settings shows both. */
   sections?: VaultSection[];
   /** Entry surface explains the operator token itself, above the panel. */
   hideTokenHint?: boolean;
@@ -62,12 +59,6 @@ export function VaultSettings({
   const [spot, setSpot] = useState<Spot>("paste");
   const [phase, setPhase] = useState("");
   const [slow, setSlow] = useState(false);
-  /* Provider injected (extension / Xverse in-app browser) connects in
-     place; a phone browser without one hands off to the Xverse app,
-     which reopens this page in its own browser where the provider
-     exists; desktop without one keeps install guidance. */
-  const xverseRoute = useXverseRoute();
-
   useEffect(() => {
     setSlow(false);
     if (!phase) return;
@@ -195,47 +186,6 @@ export function VaultSettings({
     await connect(xOnly, "words");
   };
 
-  /* Merchant wallet entry: Xverse is asked to add/switch to Tachi signet
-     first (refusal aborts — nothing registers on the wrong chain), then
-     its Taproot account key registers as the merchant receiving key
-     through the same connect path as a pasted vault key. Keys never
-     leave the wallet; only the public key is sent. */
-  const connectXverse = async () => {
-    setSpot("xverse");
-    setError("");
-    setNotice("");
-    if (!detectWallets(window).xverse) {
-      fail("xverse", new Error("Xverse was not detected in this browser. Install Xverse, or open this page in the Xverse app browser, then try again."));
-      return;
-    }
-    onBusy(true);
-    setPhase("Opening Xverse…");
-    try {
-      const satsConnect = await import("sats-connect");
-      await switchXverseToTachiSignet((method, params) =>
-        satsConnect.request(method, { ...params, type: satsConnect.BitcoinNetworkType.Signet }),
-      );
-      setPhase("Waiting for Xverse…");
-      const response = await satsConnect.request("getAccounts", {
-        purposes: [satsConnect.AddressPurpose.Ordinals, satsConnect.AddressPurpose.Payment],
-        message: "SatsLoom wants your Tachi signet Taproot key so settled invoices land in your wallet.",
-      });
-      if (response.status === "error") throw new Error(response.error.message);
-      const picked = pickMerchantXverseKey(response.result);
-      if (!picked) {
-        throw new Error("Xverse did not return a Tachi signet Taproot key (expected a tb1p… account). Check the wallet is on Tachi signet and reconnect.");
-      }
-      setPhase("");
-      onBusy(false);
-      await connect(picked.xOnlyKey, "xverse", "Xverse connected. Settled invoices now land in your wallet key.");
-    } catch (cause) {
-      fail("xverse", new Error(walletErrorMessage(cause)));
-    } finally {
-      setPhase("");
-      onBusy(false);
-    }
-  };
-
   const useDemo = () => {
     setSpot("demo");
     onBusy(true);
@@ -261,7 +211,6 @@ export function VaultSettings({
       });
   };
 
-  const showXverse = sections.includes("xverse");
   const showKey = sections.includes("key");
   const showDemo = sections.includes("demo");
   const single = sections.length === 1;
@@ -282,12 +231,19 @@ export function VaultSettings({
           <button type="button" className="inv-copy" onClick={() => navigator.clipboard.writeText(vault.vaultAddress!)}>Copy</button>
         </p>
       )}
-      {!vault && !single && <p className="mc-muted">No key yet. Connect Xverse, paste a vault key, or create one on this device.</p>}
+      {!vault && !single && <p className="mc-muted">No key yet. Paste a vault key, or create one on this device.</p>}
       {demoActive && (
         <p className="mc-muted">Demo vault connected — settled invoices land in this vault. Nothing else to connect; using your own key instead is optional.</p>
       )}
       {connected && !demoActive && (
         <p className="mc-muted">Your key is connected — settled invoices land in this vault. Connecting a different key is optional.</p>
+      )}
+      {connected && !demoActive && !single && (
+        <p className="mc-muted">
+          If this key was registered from a wallet app (merchant Xverse connect was removed), it keeps receiving, but withdrawals and
+          refunds from SatsLoom are not supported for it — never paste a wallet seed phrase here.
+          Switch to a vault key or the demo vault below; sats already settled stay on that key.
+        </p>
       )}
       {connected && !words && !single && (
         <button type="button" className="mc-text" disabled={busy} onClick={() => setShowOwnKey(!showOwnKey)}>
@@ -296,54 +252,6 @@ export function VaultSettings({
       )}
       {!hideTokenHint && !operatorToken() && (
         <p className="mc-muted">On the live store, saving a key needs the operator token: paste it in the Operator token field and tap Save first.</p>
-      )}
-
-      {showXverse && (single || !connected || showOwnKey) && (
-        <div className="mc-xverse">
-          {!single && <h4>Connect Xverse wallet</h4>}
-          <p className="mc-muted">
-            Xverse will be asked to add and switch to Tachi signet. Settled invoices then land in
-            your wallet key — keys never leave the wallet, only the public key is registered.
-          </p>
-          <p className="mc-muted">{XVERSE_RECEIVE_ONLY_NOTE}</p>
-          {feedback("xverse")}
-          {xverseRoute.route === "app" ? (
-            <>
-              <p className="mc-muted">
-                On this phone, connecting continues inside the Xverse app: this page opens in the
-                Xverse browser, where you paste the operator token again if asked, tap Connect
-                Xverse, and approve the Tachi signet switch there.
-              </p>
-              <a
-                className="mc-primary"
-                href={xverseRoute.appUrl}
-                onClick={(event) => {
-                  /* Provider injected late: connect here instead of leaving. */
-                  if (detectWallets(window).xverse) {
-                    event.preventDefault();
-                    void connectXverse();
-                  }
-                }}
-              >
-                Open in Xverse app
-              </a>
-              <p className="mc-muted">
-                No Xverse app yet? <a href={WALLET_INSTALL_URLS.xverse} target="_blank" rel="noreferrer">Get Xverse</a>,
-                then come back and tap Open in Xverse app.
-              </p>
-            </>
-          ) : (
-            <>
-              <button type="button" className="mc-primary" disabled={busy} onClick={() => void connectXverse()}>
-                {phase && spot === "xverse" ? phase : "Connect Xverse"}
-              </button>
-              <p className="mc-muted">
-                No Xverse yet? <a href={WALLET_INSTALL_URLS.xverse} target="_blank" rel="noreferrer">Get Xverse</a>,
-                or open this page in the Xverse app browser.
-              </p>
-            </>
-          )}
-        </div>
       )}
 
       {showKey && !words && (ownKeyFormOpen || single) && (

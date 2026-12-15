@@ -4,7 +4,6 @@ import {
   detectWallets,
   isMobileBrowser,
   isSignetAddress,
-  pickMerchantXverseKey,
   pickPaymentAddress,
   signetTxUrl,
   switchXverseToTachiSignet,
@@ -135,46 +134,6 @@ describe("Tachi signet network switch", () => {
       throw new Error("method not found");
     });
     await expect(switchXverseToTachiSignet(threw)).rejects.toThrow(/would not credit/);
-  });
-});
-
-describe("pickMerchantXverseKey", () => {
-  const XONLY = "d581fae4f23d571e02285ddcd3f6b8bbc340afbc195d9b3cecc7f3ba6aa9ff13";
-
-  it("takes the x-only key from the signet Taproot (ordinals) account", () => {
-    expect(
-      pickMerchantXverseKey([
-        { address: P2WPKH, publicKey: `02${"a".repeat(64)}`, purpose: "payment", addressType: "p2wpkh" },
-        { address: VAULT, publicKey: XONLY, purpose: "ordinals", addressType: "p2tr" },
-      ]),
-    ).toEqual({ xOnlyKey: XONLY, address: VAULT });
-  });
-
-  it("strips the prefix from a compressed public key", () => {
-    expect(
-      pickMerchantXverseKey([
-        { address: VAULT, publicKey: `03${XONLY.toUpperCase()}`, purpose: "ordinals", addressType: "p2tr" },
-      ]),
-    ).toEqual({ xOnlyKey: XONLY, address: VAULT });
-  });
-
-  it("refuses payment-only, mainnet, and malformed accounts", () => {
-    expect(
-      pickMerchantXverseKey([
-        { address: P2WPKH, publicKey: XONLY, purpose: "payment", addressType: "p2wpkh" },
-      ]),
-    ).toBeNull();
-    expect(
-      pickMerchantXverseKey([
-        { address: MAINNET, publicKey: XONLY, purpose: "ordinals", addressType: "p2tr" },
-      ]),
-    ).toBeNull();
-    expect(
-      pickMerchantXverseKey([
-        { address: VAULT, publicKey: "not-a-key", purpose: "ordinals", addressType: "p2tr" },
-      ]),
-    ).toBeNull();
-    expect(pickMerchantXverseKey([])).toBeNull();
   });
 });
 

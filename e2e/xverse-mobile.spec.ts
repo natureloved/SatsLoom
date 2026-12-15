@@ -7,7 +7,8 @@ import { expect, test, type Page } from "@playwright/test";
  * connect.xverse.app Universal/App Link, reopening the same page inside
  * the Xverse in-app browser where the provider exists. Desktop without
  * a provider keeps install guidance; a present provider (extension or
- * in-app browser) keeps the in-place sats-connect flow.
+ * in-app browser) keeps the in-place sats-connect flow. Customer
+ * checkout only — merchant Xverse connect was removed 15 Dec 2026.
  */
 
 const IPHONE_UA =
@@ -67,32 +68,18 @@ test.describe("phone browser without an Xverse provider", () => {
     isMobile: true,
   });
 
-  test("merchant entry offers Open in Xverse app with install fallback", async ({ page }) => {
+  test("merchant entry offers no Xverse connect on a phone", async ({ page }) => {
     await mockNoVault(page);
     await page.goto("/#start");
-    await page.getByRole("radio", { name: /Connect Xverse wallet/ }).click();
-
-    const open = page.getByRole("link", { name: "Open in Xverse app", exact: true });
-    await expect(open).toBeVisible();
-    expectAppLink(await open.getAttribute("href"), page.url());
-    await expect(page.getByText(/connecting continues inside the Xverse app/)).toBeVisible();
-    await expect(page.getByText(/approve the Tachi signet switch there/)).toBeVisible();
-    await expect(page.getByRole("link", { name: "Get Xverse" })).toHaveAttribute(
-      "href",
-      "https://www.xverse.app/download",
-    );
+    await expect(page.getByRole("radio")).toHaveCount(2);
+    await expect(page.getByRole("link", { name: "Open in Xverse app", exact: true })).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Connect Xverse", exact: true })).toHaveCount(0);
     const overflow = await page.evaluate(
       () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
     );
     expect(overflow).toBeLessThanOrEqual(0);
-    if (process.env.SCREENSHOT_DIR) {
-      await page.screenshot({
-        path: `${process.env.SCREENSHOT_DIR}/entry-mobile-xverse-390.png`,
-        fullPage: true,
-      });
-    }
   });
+
 
   test("checkout offers Open in Xverse app carrying a handoff code, never the token", async ({ page }) => {
     await mockLiveCheckout(page);
@@ -187,16 +174,11 @@ test.describe("arriving in the Xverse app browser via handoff code", () => {
 });
 
 test.describe("desktop browser without an Xverse provider", () => {
-  test("entry and checkout keep the in-place button plus install guidance", async ({ page }) => {
+  test("checkout keeps the in-place button plus install guidance; entry has no Xverse", async ({ page }) => {
     await mockNoVault(page);
     await page.goto("/#start");
-    await page.getByRole("radio", { name: /Connect Xverse wallet/ }).click();
-    await expect(page.getByRole("button", { name: "Connect Xverse", exact: true })).toBeVisible();
-    await expect(page.getByRole("link", { name: "Get Xverse" })).toHaveAttribute(
-      "href",
-      "https://www.xverse.app/download",
-    );
-    await expect(page.getByRole("link", { name: "Open in Xverse app" })).toHaveCount(0);
+    await expect(page.getByRole("radio")).toHaveCount(2);
+    await expect(page.getByRole("button", { name: "Connect Xverse", exact: true })).toHaveCount(0);
 
     await page.unrouteAll({ behavior: "wait" });
     await mockLiveCheckout(page);
@@ -218,15 +200,14 @@ test.describe("phone browser with an injected Xverse provider", () => {
     isMobile: true,
   });
 
-  test("entry and checkout connect in place, no app hand-off", async ({ page }) => {
+  test("checkout connects in place, no app hand-off; entry has no Xverse", async ({ page }) => {
     await page.addInitScript(() => {
       (window as unknown as Record<string, unknown>).XverseProviders = { BitcoinProvider: {} };
     });
     await mockNoVault(page);
     await page.goto("/#start");
-    await page.getByRole("radio", { name: /Connect Xverse wallet/ }).click();
-    await expect(page.getByRole("button", { name: "Connect Xverse", exact: true })).toBeVisible();
-    await expect(page.getByRole("link", { name: "Open in Xverse app" })).toHaveCount(0);
+    await expect(page.getByRole("radio")).toHaveCount(2);
+    await expect(page.getByRole("button", { name: "Connect Xverse", exact: true })).toHaveCount(0);
 
     await page.unrouteAll({ behavior: "wait" });
     await mockLiveCheckout(page);
