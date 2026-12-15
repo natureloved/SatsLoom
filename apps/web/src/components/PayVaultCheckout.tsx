@@ -35,8 +35,8 @@ import {
   walletErrorMessage,
   WALLET_INSTALL_URLS,
   type ConnectedWallet,
-  type WalletAvailability,
 } from "../lib/wallet";
+import { useXverseRoute } from "../lib/use-xverse-route";
 
 type PayVaultPayment = {
   id: string;
@@ -68,13 +68,12 @@ export function PayVaultCheckout({ onPaid }: Props) {
   const [walletBusy, setWalletBusy] = useState(false);
   const [walletError, setWalletError] = useState("");
   const [sentTxid, setSentTxid] = useState<string | null>(null);
-  const [availability, setAvailability] = useState<WalletAvailability>({ xverse: false });
   const notifiedRef = useRef<string | null>(null);
-
-  // Detect installed wallets once, on mount.
-  useEffect(() => {
-    setAvailability(detectWallets(window));
-  }, []);
+  /* Provider injected (extension / Xverse in-app browser) connects in
+     place; a phone browser without one hands off to the Xverse app;
+     desktop without one keeps install guidance. */
+  const xverseRoute = useXverseRoute();
+  const availability = { xverse: xverseRoute.providerPresent };
 
   // Poll the payment while it is being watched. Signet blocks average
   // ~10 minutes, so a settlement takes a while; the payment record is the
@@ -316,6 +315,19 @@ export function PayVaultCheckout({ onPaid }: Props) {
                     <button type="button" className="live-go" disabled={walletBusy} onClick={() => { void connectXverse(); }}>
                       {walletBusy ? "Connecting…" : "Connect Xverse"}
                     </button>
+                  ) : xverseRoute.route === "app" ? (
+                    <a
+                      className="live-go"
+                      href={xverseRoute.appUrl}
+                      onClick={(event) => {
+                        if (detectWallets(window).xverse) {
+                          event.preventDefault();
+                          void connectXverse();
+                        }
+                      }}
+                    >
+                      Open in Xverse app
+                    </a>
                   ) : (
                     <a href={WALLET_INSTALL_URLS.xverse} target="_blank" rel="noreferrer">Install Xverse ↗</a>
                   )}
@@ -333,7 +345,16 @@ export function PayVaultCheckout({ onPaid }: Props) {
                   </button>
                 </div>
               )}
-              {!availability.xverse && (
+              {!availability.xverse && xverseRoute.route === "app" && (
+                <div style={{ marginTop: 8 }}>
+                  Paying continues inside the Xverse app: this page opens in the Xverse browser, then
+                  connect there and approve the Tachi signet switch. No Xverse app yet?{" "}
+                  <a href={WALLET_INSTALL_URLS.xverse} target="_blank" rel="noreferrer">Get Xverse</a>,
+                  then come back — or pay manually from a wallet already on Tachi signet using the
+                  address above. Public signet will not credit.
+                </div>
+              )}
+              {!availability.xverse && xverseRoute.route !== "app" && (
                 <div style={{ marginTop: 8 }}>
                   No wallet detected. Install Xverse (SatsLoom will ask it to switch to Tachi signet), then reload — or pay manually from a wallet already on Tachi signet using the address above. Public signet will not credit.
                 </div>

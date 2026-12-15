@@ -314,6 +314,14 @@ html[data-theme="dark"] .lp-copy h1 em { color: #E07840; }
   transform: translateY(1px);
 }
 
+/* Primary actions rendered as links (Xverse app hand-off) keep the
+   button label colour over panel link colours. */
+.loom a.mc-primary,
+.loom a.co-primary {
+  color: #FFFFFF;
+  text-decoration: none;
+}
+
 .mc-secondary {
   display: inline-flex;
   align-items: center;

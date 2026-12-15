@@ -12,7 +12,9 @@ import {
   detectWallets,
   switchXverseToTachiSignet,
   walletErrorMessage,
+  WALLET_INSTALL_URLS,
 } from "../lib/wallet";
+import { useXverseRoute } from "../lib/use-xverse-route";
 
 type InvoiceView = {
   id: string;
@@ -46,6 +48,11 @@ export function MerchantCheckout() {
   const [custody, setCustody] = useState<string>("");
   const [copiedKey, setCopiedKey] = useState("");
   const [receiptPlaying, setReceiptPlaying] = useState(false);
+  /* Provider injected (extension / Xverse in-app browser) pays in place;
+     a phone browser without one hands off to the Xverse app, which
+     reopens this checkout (invoice + token in the hash) in its own
+     browser where the provider exists; desktop keeps install guidance. */
+  const xverseRoute = useXverseRoute();
   const onReceiptPlaying = useCallback((playing: boolean) => setReceiptPlaying(playing), []);
   const token = route?.token ?? "";
 
@@ -391,8 +398,45 @@ export function MerchantCheckout() {
                 </QrCard>
                 {custody === "server" && (
                   <div className="co-choice">
-                    <button type="button" className="co-primary" disabled={busy} onClick={pay}>{busy ? "Paying…" : "Pay with Xverse"}</button>
-                    <p>Send exactly {formatSats(invoice.amountSats)} sats.</p>
+                    {xverseRoute.route === "app" ? (
+                      <>
+                        <a
+                          className="co-primary"
+                          href={xverseRoute.appUrl}
+                          onClick={(event) => {
+                            /* Provider injected late: pay here instead of leaving. */
+                            if (detectWallets(window).xverse) {
+                              event.preventDefault();
+                              void pay();
+                            }
+                          }}
+                        >
+                          Open in Xverse app
+                        </a>
+                        <p>Send exactly {formatSats(invoice.amountSats)} sats.</p>
+                        <p>
+                          Paying continues inside the Xverse app: this checkout opens in the Xverse
+                          browser, then tap Pay with Xverse and approve the Tachi signet switch there.
+                        </p>
+                        <p>
+                          No Xverse app yet?{" "}
+                          <a href={WALLET_INSTALL_URLS.xverse} target="_blank" rel="noreferrer">Get Xverse</a>,
+                          then come back and tap Open in Xverse app.
+                        </p>
+                      </>
+                    ) : (
+                      <>
+                        <button type="button" className="co-primary" disabled={busy} onClick={pay}>{busy ? "Paying…" : "Pay with Xverse"}</button>
+                        <p>Send exactly {formatSats(invoice.amountSats)} sats.</p>
+                        {xverseRoute.route === "install" && (
+                          <p>
+                            No Xverse yet?{" "}
+                            <a href={WALLET_INSTALL_URLS.xverse} target="_blank" rel="noreferrer">Get Xverse</a>,
+                            then reload this checkout.
+                          </p>
+                        )}
+                      </>
+                    )}
                   </div>
                 )}
                 {custody === "merchant" && <p className="co-memo">On-chain pay is the demo vault only.</p>}

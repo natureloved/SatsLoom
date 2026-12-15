@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   buildDepositRecipients,
   detectWallets,
+  isMobileBrowser,
   isSignetAddress,
   pickMerchantXverseKey,
   pickPaymentAddress,
@@ -9,6 +10,8 @@ import {
   switchXverseToTachiSignet,
   tachiSignetAddNetworkParams,
   walletErrorMessage,
+  xverseAppBrowserUrl,
+  xverseConnectRoute,
 } from "./wallet";
 
 const VAULT = "tb1pvntu00a2n4450mttxygd2n82hrwjxpnej4s3uwgealmpl30hfsqqxrxtxf";
@@ -172,5 +175,92 @@ describe("pickMerchantXverseKey", () => {
       ]),
     ).toBeNull();
     expect(pickMerchantXverseKey([])).toBeNull();
+  });
+});
+
+describe("xverseAppBrowserUrl", () => {
+  it("encodes the full entry URL, hash route included", () => {
+    expect(xverseAppBrowserUrl("https://satsloom.vercel.app/#start")).toBe(
+      "https://connect.xverse.app/browser?url=https%3A%2F%2Fsatsloom.vercel.app%2F%23start",
+    );
+  });
+
+  it("preserves the checkout invoice and token inside the encoded URL", () => {
+    const checkout =
+      "https://satsloom.vercel.app/#checkout/123e4567-e89b-12d3-a456-426614174000/AbC_123-xyzTokenValue0123456789abcd";
+    const deep = xverseAppBrowserUrl(checkout);
+    expect(deep.startsWith("https://connect.xverse.app/browser?url=")).toBe(true);
+    expect(decodeURIComponent(deep.slice(deep.indexOf("url=") + 4))).toBe(checkout);
+    // Nothing leaks unencoded: the only raw # or & would truncate the route.
+    expect(deep).not.toContain("#");
+    expect(deep).not.toContain("&");
+  });
+
+  it("encodes query strings without splitting parameters", () => {
+    const deep = xverseAppBrowserUrl("https://satsloom.vercel.app/?a=1&b=2#start");
+    expect(decodeURIComponent(deep.slice(deep.indexOf("url=") + 4))).toBe(
+      "https://satsloom.vercel.app/?a=1&b=2#start",
+    );
+  });
+
+  it("refuses non-http(s) and invalid page addresses", () => {
+    expect(() => xverseAppBrowserUrl("javascript:alert(1)")).toThrow(/only http/);
+    expect(() => xverseAppBrowserUrl("not a url")).toThrow(/not a valid URL/);
+  });
+});
+
+describe("isMobileBrowser", () => {
+  const IPHONE =
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1";
+  const ANDROID =
+    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36";
+  const ANDROID_TABLET =
+    "Mozilla/5.0 (Linux; Android 13; SM-X710) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36";
+  const IPAD =
+    "Mozilla/5.0 (iPad; CPU OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1";
+  const IPADOS_DESKTOP_UA =
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15";
+  const WINDOWS =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36";
+  const MAC =
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36";
+  const LINUX =
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36";
+
+  it("matches phones and tablets with touch", () => {
+    expect(isMobileBrowser({ userAgent: IPHONE, maxTouchPoints: 5, coarsePointer: true })).toBe(true);
+    expect(isMobileBrowser({ userAgent: ANDROID, maxTouchPoints: 5, coarsePointer: true })).toBe(true);
+    expect(isMobileBrowser({ userAgent: ANDROID_TABLET, maxTouchPoints: 5, coarsePointer: true })).toBe(true);
+    expect(isMobileBrowser({ userAgent: IPAD, maxTouchPoints: 5, coarsePointer: true })).toBe(true);
+  });
+
+  it("matches iPadOS desktop UA only with multi-touch", () => {
+    expect(isMobileBrowser({ userAgent: IPADOS_DESKTOP_UA, maxTouchPoints: 5, coarsePointer: true })).toBe(true);
+    expect(isMobileBrowser({ userAgent: IPADOS_DESKTOP_UA, maxTouchPoints: 0, coarsePointer: false })).toBe(false);
+  });
+
+  it("never matches desktop browsers, touchscreen laptops included", () => {
+    expect(isMobileBrowser({ userAgent: WINDOWS, maxTouchPoints: 10, coarsePointer: false })).toBe(false);
+    expect(isMobileBrowser({ userAgent: MAC, maxTouchPoints: 0, coarsePointer: false })).toBe(false);
+    expect(isMobileBrowser({ userAgent: LINUX, maxTouchPoints: 0, coarsePointer: false })).toBe(false);
+    expect(isMobileBrowser({ userAgent: "", maxTouchPoints: 5, coarsePointer: true })).toBe(false);
+    expect(isMobileBrowser({})).toBe(false);
+  });
+
+  it("trusts a mobile UA when touch signals are unknown, not when they deny touch", () => {
+    expect(isMobileBrowser({ userAgent: IPHONE })).toBe(true);
+    expect(isMobileBrowser({ userAgent: IPHONE, maxTouchPoints: 0, coarsePointer: false })).toBe(false);
+  });
+});
+
+describe("xverseConnectRoute", () => {
+  it("prefers the injected provider on every device", () => {
+    expect(xverseConnectRoute({ providerPresent: true, mobile: true })).toBe("provider");
+    expect(xverseConnectRoute({ providerPresent: true, mobile: false })).toBe("provider");
+  });
+
+  it("hands a phone without a provider to the app and desktop to install guidance", () => {
+    expect(xverseConnectRoute({ providerPresent: false, mobile: true })).toBe("app");
+    expect(xverseConnectRoute({ providerPresent: false, mobile: false })).toBe("install");
   });
 });

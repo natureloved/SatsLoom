@@ -3,6 +3,7 @@ import { apiFetch, operatorHeaders, operatorToken } from "../lib/api";
 import { friendlyActionError } from "../lib/action-error";
 import { rememberSessionMnemonic, saveLocalKey } from "../lib/merchant-key-store";
 import { detectWallets, pickMerchantXverseKey, switchXverseToTachiSignet, walletErrorMessage, WALLET_INSTALL_URLS } from "../lib/wallet";
+import { useXverseRoute } from "../lib/use-xverse-route";
 import { xOnlyKeyProblem } from "../lib/xonly-key";
 
 type Vault = {
@@ -60,6 +61,11 @@ export function VaultSettings({
   const [spot, setSpot] = useState<Spot>("paste");
   const [phase, setPhase] = useState("");
   const [slow, setSlow] = useState(false);
+  /* Provider injected (extension / Xverse in-app browser) connects in
+     place; a phone browser without one hands off to the Xverse app,
+     which reopens this page in its own browser where the provider
+     exists; desktop without one keeps install guidance. */
+  const xverseRoute = useXverseRoute();
 
   useEffect(() => {
     setSlow(false);
@@ -299,13 +305,42 @@ export function VaultSettings({
             your wallet key — keys never leave the wallet, only the public key is registered.
           </p>
           {feedback("xverse")}
-          <button type="button" className="mc-primary" disabled={busy} onClick={() => void connectXverse()}>
-            {phase && spot === "xverse" ? phase : "Connect Xverse"}
-          </button>
-          <p className="mc-muted">
-            No Xverse yet? <a href={WALLET_INSTALL_URLS.xverse} target="_blank" rel="noreferrer">Get Xverse</a>,
-            or open this page in the Xverse app browser.
-          </p>
+          {xverseRoute.route === "app" ? (
+            <>
+              <p className="mc-muted">
+                On this phone, connecting continues inside the Xverse app: this page opens in the
+                Xverse browser, where you paste the operator token again if asked, tap Connect
+                Xverse, and approve the Tachi signet switch there.
+              </p>
+              <a
+                className="mc-primary"
+                href={xverseRoute.appUrl}
+                onClick={(event) => {
+                  /* Provider injected late: connect here instead of leaving. */
+                  if (detectWallets(window).xverse) {
+                    event.preventDefault();
+                    void connectXverse();
+                  }
+                }}
+              >
+                Open in Xverse app
+              </a>
+              <p className="mc-muted">
+                No Xverse app yet? <a href={WALLET_INSTALL_URLS.xverse} target="_blank" rel="noreferrer">Get Xverse</a>,
+                then come back and tap Open in Xverse app.
+              </p>
+            </>
+          ) : (
+            <>
+              <button type="button" className="mc-primary" disabled={busy} onClick={() => void connectXverse()}>
+                {phase && spot === "xverse" ? phase : "Connect Xverse"}
+              </button>
+              <p className="mc-muted">
+                No Xverse yet? <a href={WALLET_INSTALL_URLS.xverse} target="_blank" rel="noreferrer">Get Xverse</a>,
+                or open this page in the Xverse app browser.
+              </p>
+            </>
+          )}
         </div>
       )}
 

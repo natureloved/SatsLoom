@@ -53,6 +53,83 @@ export const WALLET_INSTALL_URLS: Record<WalletProviderId, string> = {
 };
 
 /**
+ * Xverse mobile app entry (official sats-connect mobile integration):
+ * the app has no WalletConnect and no connect-and-return callback, so a
+ * phone browser without an injected provider hands off by opening this
+ * page inside the Xverse in-app browser, where the provider is injected
+ * and the normal sats-connect flow runs. The Universal/App Link takes
+ * only the `browser` path with a `url` parameter; the legacy custom
+ * scheme is deprecated and must not be used. When the app is not
+ * installed, the connect.xverse.app bridge shows the install prompt.
+ */
+export const XVERSE_APP_BROWSER_URL = "https://connect.xverse.app/browser";
+
+/**
+ * Deep link that opens `currentUrl` inside the Xverse app browser. The
+ * full URL — hash route and checkout token included — is encoded as one
+ * parameter value so nothing is truncated at the first `#` or `&`.
+ */
+export function xverseAppBrowserUrl(currentUrl: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(currentUrl);
+  } catch {
+    throw new Error("Cannot open this page in the Xverse app: the page address is not a valid URL.");
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+    throw new Error("Cannot open this page in the Xverse app: only http(s) pages can be handed off.");
+  }
+  return `${XVERSE_APP_BROWSER_URL}?url=${encodeURIComponent(currentUrl)}`;
+}
+
+export type MobileBrowserEnv = {
+  userAgent?: string;
+  /** navigator.maxTouchPoints; undefined when unknown. */
+  maxTouchPoints?: number;
+  /** matchMedia("(pointer: coarse)").matches; undefined when unknown. */
+  coarsePointer?: boolean;
+};
+
+const MOBILE_UA =
+  /Android|iPhone|iPod|iPad|Windows Phone|IEMobile|webOS|BlackBerry|BB10|Opera Mini|Mobile Safari|Mobile\//i;
+
+/**
+ * Is this a phone/tablet browser (where the Xverse app hand-off makes
+ * sense) rather than a desktop browser (where install guidance applies)?
+ * A mobile user agent is required, corroborated by touch or a coarse
+ * pointer when that signal is known — a touchscreen Windows laptop keeps
+ * its desktop UA and fine pointer, so it never matches. iPadOS Safari
+ * reports a Macintosh UA, so that counts only with multi-touch, which a
+ * real Mac does not have.
+ */
+export function isMobileBrowser(env: MobileBrowserEnv): boolean {
+  const ua = env.userAgent ?? "";
+  const touchKnown = env.maxTouchPoints !== undefined || env.coarsePointer !== undefined;
+  const hasTouch = (env.maxTouchPoints ?? 0) > 0 || env.coarsePointer === true;
+  if (/Macintosh/i.test(ua) && !MOBILE_UA.test(ua)) {
+    return (env.maxTouchPoints ?? 0) > 1 && env.coarsePointer !== false;
+  }
+  if (!MOBILE_UA.test(ua)) return false;
+  return !touchKnown || hasTouch;
+}
+
+export type XverseConnectRoute = "provider" | "app" | "install";
+
+/**
+ * Which connect path a surface should offer, in detection order: an
+ * injected provider (extension or Xverse in-app browser) always wins and
+ * runs sats-connect in place; a phone browser without one hands off to
+ * the Xverse app; a desktop browser without one gets install guidance.
+ */
+export function xverseConnectRoute(input: {
+  providerPresent: boolean;
+  mobile: boolean;
+}): XverseConnectRoute {
+  if (input.providerPresent) return "provider";
+  return input.mobile ? "app" : "install";
+}
+
+/**
  * The only network a pay-to-vault deposit can settle on. Tachi signet is
  * not public signet: same tb1… address format, different chain.
  */
