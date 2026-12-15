@@ -75,6 +75,7 @@
         font: 500 1rem/1.3 "Source Sans 3", sans-serif;
         caret-color: #B9531F;
       }
+      .key-error { margin: -8px 0 18px; color: #9E2B25; font-weight: 600; }
       .product {
         display: flex;
         justify-content: space-between;
@@ -130,8 +131,9 @@
       <h1>Corner café</h1>
       <p class="lede">This page is a normal website. The buttons call SatsLoom, then open the hosted checkout.</p>
       <label>Store key
-        <input id="store-key" placeholder="sl_test_… or sl_live_…" autocomplete="off" />
+        <input id="store-key" placeholder="sl_test_… or sl_live_…" autocomplete="off" aria-describedby="store-key-error" />
       </label>
+      <p class="key-error" id="store-key-error" data-satsloom-error role="alert" hidden></p>
       <article class="product">
         <div><strong>Drip coffee</strong><p>₦1,500</p></div>
         <button class="satsloom-button" data-amount="1500" data-currency="NGN" data-description="Drip coffee" data-redirect="">Pay with SatsLoom</button>
@@ -152,7 +154,11 @@
       input.value = saved;
       function apply() {
         var key = input.value.trim();
-        try { localStorage.setItem("satsloom-example-key", key); } catch (e) {}
+        var valid = /^sl_(?:test|live)_[A-Za-z0-9_-]{8,128}$/.test(key);
+        try {
+          if (!key || valid) localStorage.setItem("satsloom-example-key", key);
+          else localStorage.removeItem("satsloom-example-key");
+        } catch (e) {}
         document.querySelectorAll(".satsloom-button").forEach(function (el) { el.setAttribute("data-key", key); });
       }
       input.addEventListener("input", apply);

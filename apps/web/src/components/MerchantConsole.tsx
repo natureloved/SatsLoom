@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import QRCode from "qrcode";
-import { apiFetch, operatorHeaders, operatorToken, setOperatorToken } from "../lib/api";
+import { apiFetch, isHeaderSafeCredential, operatorHeaders, operatorToken, setOperatorToken } from "../lib/api";
 import { formatFiat, formatSats, paymentLabel } from "../lib/payment-label";
 import type { ConsoleSection } from "../lib/routes";
 import { Logo } from "./Logo";
@@ -458,7 +458,16 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
               <label>Operator token
                 <input type="password" value={tokenDraft} autoComplete="off" onChange={(event) => setTokenDraft(event.target.value)} />
               </label>
-              <button type="button" className="mc-primary" onClick={() => { setOperatorToken(tokenDraft.trim()); load().catch((cause) => setError(cause instanceof Error ? cause.message : String(cause))); }}>Save</button>
+              <button type="button" className="mc-primary" onClick={() => {
+                const token = tokenDraft.trim();
+                if (token && !isHeaderSafeCredential(token)) {
+                  setError("That does not look like an operator token. Paste only the token itself, not a snippet or formatted text.");
+                  return;
+                }
+                setError("");
+                setOperatorToken(token);
+                load().catch((cause) => setError(cause instanceof Error ? cause.message : String(cause)));
+              }}>Save</button>
             </div>
             <section className="mc-more" aria-label="More">
               <h3>More</h3>

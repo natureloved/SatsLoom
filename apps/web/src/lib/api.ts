@@ -12,8 +12,31 @@ export type ApiEnvelope<T = any> = {
   executed?: boolean;
 };
 
+/** Header values must be Latin-1; credentials should be printable ASCII with no spaces. */
+export function isHeaderSafeCredential(value: string): boolean {
+  return /^[\x21-\x7E]+$/.test(value);
+}
+
+function assertHeaderSafe(headers: Headers) {
+  headers.forEach((value, name) => {
+    for (let i = 0; i < value.length; i++) {
+      const code = value.charCodeAt(i);
+      if (code > 0xff || code === 0x0d || code === 0x0a) {
+        throw new Error(`The ${name} value contains characters that cannot be sent. Paste only the credential itself, not a snippet.`);
+      }
+    }
+  });
+}
+
 export async function apiFetch<T = any>(path: string, init?: RequestInit): Promise<ApiEnvelope<T>> {
-  const headers = new Headers(init?.headers);
+  let headers: Headers;
+  try {
+    headers = new Headers(init?.headers);
+    assertHeaderSafe(headers);
+  } catch (error) {
+    if (error instanceof Error && error.message.includes("cannot be sent")) throw error;
+    throw new Error("A request header contains characters that cannot be sent. Paste only the credential itself, not a snippet.");
+  }
   if (init?.body != null && !headers.has("content-type")) headers.set("content-type", "application/json");
   const response = await fetch(`${apiBase()}${path}`, { ...init, headers });
   const text = await response.text();
@@ -49,8 +72,9 @@ export function operatorToken(): string {
 }
 
 export function setOperatorToken(token: string) {
+  const trimmed = token.trim();
   try {
-    if (token) sessionStorage.setItem(OPERATOR_KEY, token);
+    if (trimmed && isHeaderSafeCredential(trimmed)) sessionStorage.setItem(OPERATOR_KEY, trimmed);
     else sessionStorage.removeItem(OPERATOR_KEY);
   } catch {
     // sessionStorage can be blocked; the in-memory field still applies to this submit.
@@ -58,6 +82,6 @@ export function setOperatorToken(token: string) {
 }
 
 export function operatorHeaders(): Record<string, string> {
-  const token = operatorToken();
-  return token ? { authorization: `Bearer ${token}` } : {};
+  const token = operatorToken().trim();
+  return token && isHeaderSafeCredential(token) ? { authorization: `Bearer ${token}` } : {};
 }

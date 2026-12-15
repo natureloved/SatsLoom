@@ -30,6 +30,23 @@ export type InvoiceStatusResponse = {
   };
 };
 
+const STORE_KEY_PATTERN = /^sl_(?:test|live)_[A-Za-z0-9_-]{8,128}$/;
+
+function assertStoreKey(apiKey: string) {
+  if (apiKey && !STORE_KEY_PATTERN.test(apiKey.trim())) {
+    throw new Error("SatsLoom store key must start with sl_test_ or sl_live_. Paste only the key itself, not a script snippet.");
+  }
+}
+
+function assertHeaderSafeCredential(value: string, label: string) {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code > 0xff || code === 0x0d || code === 0x0a) {
+      throw new Error(`${label} contains characters that cannot be sent in a header.`);
+    }
+  }
+}
+
 export class SatsLoomMerchantClient {
   /** Pass an API origin for server-side use; browsers default to their own origin. */
   constructor(
@@ -43,12 +60,14 @@ export class SatsLoomMerchantClient {
   }
 
   async createCheckout(input: SatsLoomCheckoutInput): Promise<SatsLoomCheckoutSession> {
+    assertStoreKey(this.apiKey);
+    const apiKey = this.apiKey.trim();
     const response = await fetch(`${this.normalizedBase}/api/checkout/session`, {
       method: "POST",
       headers: {
         "content-type": "application/json",
         "idempotency-key": `checkout:${input.orderId.replace(/[^A-Za-z0-9._:-]/g, "_").slice(0, 150)}`,
-        ...(this.apiKey ? { authorization: `Bearer ${this.apiKey}` } : {}),
+        ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}),
       },
       body: JSON.stringify({ ...input, amountSats: input.amountSats.toString() }),
     });
@@ -90,7 +109,15 @@ export class SatsLoomMerchantClient {
       throw new Error("The SatsLoom demo receipt is restricted to the configured API origin and will not be sent to another host");
     }
 
-    const firstAttempt = await fetch(resourceUrl.href, init);
+    let requestHeaders: Headers;
+    try {
+      requestHeaders = new Headers(init?.headers);
+      requestHeaders.forEach((value, name) => assertHeaderSafeCredential(value, `The ${name} header`));
+    } catch (error) {
+      if (error instanceof Error && error.message.includes("cannot be sent")) throw error;
+      throw new Error("A request header contains characters that cannot be sent.");
+    }
+    const firstAttempt = await fetch(resourceUrl.href, { ...init, headers: requestHeaders });
     if (firstAttempt.status !== 402) return firstAttempt;
 
     const challenge = firstAttempt.headers.get("www-authenticate") ?? "";
@@ -111,8 +138,9 @@ export class SatsLoomMerchantClient {
       throw new Error(`Failed to obtain a signed simulation receipt for x402 demo invoice ${invoiceId}`);
     }
 
+    assertHeaderSafeCredential(proofToken, "The authorization header");
     // Replay only to the same configured host with a signed demo receipt—not payment proof.
-    const headers = new Headers(init?.headers);
+    const headers = new Headers(requestHeaders);
     headers.set("Authorization", proofToken);
     return fetch(resourceUrl.href, { ...init, headers });
   }

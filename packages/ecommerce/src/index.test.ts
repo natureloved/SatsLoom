@@ -37,10 +37,26 @@ describe("SatsLoomMerchantClient checkout links", () => {
       data: { checkoutSessionId: "session-1", invoiceId: "invoice-1", paymentUrl: "/#checkout/invoice-1" },
     }), { status: 200, headers: { "content-type": "application/json" } }));
     vi.stubGlobal("fetch", fetchMock);
-    const client = new SatsLoomMerchantClient("https://api.example", "https://checkout.example", "sl_live_example");
+    const client = new SatsLoomMerchantClient("https://api.example", "https://checkout.example", "sl_live_example_key");
     await client.createCheckout({ orderId: "order-002", amountSats: 500 });
     const headers = fetchMock.mock.calls[0][1].headers as Record<string, string>;
-    expect(headers.authorization).toBe("Bearer sl_live_example");
+    expect(headers.authorization).toBe("Bearer sl_live_example_key");
+  });
+});
+
+describe("SatsLoomMerchantClient store key validation", () => {
+  it.each([
+    '<script src="https://your-satsloom-site/pay.js" data-key="sl_live_…"></script>',
+    "₦1,500",
+    "sl_live_😀😀😀😀",
+  ])("rejects an invalid store key before fetching: %s", async (apiKey) => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const client = new SatsLoomMerchantClient("https://api.example", "https://checkout.example", apiKey);
+
+    await expect(client.createCheckout({ orderId: "order-invalid", amountSats: 500 }))
+      .rejects.toThrow("Paste only the key itself");
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });
 
