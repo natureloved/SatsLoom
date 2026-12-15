@@ -66,3 +66,30 @@ test("console banner names the mode truthfully in both positions", async ({ page
   await expect(page.getByText(/Test mode is on — practice payments only/)).toBeVisible();
   await expect(page.getByText(/Nothing settles on Tachi signet/)).toBeVisible();
 });
+
+test("Xverse is the only connected wallet offered", async ({ page }) => {
+  // Landing demo card: Connect Xverse, and no UniSat anywhere — UniSat
+  // cannot be switched to Tachi signet, so it is not offered at all.
+  await page.goto("/");
+  await expect(page.getByRole("link", { name: "Connect Xverse" })).toBeVisible();
+  await expect(page.getByText(/unisat/i)).toHaveCount(0);
+
+  // Live checkout: Pay with Xverse is the wallet path; no UniSat copy.
+  const settings = await page.request.post("/api/store/settings", { data: { sandbox: false } });
+  expect(settings.ok()).toBeTruthy();
+  const created = await page.request.post("/api/invoices", {
+    data: { amountSats: 5000, memo: "E2E Xverse-only invoice" },
+  });
+  expect(created.ok()).toBeTruthy();
+  const { data } = await created.json();
+  // The wallet button only renders when the store is on the demo vault
+  // (custody "server"); the e2e fixture has no Tachi daemon to create
+  // one, so stub that one read, as receipt.spec.ts stubs its invoice.
+  await page.route("**/api/tachi/merchant-vault", (route) =>
+    route.fulfill({ json: { data: { custody: "server" } } }),
+  );
+  await page.goto(data.checkoutUrl);
+  await expect(page.getByRole("button", { name: "Pay with Xverse" })).toBeVisible();
+  await expect(page.getByText("Send exactly 5,000 sats.")).toBeVisible();
+  await expect(page.getByText(/unisat/i)).toHaveCount(0);
+});

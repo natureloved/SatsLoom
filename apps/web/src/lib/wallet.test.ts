@@ -1,10 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   buildDepositRecipients,
-  connectUniSat,
   detectWallets,
   isSignetAddress,
-  payWithUniSat,
   pickPaymentAddress,
   signetTxUrl,
   switchXverseToTachiSignet,
@@ -17,15 +15,19 @@ const P2WPKH = "tb1qtxgzt8ss0dgud8558v0tq08qdgk8xmfwczxrfe";
 const MAINNET = "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq";
 
 describe("detectWallets", () => {
-  it("finds Xverse and UniSat when injected", () => {
+  it("finds Xverse when injected", () => {
     expect(
-      detectWallets({ XverseProviders: { BitcoinProvider: {} }, unisat: {} }),
-    ).toEqual({ xverse: true, unisat: true });
+      detectWallets({ XverseProviders: { BitcoinProvider: {} } }),
+    ).toEqual({ xverse: true });
   });
 
-  it("finds neither when nothing is injected", () => {
-    expect(detectWallets({})).toEqual({ xverse: false, unisat: false });
-    expect(detectWallets(undefined)).toEqual({ xverse: false, unisat: false });
+  it("ignores a UniSat-only browser: Xverse is the only wallet offered", () => {
+    expect(detectWallets({ unisat: {} })).toEqual({ xverse: false });
+  });
+
+  it("finds nothing when nothing is injected", () => {
+    expect(detectWallets({})).toEqual({ xverse: false });
+    expect(detectWallets(undefined)).toEqual({ xverse: false });
   });
 });
 
@@ -88,36 +90,18 @@ describe("walletErrorMessage", () => {
   it("passes real errors through", () => {
     expect(walletErrorMessage(new Error("boom"))).toBe("boom");
   });
+
+  it("names Xverse only when no wallet is found", () => {
+    expect(walletErrorMessage(new Error("provider not found"))).toBe(
+      "No wallet was found. Install Xverse and try again.",
+    );
+  });
 });
 
-describe("UniSat flow (mocked provider)", () => {
-  const TXID = "a".repeat(64);
-
-  it("connects and pays the exact deposit", async () => {
-    const unisat = {
-      requestAccounts: vi.fn(async () => [P2WPKH]),
-      sendBitcoin: vi.fn(async () => TXID),
-    };
-    const wallet = await connectUniSat(unisat);
-    expect(wallet).toEqual({ provider: "unisat", address: P2WPKH, network: "signet" });
-    const txid = await payWithUniSat(unisat, { vaultAddress: VAULT, amountSats: 10_000 });
-    expect(txid).toBe(TXID);
-    expect(unisat.sendBitcoin).toHaveBeenCalledWith(VAULT, 10_000);
-    expect(signetTxUrl(txid)).toBe(`https://mempool.space/signet/tx/${TXID}`);
-  });
-
-  it("refuses a mainnet wallet and a missing txid", async () => {
-    const mainnet = {
-      requestAccounts: vi.fn(async () => [MAINNET]),
-      sendBitcoin: vi.fn(async () => TXID),
-    };
-    await expect(connectUniSat(mainnet)).rejects.toThrow(/Tachi signet/);
-    const noTxid = {
-      requestAccounts: vi.fn(async () => [P2WPKH]),
-      sendBitcoin: vi.fn(async () => "not-a-txid"),
-    };
-    await expect(payWithUniSat(noTxid, { vaultAddress: VAULT, amountSats: 10_000 })).rejects.toThrow(
-      "did not return a transaction id",
+describe("signetTxUrl", () => {
+  it("links a sent deposit to mempool.space signet", () => {
+    expect(signetTxUrl("a".repeat(64))).toBe(
+      `https://mempool.space/signet/tx/${"a".repeat(64)}`,
     );
   });
 });

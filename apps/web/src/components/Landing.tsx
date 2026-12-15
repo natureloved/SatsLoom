@@ -19,8 +19,9 @@ import { ThemeToggle, useTheme } from "./ThemeProvider";
  * The demo checkout card shows the real 5,000-sat demo invoice (example
  * café, $2.50, 15-minute expiry, fee 1 sat, explorer epoch 1977461).
  * The preimage chip is a truncated sample label, not a real hash.
- * "Connect Xverse" / "Connect UniSat" open the real example-store
- * checkout, where the wallet handlers live — this card takes no payment.
+ * "Connect Xverse" opens the real example-store checkout, where the
+ * wallet handlers live — this card takes no payment. Xverse is the only
+ * connected wallet offered; UniSat cannot be switched to Tachi signet.
  */
 const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
 const easeInOutCubic = (value: number) =>
@@ -306,7 +307,6 @@ export function Landing() {
             </p>
             <div className="lp-demo-actions">
               <a className="lp-cta" href="/example-store.html">Connect Xverse</a>
-              <a className="mc-secondary" href="/example-store.html">Connect UniSat</a>
             </div>
           </section>
         </div>

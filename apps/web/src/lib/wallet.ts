@@ -10,8 +10,11 @@
  * and switch to the Tachi signet network before connecting or sending.
  *
  * They can pay manually (copy address + amount, from a wallet already on
- * Tachi signet) or connect Xverse (via sats-connect) / UniSat and send the
- * exact deposit in one click. The wallet signs and broadcasts in-wallet;
+ * Tachi signet) or connect Xverse (via sats-connect) and send the exact
+ * deposit in one click. Xverse is the only connected wallet offered:
+ * UniSat has no custom-network support, so it cannot be switched to
+ * Tachi signet — its "Signet" is public Bitcoin signet, a different
+ * chain — and offering it would send payments that never credit. The wallet signs and broadcasts in-wallet;
  * the existing pay-vault watcher confirms the deposit and the API
  * registers the VTXO.
  *
@@ -29,11 +32,10 @@
  *   public signet — that is what the network switch and the copy are for.
  *
  * This module is pure and dependency-free so it can be unit-tested in
- * node: wallet SDK calls (sats-connect) live in the component, and the
- * UniSat provider is passed in as a minimal interface.
+ * node: wallet SDK calls (sats-connect) live in the component.
  */
 
-export type WalletProviderId = "xverse" | "unisat";
+export type WalletProviderId = "xverse";
 
 export type ConnectedWallet = {
   provider: WalletProviderId;
@@ -44,12 +46,10 @@ export type ConnectedWallet = {
 
 export type WalletAvailability = {
   xverse: boolean;
-  unisat: boolean;
 };
 
 export const WALLET_INSTALL_URLS: Record<WalletProviderId, string> = {
   xverse: "https://www.xverse.app/download",
-  unisat: "https://unisat.io/download",
 };
 
 /**
@@ -104,8 +104,7 @@ export function detectWallets(source: unknown): WalletAvailability {
   const w = (source ?? {}) as Record<string, unknown>;
   const xverseProviders = w.XverseProviders as Record<string, unknown> | undefined;
   const xverse = Boolean(xverseProviders?.BitcoinProvider ?? w.BitcoinProvider);
-  const unisat = Boolean(w.unisat);
-  return { xverse, unisat };
+  return { xverse };
 }
 
 /** Signet P2WPKH (tb1q…) or P2TR (tb1p…) address. */
@@ -182,39 +181,8 @@ export function walletErrorMessage(error: unknown): string {
     return "Wallet request was rejected in the wallet. Nothing was sent.";
   }
   if (/not installed|no provider|provider not found|not detected/i.test(message)) {
-    return "No wallet was found. Install Xverse or UniSat and try again.";
+    return "No wallet was found. Install Xverse and try again.";
   }
   return message || "The wallet request failed. Nothing was sent.";
 }
 
-/** Minimal UniSat provider surface used here (window.unisat). */
-export type UniSatLike = {
-  requestAccounts(): Promise<string[]>;
-  sendBitcoin(toAddress: string, satoshis: number): Promise<string>;
-};
-
-/** Connect UniSat and return its first signet payment address. */
-export async function connectUniSat(unisat: UniSatLike): Promise<ConnectedWallet> {
-  const accounts = await unisat.requestAccounts();
-  const address = accounts?.[0];
-  if (!address) throw new Error("UniSat returned no accounts.");
-  if (!isSignetAddress(address)) {
-    throw new Error(
-      "UniSat is not on a signet network (expected a tb1… address). Switch UniSat to Tachi signet — public signet payments will not credit — and reconnect.",
-    );
-  }
-  return { provider: "unisat", address, network: "signet" };
-}
-
-/** Send the exact deposit from UniSat. Returns the broadcast txid. */
-export async function payWithUniSat(
-  unisat: UniSatLike,
-  input: { vaultAddress: string; amountSats: number },
-): Promise<string> {
-  const [recipient] = buildDepositRecipients(input.vaultAddress, input.amountSats);
-  const txid = await unisat.sendBitcoin(recipient.address, recipient.amount);
-  if (typeof txid !== "string" || !/^[0-9a-f]{64}$/i.test(txid)) {
-    throw new Error("UniSat did not return a transaction id.");
-  }
-  return txid;
-}

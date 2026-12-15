@@ -15,9 +15,10 @@
  * needs the address, the amount, and a wallet ON TACHI SIGNET — the vault
  * lives on Tachi's signet chain, not public signet, and a payment from
  * public signet or mainnet lands on the wrong chain and never credits.
- * Xverse is asked to add/switch to Tachi signet via sats-connect
- * wallet_addNetwork before connecting or sending; UniSat and manual sends
- * rely on the unmissable copy warning. Keys never leave the customer's wallet;
+ * Xverse — the only connected wallet offered, since UniSat cannot be
+ * switched to Tachi signet — is asked to add/switch to Tachi signet via
+ * sats-connect wallet_addNetwork before connecting or sending; manual
+ * sends rely on the unmissable copy warning. Keys never leave the customer's wallet;
  * there is no mnemonic handling anywhere in this flow. Every transaction
  * links out: the L1 deposit to mempool.space (the Tachi explorer does not
  * index L1 Bitcoin transactions, so its link renders an empty page for them)
@@ -26,9 +27,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
   buildDepositRecipients,
-  connectUniSat,
   detectWallets,
-  payWithUniSat,
   pickPaymentAddress,
   signetTxUrl,
   switchXverseToTachiSignet,
@@ -36,7 +35,6 @@ import {
   walletErrorMessage,
   WALLET_INSTALL_URLS,
   type ConnectedWallet,
-  type UniSatLike,
   type WalletAvailability,
 } from "../lib/wallet";
 
@@ -70,7 +68,7 @@ export function PayVaultCheckout({ onPaid }: Props) {
   const [walletBusy, setWalletBusy] = useState(false);
   const [walletError, setWalletError] = useState("");
   const [sentTxid, setSentTxid] = useState<string | null>(null);
-  const [availability, setAvailability] = useState<WalletAvailability>({ xverse: false, unisat: false });
+  const [availability, setAvailability] = useState<WalletAvailability>({ xverse: false });
   const notifiedRef = useRef<string | null>(null);
 
   // Detect installed wallets once, on mount.
@@ -143,12 +141,12 @@ export function PayVaultCheckout({ onPaid }: Props) {
     setWalletError("");
     setWalletBusy(true);
     try {
-      const satsConnect = await import("sats-connect");
+      const { request, BitcoinNetworkType, AddressPurpose } = await import("sats-connect");
       await switchXverseToTachiSignet((method, params) =>
-          satsConnect.request(method, { ...params, type: satsConnect.BitcoinNetworkType.Signet }),
+          request(method, { ...params, type: BitcoinNetworkType.Signet }),
         );
-      const response = await satsConnect.request("getAccounts", {
-        purposes: [satsConnect.AddressPurpose.Payment],
+      const response = await request("getAccounts", {
+        purposes: [AddressPurpose.Payment],
         message: "SatsLoom wants your Tachi signet payment address to pay this invoice.",
       });
       if (response.status === "error") throw new Error(response.error.message);
@@ -157,20 +155,6 @@ export function PayVaultCheckout({ onPaid }: Props) {
         throw new Error("Xverse did not return a Tachi signet address (expected tb1…). Check the wallet is on Tachi signet and reconnect.");
       }
       setWallet({ provider: "xverse", address, network: "signet" });
-    } catch (cause) {
-      setWalletError(walletErrorMessage(cause));
-    } finally {
-      setWalletBusy(false);
-    }
-  };
-
-  const connectUniSatWallet = async () => {
-    setWalletError("");
-    setWalletBusy(true);
-    try {
-      const unisat = (window as unknown as { unisat?: UniSatLike }).unisat;
-      if (!unisat) throw new Error("UniSat is not installed.");
-      setWallet(await connectUniSat(unisat));
     } catch (cause) {
       setWalletError(walletErrorMessage(cause));
     } finally {
@@ -188,22 +172,15 @@ export function PayVaultCheckout({ onPaid }: Props) {
     setWalletBusy(true);
     try {
       const amountSats = Number(payment.amountSats);
-      let txid: string;
-      if (wallet.provider === "xverse") {
-        const satsConnect = await import("sats-connect");
-        await switchXverseToTachiSignet((method, params) =>
-          satsConnect.request(method, { ...params, type: satsConnect.BitcoinNetworkType.Signet }),
-        );
-        const response = await satsConnect.request("sendTransfer", {
-          recipients: buildDepositRecipients(payment.vaultAddress, amountSats),
-        });
-        if (response.status === "error") throw new Error(response.error.message);
-        txid = response.result.txid;
-      } else {
-        const unisat = (window as unknown as { unisat?: UniSatLike }).unisat;
-        if (!unisat) throw new Error("UniSat is not installed.");
-        txid = await payWithUniSat(unisat, { vaultAddress: payment.vaultAddress, amountSats });
-      }
+      const { request, BitcoinNetworkType, AddressPurpose } = await import("sats-connect");
+      await switchXverseToTachiSignet((method, params) =>
+        request(method, { ...params, type: BitcoinNetworkType.Signet }),
+      );
+      const response = await request("sendTransfer", {
+        recipients: buildDepositRecipients(payment.vaultAddress, amountSats),
+      });
+      if (response.status === "error") throw new Error(response.error.message);
+      const txid = response.result.txid;
       setSentTxid(txid);
     } catch (cause) {
       setWalletError(walletErrorMessage(cause));
@@ -330,7 +307,7 @@ export function PayVaultCheckout({ onPaid }: Props) {
           {payment.status === "watching" && (
             <div style={{ marginTop: 12 }}>
               <div>
-                <b>Pay from your wallet</b> — one click; keys stay in your wallet. Xverse will be asked to switch to Tachi signet first; UniSat must already be on Tachi signet.
+                <b>Pay from your wallet</b> — one click; keys stay in your wallet. Xverse will be asked to switch to Tachi signet first.
               </div>
               <div className="live-error" role="note" style={{ marginTop: 8 }}>{TACHI_SIGNET_WARNING}</div>
               {!wallet ? (
@@ -341,13 +318,6 @@ export function PayVaultCheckout({ onPaid }: Props) {
                     </button>
                   ) : (
                     <a href={WALLET_INSTALL_URLS.xverse} target="_blank" rel="noreferrer">Install Xverse ↗</a>
-                  )}
-                  {availability.unisat ? (
-                    <button type="button" className="live-go" disabled={walletBusy} onClick={() => { void connectUniSatWallet(); }}>
-                      {walletBusy ? "Connecting…" : "Connect UniSat"}
-                    </button>
-                  ) : (
-                    <a href={WALLET_INSTALL_URLS.unisat} target="_blank" rel="noreferrer">Install UniSat ↗</a>
                   )}
                 </div>
               ) : (
@@ -363,7 +333,7 @@ export function PayVaultCheckout({ onPaid }: Props) {
                   </button>
                 </div>
               )}
-              {!availability.xverse && !availability.unisat && (
+              {!availability.xverse && (
                 <div style={{ marginTop: 8 }}>
                   No wallet detected. Install Xverse (SatsLoom will ask it to switch to Tachi signet), then reload — or pay manually from a wallet already on Tachi signet using the address above. Public signet will not credit.
                 </div>

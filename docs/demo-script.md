@@ -18,7 +18,7 @@ Set `SATSLOOM_STORE_NAME="Acme Coffee"` before starting the API.
 ## 2. Customer pays (2 minutes)
 
 1. Open the checkout link. It shows Acme Coffee, 2,100 sats, Drip coffee, a countdown, a QR, and **Pay**.
-2. **Pay** asks Xverse or UniSat to send exactly 2,100 sats, or shows the address in the QR if no wallet is installed.
+2. **Pay with Xverse** asks Xverse (switched to Tachi signet) to send exactly 2,100 sats, or shows the address in the QR if Xverse is not installed.
 3. **Pay instantly** uses the store's funded signet vault. The page changes to **Paid** when the transfer commits. Payment details holds the explorer link.
 
 ## 3. Merchant sees it settled (45 seconds)

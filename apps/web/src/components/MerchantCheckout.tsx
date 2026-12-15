@@ -9,12 +9,9 @@ import { CountdownRing } from "./motifs";
 import { ReceiptVaultMotion } from "./ReceiptVaultMotion";
 import {
   buildDepositRecipients,
-  connectUniSat,
   detectWallets,
-  payWithUniSat,
   switchXverseToTachiSignet,
   walletErrorMessage,
-  type UniSatLike,
 } from "../lib/wallet";
 
 type InvoiceView = {
@@ -157,23 +154,18 @@ export function MerchantCheckout() {
       if (!payAddress) throw new Error("No payment address yet.");
       const wallets = detectWallets(window);
       const amountSats = Number(invoice.amountSats);
-      // Xverse first: it can be asked to add/switch to Tachi signet, so the
-      // deposit cannot silently land on public signet. UniSat has no
-      // switch API here.
+      // Xverse only: it can be asked to add/switch to Tachi signet, so the
+      // deposit cannot silently land on public signet. No other wallet is
+      // offered — UniSat cannot be switched to Tachi signet at all.
       if (wallets.xverse) {
-        const satsConnect = await import("sats-connect");
+        const { request, BitcoinNetworkType } = await import("sats-connect");
         await switchXverseToTachiSignet((method, params) =>
-          satsConnect.request(method, { ...params, type: satsConnect.BitcoinNetworkType.Signet }),
+          request(method, { ...params, type: BitcoinNetworkType.Signet }),
         );
-        const response = await satsConnect.request("sendTransfer", {
+        const response = await request("sendTransfer", {
           recipients: buildDepositRecipients(payAddress, amountSats),
         });
         if (response.status === "error") throw new Error(response.error.message);
-      } else if (wallets.unisat) {
-        const unisat = (window as unknown as { unisat?: UniSatLike }).unisat;
-        if (!unisat) throw new Error("UniSat is not installed.");
-        await connectUniSat(unisat);
-        await payWithUniSat(unisat, { vaultAddress: payAddress, amountSats });
       } else {
         throw new Error("No wallet detected. Install Xverse — SatsLoom will ask it to switch to Tachi signet — or pay instantly with Tachi below.");
       }
@@ -399,7 +391,7 @@ export function MerchantCheckout() {
                 </QrCard>
                 {custody === "server" && (
                   <div className="co-choice">
-                    <button type="button" className="co-primary" disabled={busy} onClick={pay}>{busy ? "Paying…" : "Pay from my wallet"}</button>
+                    <button type="button" className="co-primary" disabled={busy} onClick={pay}>{busy ? "Paying…" : "Pay with Xverse"}</button>
                     <p>Send exactly {formatSats(invoice.amountSats)} sats.</p>
                   </div>
                 )}

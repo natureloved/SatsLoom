@@ -21,7 +21,7 @@ forcing the patched release everywhere in the tree (`npm ls axios` shows
 contains 1.22.0 and no 1.12.0). Typecheck, 232/232 tests, web build, and
 the Playwright checkout smoke all pass with the override in place.
 Remaining verification: wallet connect cannot be exercised in CI, so a
-manual Xverse/UniSat connect-and-sign test on signet checkout is the last
+manual Xverse connect-and-sign test on signet checkout is the last
 step. **Removal condition:** drop the override once sats-connect ships a
 release whose own axios is patched.
 
