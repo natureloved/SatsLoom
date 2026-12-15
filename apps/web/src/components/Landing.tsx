@@ -3,8 +3,9 @@ import { Logo } from "./Logo";
 import { ThemeToggle, useTheme } from "./ThemeProvider";
 
 /**
- * Warm v5 landing (10 Dec 2026): uncrowded homepage. Only the nav (with the
- * One-bead logo), a thin 10px thread divider under it, hero + pay-it-for-real
+ * Warm v5 landing (10 Dec 2026): uncrowded homepage. Only the quiet nav
+ * (One-bead logo, plain demo-store link, circled theme toggle — header
+ * variant A, 15 Dec 2026), a thin 3px woven thread hairline under it, hero + pay-it-for-real
  * hero + pay-it-for-real checkout, two ways to pay, how it works, point of
  * sale / payment links, and a footer. The merchant console rail, vault +
  * payouts table, recent invoices and the dark lab band live in the console
@@ -28,7 +29,7 @@ export function Landing() {
       <a className="skip" href="#landing-main">Skip to content</a>
       <header className="lp-nav">
         <a className="loom-brand" href="#/">
-          <Logo size={32} />
+          <Logo size={36} />
           SatsLoom
         </a>
         <nav aria-label="Merchant console">
@@ -41,9 +42,10 @@ export function Landing() {
           <span className="lp-dot" aria-hidden="true" />
           Signet · no mainnet funds
         </span>
-        <a className="lp-cta lp-nav-cta" href="#dashboard">
+        <a className="lp-nav-demo" href="#dashboard">
           <span className="lp-cta-full">Open demo store</span>
           <span className="lp-cta-short">Demo store</span>
+          <span className="lp-nav-demo-arrow" aria-hidden="true">→</span>
         </a>
         <ThemeToggle theme={theme} onToggle={toggle} />
       </header>

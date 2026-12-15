@@ -1828,29 +1828,30 @@ html[data-theme="light"] .pos-keys button:active { background: #B9531F; color: #
    amber #F7931A = live money only; cream page / white cards; dark #17120A
    only for vault + lab panels. */
 
-/* Thin thread divider under the nav (Option 2, 10 Dec 2026): the slim
-   64px loom band is gone — the One-bead logo lives in the nav instead.
-   10px of repeating terracotta/sage dashes, no box, no background, so
-   nothing can go wrong in dark mode. Same dashes as .lp-divider below. */
+/* Thin woven thread hairline under the nav (header variant A, 15 Dec
+   2026): 3px, full-bleed — a terracotta segment, a sage segment, then a
+   pale cream line. Replaces the chunky 10px dashed band. The pale tail
+   uses --line so it re-grounds itself in dark mode. */
 .lp-thread-top {
   display: block;
-  height: 10px;
-  margin: 0 clamp(20px, 4vw, 72px);
-  border-radius: 99px;
+  height: 3px;
   background:
-    repeating-linear-gradient(90deg, #B9531F 0 26px, transparent 26px 34px, #5B8A72 34px 60px, transparent 60px 68px);
-  opacity: 0.55;
+    linear-gradient(90deg, #B9531F 0 64px, #5B8A72 64px 128px, var(--line) 128px);
 }
 
-/* Landing nav row under the band: console links, signet pill, demo store
-   button, theme toggle. */
+/* Landing nav row (header variant A, 15 Dec 2026): quiet bar. Brand
+   left; console links + signet pill on desktop; demo store as a plain
+   text link and the theme toggle in a soft bordered circle on the
+   right. No terracotta fill in the header — terracotta stays reserved
+   for the real actions below (logo tile and link arrow excepted). */
 .lp-nav {
   display: flex;
   align-items: center;
-  gap: 16px 24px;
+  gap: 12px 18px;
   flex-wrap: wrap;
-  padding: 16px clamp(20px, 4vw, 72px);
+  padding: 16px clamp(20px, 4vw, 72px) 14px;
 }
+.lp-nav .loom-brand { font-size: 1.45rem; }
 .lp-nav nav {
   display: flex;
   gap: 24px;
@@ -1862,7 +1863,39 @@ html[data-theme="light"] .pos-keys button:active { background: #B9531F; color: #
   font-size: 0.95rem;
 }
 .lp-nav nav a:hover { color: var(--ink); }
-.lp-nav .theme-toggle { margin-left: auto; }
+/* Demo store: plain semibold text link, ink with a terracotta arrow
+   (--indigo is that accent in both themes). Pushed to the right edge
+   with the toggle beside it. */
+.lp-nav-demo {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 40px;
+  padding: 8px 2px;
+  color: var(--ink);
+  font-weight: 600;
+  font-size: 0.98rem;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.lp-nav-demo-arrow { color: var(--indigo); transition: transform 150ms ease; }
+.lp-nav-demo:hover .lp-nav-demo-arrow { transform: translateX(2px); }
+/* Theme toggle: soft bordered circle, cream-white fill in light mode,
+   raised-panel fill in dark (--paper-raised / --line-strong re-ground). */
+.lp-nav .theme-toggle {
+  width: 38px;
+  height: 38px;
+  border: 1.5px solid var(--line-strong);
+  background: var(--paper-raised);
+  color: var(--ink-soft);
+}
+.lp-nav .theme-toggle svg { width: 17px; height: 17px; }
+.lp-nav .theme-toggle:hover {
+  border-color: var(--indigo);
+  background: var(--surface-2);
+  color: var(--ink);
+}
 .lp-signet-pill,
 .lp-live-pill {
   display: inline-flex;
@@ -1889,7 +1922,6 @@ html[data-theme="light"] .pos-keys button:active { background: #B9531F; color: #
   background: var(--ok);
   flex: 0 0 auto;
 }
-.lp-nav-cta { min-height: 40px; padding: 10px 18px; font-size: 0.95rem; }
 .lp-cta-short { display: none; }
 
 /* Hero: two columns on desktop, stacked on mobile. */
@@ -1992,13 +2024,21 @@ html[data-theme="light"] .pos-keys button:active { background: #B9531F; color: #
   .lp-signet-pill {
     display: none;
   }
-  .lp-nav { flex-wrap: nowrap; }
-  .lp-nav .theme-toggle { margin-left: 0; }
+  /* Quiet bar on mobile: brand left, demo link + circled toggle right,
+     one row, no wrap. Brand and link scale down so 320px still fits. */
+  .lp-nav { flex-wrap: nowrap; gap: 12px; padding: 14px 16px 12px; }
+  .lp-nav .loom-brand { font-size: 1.3rem; gap: 8px; }
+  .lp-nav .loom-logo { width: 34px; height: 34px; }
+  .lp-nav-demo { font-size: 0.95rem; }
   .lp-cta-full { display: none; }
   .lp-cta-short { display: inline; }
 }
+@media (max-width: 360px) {
+  .lp-nav .loom-brand { font-size: 1.18rem; }
+  .lp-nav .loom-logo { width: 30px; height: 30px; }
+  .lp-nav-demo { font-size: 0.9rem; }
+}
 @media (max-width: 700px) {
-  .lp-nav .lp-cta { width: auto; }
   .lp-demo-actions { flex-direction: column; align-items: stretch; }
   .lp-demo-actions .lp-cta,
   .lp-demo-actions .mc-secondary { width: 100%; }
