@@ -2171,3 +2171,139 @@ html[data-theme="light"] .pos-keys button:active { background: #B9531F; color: #
     font-size: 10px;
   }
 }
+
+/* ============ Hero motion: The thread settles (15 Dec 2026) ============ */
+/* The thread and bead are part of the settled hero design. Their final
+   geometry is reserved in normal flow, so the entrance cannot shift the
+   layout; reduced-motion and no-JS simply show this finished state. */
+.lp-h1-line {
+  display: block;
+}
+.lp-h1-word {
+  display: inline-block;
+}
+.lp-thread-settles {
+  display: block;
+  width: min(346px, 100%);
+  height: auto;
+  margin: -10px 0;
+  overflow: visible;
+}
+.lp-thread-settles-sage,
+.lp-thread-settles-terra {
+  fill: none;
+  stroke-linecap: round;
+}
+.lp-thread-settles-sage {
+  stroke: var(--sage);
+  stroke-width: 2.5;
+  opacity: 0.75;
+}
+.lp-thread-settles-terra {
+  stroke: var(--terra);
+  stroke-width: 3;
+}
+.lp-thread-settles-glow {
+  fill: var(--sage);
+  opacity: 0.12;
+}
+.lp-thread-settles-ring {
+  fill: none;
+  stroke: var(--sage);
+  stroke-width: 2;
+}
+.lp-thread-settles-bead-ring {
+  fill: none;
+  stroke: var(--sage);
+  stroke-width: 3;
+}
+.lp-thread-settles-bead-core {
+  fill: var(--paper-raised);
+  stroke: var(--line-strong);
+}
+.lp-thread-settles-bead-dot {
+  fill: var(--terra);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .lp-h1-line {
+    overflow: hidden;
+    padding-bottom: 0.08em;
+    margin-bottom: -0.08em;
+  }
+  .lp-h1-word {
+    transform: translateY(112%);
+    animation: lp-thread-rise 850ms cubic-bezier(0.2, 0.9, 0.25, 1) both;
+  }
+  .lp-h1-word-1 { animation-delay: 350ms; }
+  .lp-h1-word-2 { animation-delay: 500ms; }
+
+  .lp-copy h1 em {
+    position: relative;
+    display: inline-block;
+    z-index: 0;
+    background: none;
+  }
+  .lp-copy h1 em::after {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0.08em;
+    height: 0.28em;
+    z-index: -1;
+    background: rgba(185, 83, 31, 0.25);
+    transform: scaleX(0);
+    transform-origin: left center;
+    animation: lp-thread-highlight 800ms cubic-bezier(0.2, 0.8, 0.2, 1) 2150ms both;
+  }
+  html[data-theme="dark"] .lp-copy h1 em::after {
+    background: rgba(224, 120, 64, 0.28);
+  }
+
+  .lp-live-pill {
+    animation: lp-thread-fade-up 700ms cubic-bezier(0.2, 0.8, 0.2, 1) 200ms both;
+  }
+  .lp-copy > p {
+    animation: lp-thread-fade-up 800ms cubic-bezier(0.2, 0.8, 0.2, 1) 1150ms both;
+  }
+  .lp-actions {
+    animation: lp-thread-fade-up 800ms cubic-bezier(0.2, 0.8, 0.2, 1) 1350ms both;
+  }
+  .lp-proof {
+    animation: lp-thread-fade-up 800ms cubic-bezier(0.2, 0.8, 0.2, 1) 1500ms both;
+  }
+  .lp-hero-grid .lp-demo {
+    animation: lp-thread-fade-up 900ms cubic-bezier(0.2, 0.8, 0.2, 1) 1600ms both;
+  }
+
+  .lp-live-pill .lp-dot {
+    animation: lp-thread-dot-pulse 1800ms ease-in-out infinite;
+  }
+  .lp-hero-grid.is-thread-settled .lp-thread-settles-glow {
+    animation: lp-thread-glow-breathe 2600ms ease-in-out infinite;
+  }
+  .lp-hero-grid.is-motion-paused .lp-live-pill .lp-dot,
+  .lp-hero-grid.is-motion-paused .lp-thread-settles-glow {
+    animation-play-state: paused;
+  }
+}
+
+@keyframes lp-thread-rise {
+  to { transform: translateY(0); }
+}
+@keyframes lp-thread-fade-up {
+  from { opacity: 0; transform: translateY(14px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes lp-thread-highlight {
+  to { transform: scaleX(1); }
+}
+@keyframes lp-thread-dot-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.72; transform: scale(1.28); }
+}
+@keyframes lp-thread-glow-breathe {
+  0%, 100% { opacity: 0.08; }
+  50% { opacity: 0.17; }
+}
