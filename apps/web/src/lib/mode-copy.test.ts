@@ -7,10 +7,8 @@ import {
 } from "./mode-copy";
 
 describe("mode copy", () => {
-  it("labels live mode as live Tachi signet settlement with test coins", () => {
-    expect(LIVE_MODE_BANNER).toBe(
-      "Tachi signet — live settlement, test coins.",
-    );
+  it("labels live mode as live settlement on Tachi signet", () => {
+    expect(LIVE_MODE_BANNER).toBe("Live settlement on Tachi signet");
   });
 
   it("labels test mode as practice that settles nothing, with the way out", () => {

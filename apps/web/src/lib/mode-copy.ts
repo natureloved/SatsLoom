@@ -12,8 +12,7 @@
  * first state, yet read as if the whole product were a simulation. These
  * strings name which state the store is in and what settles where.
  */
-export const LIVE_MODE_BANNER =
-  "Tachi signet — live settlement, test coins.";
+export const LIVE_MODE_BANNER = "Live settlement on Tachi signet";
 
 export const TEST_MODE_BANNER =
   "Test mode is on — practice payments only. Nothing settles on Tachi signet. Turn it off in Settings for live signet settlement.";

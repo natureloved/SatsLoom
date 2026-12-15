@@ -57,7 +57,7 @@ test("console banner names the mode truthfully in both positions", async ({ page
   expect(off.ok()).toBeTruthy();
   await page.goto("/#dashboard");
   await expect(
-    page.getByText("Tachi signet — live settlement, test coins."),
+    page.getByText("Live settlement on Tachi signet"),
   ).toBeVisible();
 
   const on = await page.request.post("/api/store/settings", { data: { sandbox: true } });

@@ -41,7 +41,7 @@ Say each one in a sentence, then move on.
 2. **Point of sale.** From the dashboard, open Point of sale. Type an amount, add a note, charge. The QR is the checkout.
 3. **Prices.** In Settings, choose Nigerian naira or US dollars. The next invoice shows that price and the sats, and says the rate is locked. If the price feed is down, the page says the rate is a stand-in.
 4. **Payouts.** Available, waiting, and not withdrawable. Withdrawing to a `tb1…` address stays **Not sent** — say that nothing was broadcast. A 64-character public key is a Tachi transfer only when a received instant payment can cover the amount and the fee.
-5. **Test mode.** Turn it on. The banner says practice payments only and nothing settles on Tachi signet. Mark a checkout paid with the test button. Turn it off before a real payment; the banner then reads live settlement on Tachi signet with test coins.
+5. **Test mode.** Turn it on. The banner says practice payments only and nothing settles on Tachi signet. Mark a checkout paid with the test button. Turn it off before a real payment; the banner then reads "Live settlement on Tachi signet".
 6. **A website.** Open `/example-store.html`, paste a key from API keys and webhooks, and use Pay with SatsLoom. The WooCommerce plugin is `plugins/woocommerce/satsloom-gateway`.
 
 ## What not to open unless asked

@@ -122,7 +122,7 @@ Payment links (`#pay/<id>`) are a fixed price or an amount the customer types. O
 
 Payouts show what the vault key can spend, what is still waiting on a customer, and what sits on the vault address and is not withdrawn from here. A 64-character public key is sent with a real Tachi transfer when this server recorded an instant-payment outpoint that covers the amount and the daemon fee. A Bitcoin address is saved as **Not sent**: moving those coins on-chain needs a quorum signature this service does not perform, and nothing is broadcast.
 
-Test mode (Settings) marks new invoices as practice: the console banner says nothing settles on Tachi signet, and checkout offers **Mark as paid (test)** instead of starting a Tachi payment. With test mode off, the banner reads "Tachi signet — live settlement, test coins." API keys created in test mode start with `sl_test_` and only work while test mode is on. Live keys start with `sl_live_`.
+Test mode (Settings) marks new invoices as practice: the console banner says nothing settles on Tachi signet, and checkout offers **Mark as paid (test)** instead of starting a Tachi payment. With test mode off, the banner reads "Live settlement on Tachi signet". API keys created in test mode start with `sl_test_` and only work while test mode is on. Live keys start with `sl_live_`.
 
 Any site can paste `pay.js` (see `/example-store.html`). WooCommerce is `plugins/woocommerce/satsloom-gateway`. Request and webhook details are in [docs/api.md](docs/api.md).
 
