@@ -1127,7 +1127,7 @@ label.mc-check,
   display: grid;
   justify-items: center;
   gap: 8px;
-  padding: 28px 12px 18px;
+  padding: 18px 12px;
   text-align: center;
 }
 
@@ -1135,27 +1135,6 @@ label.mc-check,
   margin: 0;
   color: var(--ink-soft);
 }
-
-.thread-empty {
-  width: 148px;
-  height: auto;
-}
-
-.te-warp,
-.te-weft,
-.te-over {
-  fill: none;
-  stroke-linecap: round;
-}
-
-.te-warp { stroke: #2B1F6B; stroke-width: 1.6; }
-.te-dim { stroke: rgba(43, 31, 107, 0.35); }
-.te-weft { stroke: #F7931A; stroke-width: 2.2; }
-.te-over { stroke: #F4EFE6; stroke-width: 2.4; }
-
-html[data-theme="dark"] .te-warp { stroke: #F6F1E7; }
-html[data-theme="dark"] .te-dim { stroke: rgba(246, 241, 231, 0.35); }
-html[data-theme="dark"] .te-over { stroke: #17120A; }
 
 /* Checkout and payment links */
 
@@ -1793,8 +1772,6 @@ html[data-theme="light"] .weave-wait {
   background: repeating-linear-gradient(#B9531F 0 3px, transparent 3px 5px);
 }
 html[data-theme="light"] .pay-new { background: #F5ECE0; color: #B9531F; }
-html[data-theme="light"] .te-warp { stroke: #B9531F; }
-html[data-theme="light"] .te-dim { stroke: rgba(185, 83, 31, 0.35); }
 html[data-theme="light"] .co-card::before {
   background:
     repeating-linear-gradient(90deg, #B9531F 0 2px, transparent 2px 7px),

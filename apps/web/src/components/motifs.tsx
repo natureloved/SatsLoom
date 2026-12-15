@@ -21,24 +21,9 @@ export function WovenStrands() {
   );
 }
 
-export function ThreadEmpty() {
-  return (
-    <svg className="thread-empty" viewBox="0 0 180 76" aria-hidden="true">
-      <path className="te-warp" d="M8 30 H172" />
-      <path className="te-warp te-dim" d="M8 46 H172" />
-      <path className="te-weft" d="M46 14 V62" />
-      <path className="te-weft" d="M90 14 V62" />
-      <path className="te-weft" d="M134 14 V62" />
-      <path className="te-over" d="M46 30 V46" />
-      <path className="te-over" d="M134 30 V46" />
-    </svg>
-  );
-}
-
 export function EmptyNote({ children }: { children: React.ReactNode }) {
   return (
     <div className="loom-empty">
-      <ThreadEmpty />
       <p>{children}</p>
     </div>
   );
