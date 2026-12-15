@@ -1271,6 +1271,10 @@ label.mc-check,
 .co-card {
   width: min(420px, 100%);
   display: grid;
+  /* One shrinkable column: an unbreakable reference hash used to widen
+     the implicit track past the card, shoving the whole receipt right
+     and overflowing the edge (15 Dec 2026 screenshot). */
+  grid-template-columns: minmax(0, 1fr);
   justify-items: center;
   gap: 14px;
   text-align: center;
@@ -1297,9 +1301,15 @@ label.mc-check,
   pointer-events: none;
 }
 
+.co-card > * {
+  min-width: 0;
+  max-width: 100%;
+}
+
 .co-brandline {
   display: flex;
   align-items: center;
+  justify-content: center;
   gap: 8px;
 }
 
@@ -1310,8 +1320,14 @@ label.mc-check,
 
 .co-amount {
   margin: 0;
+  display: flex;
+  align-items: baseline;
+  justify-content: center;
+  gap: 0.32em;
+  max-width: 100%;
+  white-space: nowrap;
   font-family: "Fraunces", Georgia, serif;
-  font-size: clamp(2.7rem, 12vw, 3.6rem);
+  font-size: clamp(2.5rem, 11vw, 3.5rem);
   font-weight: 600;
   letter-spacing: -0.02em;
   line-height: 1;
@@ -1331,6 +1347,11 @@ label.mc-check,
 .co-sats {
   margin: -6px 0 0;
   font-variant-numeric: tabular-nums;
+}
+
+.co-memo {
+  max-width: 34ch;
+  overflow-wrap: anywhere;
 }
 
 .co-memo,
@@ -1610,14 +1631,65 @@ html[data-theme="dark"] .co-secondary:hover { border-color: #E07840; }
   font-size: 0.92rem;
 }
 
+/* Paid receipt arrangement (15 Dec 2026): centred composition — knot
+   medallion, Paid heading, amount hero, memo — then payment details as
+   label/value rows below a hairline, same family as the invoice detail
+   rows and the woven-frame QrCard. Sage carries the settled state; the
+   knot thread is sage, not amber (amber is live money only). */
 .co-receipt {
+  width: 100%;
   display: grid;
   justify-items: center;
-  gap: 8px;
+  gap: 10px;
+  text-align: center;
+}
+
+.co-receipt h2 {
+  margin: 2px 0 0;
+}
+
+.co-knot-wrap {
+  position: relative;
+  padding: 12px;
+  border-radius: 24px;
+  background:
+    repeating-linear-gradient(90deg, #5B8A72 0 2px, transparent 2px 7px),
+    repeating-linear-gradient(#5B8A72 0 2px, transparent 2px 8px),
+    #EEF3EC;
+}
+
+html[data-theme="dark"] .co-knot-wrap {
+  background:
+    repeating-linear-gradient(90deg, #5B8A72 0 2px, transparent 2px 7px),
+    repeating-linear-gradient(#5B8A72 0 2px, transparent 2px 8px),
+    #123528;
+}
+
+/* One bead straddling the top edge, like the QrCard frame mark. */
+.co-knot-wrap::after {
+  content: "";
+  position: absolute;
+  top: -7px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: radial-gradient(circle, #FBF6EF 0 3px, #5B8A72 3.5px);
+}
+
+.co-knot-tile {
+  display: grid;
+  place-items: center;
+  padding: 10px 16px;
+  border-radius: 16px;
+  background: var(--paper-raised);
 }
 
 .knot {
-  width: min(220px, 70%);
+  display: block;
+  width: 104px;
+  max-width: 100%;
   height: auto;
 }
 
@@ -1629,13 +1701,64 @@ html[data-theme="dark"] .co-secondary:hover { border-color: #E07840; }
   stroke-dashoffset: 0;
 }
 
-.knot-a { stroke: #2B1F6B; stroke-width: 6; }
+.knot-a { stroke: var(--sage); stroke-width: 8; }
 .knot-b,
-.knot-over { stroke: #F7931A; stroke-width: 6; }
-.knot-tail { stroke: #2B1F6B; stroke-width: 4; }
+.knot-over { stroke: var(--sage); stroke-width: 8; }
+.knot-tail { stroke: var(--ink-soft); stroke-width: 5; }
 
-html[data-theme="dark"] .knot-a,
-html[data-theme="dark"] .knot-tail { stroke: #F6F1E7; }
+.co-return-note {
+  color: var(--ink-soft);
+  font-size: 0.95rem;
+}
+
+.co-receipt .co-return {
+  width: 100%;
+  margin-top: 4px;
+}
+
+.co-details {
+  width: 100%;
+  text-align: left;
+  border-top: 1px solid var(--line);
+  padding-top: 16px;
+}
+
+.co-details-title {
+  margin: 0 0 2px;
+  font-size: 1.02rem;
+}
+
+.co-details-fold {
+  margin-top: 2px;
+}
+
+.co-details a,
+.co-details-fold a {
+  color: var(--indigo);
+  font-weight: 600;
+  text-underline-offset: 3px;
+}
+
+.co-rows .inv-row {
+  grid-template-columns: 96px minmax(0, 1fr);
+}
+
+.co-rows dd {
+  overflow-wrap: anywhere;
+}
+
+.co-rows .inv-ref code {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.co-rows .inv-ref a {
+  flex: none;
+}
+
+@media (max-width: 420px) {
+  .co-rows .inv-row { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+}
 
 .co-receipt.is-on .knot-thread {
   stroke-dashoffset: 240;
@@ -2097,8 +2220,6 @@ html[data-theme="dark"] .qr-loom {
     #2E2113;
 }
 html[data-theme="light"] .co-secondary:hover { border-color: #B9531F; }
-html[data-theme="light"] .knot-a,
-html[data-theme="light"] .knot-tail { stroke: #B9531F; }
 html[data-theme="light"] .pos-keys button:active { background: #B9531F; color: #FFFFFF; }
 
 /* ============ WARM v5 (10 Dec 2026) ============ */

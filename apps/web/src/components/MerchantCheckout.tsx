@@ -44,6 +44,7 @@ export function MerchantCheckout() {
   const [address, setAddress] = useState("");
   const [redirectLeft, setRedirectLeft] = useState<number | null>(null);
   const [custody, setCustody] = useState<string>("");
+  const [copiedKey, setCopiedKey] = useState("");
   const token = route?.token ?? "";
 
   const load = async () => {
@@ -238,6 +239,77 @@ export function MerchantCheckout() {
       </span>
     </>
   );
+  const copyValue = (key: string, value: string) => {
+    navigator.clipboard?.writeText(value)?.catch(() => {});
+    setCopiedKey(key);
+    window.setTimeout(() => setCopiedKey(""), 1800);
+  };
+  // Amount hero + memo, shared by the unpaid checkout and the paid
+  // receipt so both states read as one family. The unit sits inline
+  // with the number and the block can never push past the card edge.
+  const fiat = invoice?.pricing && invoice.pricing.currency !== "sats" ? invoice.pricing : null;
+  const amountBlock = invoice && (
+    <>
+      {fiat && <p className="co-amount">{formatFiat(fiat.currency, fiat.amount)}</p>}
+      <p className={fiat ? "co-sats" : "co-amount"}>
+        {formatSats(invoice.amountSats)} <span>sats</span>
+      </p>
+      {fiat && (
+        <p className="co-memo">{fiat.fallback ? (fiat.note || "Price feed was down. This stand-in rate is locked.") : "Rate locked for this payment."}</p>
+      )}
+      {invoice.memo && <p className="co-memo">{invoice.memo}</p>}
+    </>
+  );
+  // Payment details as label/value rows, same arrangement as the invoice
+  // detail (inv-* rows): the reference hash truncates in its chip with
+  // Copy + View beside it instead of overflowing the card.
+  const hasDetails = Boolean(
+    invoice && (invoice.orderId || address || invoice.settlement?.txid || invoice.settlement?.explorerUrl || invoice.settlement?.bitcoinExplorerUrl),
+  );
+  const detailsRows = invoice && (
+    <dl className="inv-rows co-rows">
+      {invoice.orderId && (
+        <div className="inv-row"><dt>Order</dt><dd>{invoice.orderId}</dd></div>
+      )}
+      {address && (
+        <div className="inv-row">
+          <dt>Address</dt>
+          <dd className="inv-ref">
+            <code title={address}>{address}</code>
+            <button type="button" className="inv-copy" onClick={() => copyValue("address", address)}>
+              {copiedKey === "address" ? "Copied" : "Copy"}
+            </button>
+          </dd>
+        </div>
+      )}
+      {invoice.settlement?.txid && (
+        <div className="inv-row">
+          <dt>Reference</dt>
+          <dd className="inv-ref">
+            <code title={invoice.settlement.txid}>{invoice.settlement.txid}</code>
+            <button type="button" className="inv-copy" onClick={() => copyValue("reference", invoice.settlement!.txid!)}>
+              {copiedKey === "reference" ? "Copied" : "Copy"}
+            </button>
+            {invoice.settlement.explorerUrl && (
+              <a href={invoice.settlement.explorerUrl} target="_blank" rel="noreferrer" aria-label="View on Tachi explorer">View ↗</a>
+            )}
+          </dd>
+        </div>
+      )}
+      {!invoice.settlement?.txid && invoice.settlement?.explorerUrl && (
+        <div className="inv-row">
+          <dt>Tachi</dt>
+          <dd><a href={invoice.settlement.explorerUrl} target="_blank" rel="noreferrer">View on Tachi ↗</a></dd>
+        </div>
+      )}
+      {invoice.settlement?.bitcoinExplorerUrl && (
+        <div className="inv-row">
+          <dt>Bitcoin</dt>
+          <dd><a href={invoice.settlement.bitcoinExplorerUrl} target="_blank" rel="noreferrer">View on Bitcoin ↗</a></dd>
+        </div>
+      )}
+    </dl>
+  );
 
   return (
     <div className="loom co-page">
@@ -252,21 +324,20 @@ export function MerchantCheckout() {
             {invoice.sandbox
               ? <p className="co-test">{TEST_PAYMENT_NOTE}</p>
               : !done && <p className="co-live-pill"><i aria-hidden="true" />Live · Tachi signet</p>}
-            {invoice.pricing && invoice.pricing.currency !== "sats" && (
-              <p className="co-amount">{formatFiat(invoice.pricing.currency, invoice.pricing.amount)}</p>
-            )}
-            <p className={invoice.pricing && invoice.pricing.currency !== "sats" ? "co-sats" : "co-amount"}>
-              {formatSats(invoice.amountSats)} <span>sats</span>
-            </p>
-            {invoice.pricing && invoice.pricing.currency !== "sats" && (
-              <p className="co-memo">{invoice.pricing.fallback ? (invoice.pricing.note || "Price feed was down. This stand-in rate is locked.") : "Rate locked for this payment."}</p>
-            )}
-            {invoice.memo && <p className="co-memo">{invoice.memo}</p>}
+            {!done && amountBlock}
             {done ? (
               <section className={pendingSeen.current ? "co-receipt is-on" : "co-receipt"}>
-                <SettledKnot />
+                <div className="co-knot-wrap" aria-hidden="true">
+                  <div className="co-knot-tile"><SettledKnot /></div>
+                </div>
                 <h2>{label}</h2>
-                {invoice.redirectUrl && redirectLeft !== null && <p>Returning to the store in {redirectLeft}s.</p>}
+                {amountBlock}
+                {invoice.redirectUrl && (
+                  <>
+                    {redirectLeft !== null && <p className="co-return-note">Returning to the store in {redirectLeft}s.</p>}
+                    <a className="co-primary co-return" href={invoice.redirectUrl}>Return to store</a>
+                  </>
+                )}
               </section>
             ) : invoice.sandbox ? (
               <>
@@ -308,14 +379,17 @@ export function MerchantCheckout() {
               </>
             )}
             {payError && <p className="co-error" role="alert">{payError}</p>}
-            <details className="mc-details">
-              <summary>Payment details</summary>
-              {invoice.orderId && <p>Order {invoice.orderId}</p>}
-              {address && <p><code>{address}</code></p>}
-              {invoice.settlement?.explorerUrl && <p><a href={invoice.settlement.explorerUrl} target="_blank" rel="noreferrer">View on Tachi</a></p>}
-              {invoice.settlement?.bitcoinExplorerUrl && <p><a href={invoice.settlement.bitcoinExplorerUrl} target="_blank" rel="noreferrer">View on Bitcoin</a></p>}
-              {invoice.settlement?.txid && <p>Reference {invoice.settlement.txid}</p>}
-            </details>
+            {hasDetails && (done ? (
+              <section className="co-details" aria-label="Payment details">
+                <h3 className="co-details-title">Payment details</h3>
+                {detailsRows}
+              </section>
+            ) : (
+              <details className="mc-details co-details-fold">
+                <summary>Payment details</summary>
+                {detailsRows}
+              </details>
+            ))}
           </>
         )}
       </main>
