@@ -62,8 +62,11 @@ export type CommerceDeps = {
   redeliverWebhook: (id: string) => Promise<unknown | null>;
   publicWebhookLogs: () => unknown[];
   hasInvalidIdempotencyKey: (request: any) => boolean;
-  cachedIdempotentResponse: (scope: string, request: any) => { response?: unknown; conflict: boolean };
-  rememberIdempotentResponse: (scope: string, request: any, response: unknown) => void;
+  withIdempotency: (
+    scope: string,
+    request: any,
+    produce: () => Promise<{ status: number; body: unknown; remember?: boolean }>,
+  ) => Promise<{ status: number; body: unknown; remember?: boolean }>;
 };
 
 function currencyOf(value: unknown): StoreCurrency | null {
@@ -248,20 +251,17 @@ export function registerCommerceRoutes(app: FastifyInstance, deps: CommerceDeps)
     if (deps.hasInvalidIdempotencyKey(request)) {
       return reply.code(400).send(deps.envelope(request.id, null, { error: "Idempotency-Key must be 8-200 safe characters" }));
     }
-    const cached = deps.cachedIdempotentResponse("pay.button", request);
-    if (cached.conflict) return reply.code(409).send(deps.envelope(request.id, null, { error: "Idempotency-Key was already used with a different request body" }));
-    if (cached.response) return { ...(cached.response as Record<string, unknown>), requestId: request.id };
-
+    const outcome = await deps.withIdempotency("pay.button", request, async () => {
     if (request.body?.currency !== undefined && currencyOf(request.body.currency) === null) {
-      return reply.code(400).send(deps.envelope(request.id, null, { error: "currency must be sats, USD, or NGN" }));
+      return { status: 400, remember: false, body: deps.envelope(request.id, null, { error: "currency must be sats, USD, or NGN" }) };
     }
     const currency = currencyOf(request.body?.currency) ?? "sats";
     const description = deps.optionalText(request.body?.description ?? request.body?.memo, 200);
-    if (description === null) return reply.code(400).send(deps.envelope(request.id, null, { error: "description must be plain text" }));
+    if (description === null) return { status: 400, remember: false, body: deps.envelope(request.id, null, { error: "description must be plain text" }) };
     const redirectUrl = deps.optionalRedirect(request.body?.redirectUrl);
-    if (redirectUrl === null) return reply.code(400).send(deps.envelope(request.id, null, { error: "redirectUrl must be an https URL, or http://localhost" }));
+    if (redirectUrl === null) return { status: 400, remember: false, body: deps.envelope(request.id, null, { error: "redirectUrl must be an https URL, or http://localhost" }) };
     const orderId = deps.optionalText(request.body?.orderId, 64);
-    if (orderId === null) return reply.code(400).send(deps.envelope(request.id, null, { error: "orderId must be plain text up to 64 characters" }));
+    if (orderId === null) return { status: 400, remember: false, body: deps.envelope(request.id, null, { error: "orderId must be plain text up to 64 characters" }) };
     const issued = await deps.issueInvoice({
       ...invoiceBody(currency, request.body?.amount ?? request.body?.amountSats, description || "Payment"),
       orderId: orderId || undefined,
@@ -269,7 +269,7 @@ export function registerCommerceRoutes(app: FastifyInstance, deps: CommerceDeps)
       buyerEmail: request.body?.buyerEmail,
     }, { sandbox: request.storeKey?.sandbox });
     if (!issued.invoice || !issued.checkoutToken) {
-      return reply.code(400).send(deps.envelope(request.id, null, { error: issued.error ?? "Could not start this payment." }));
+      return { status: 400, remember: false, body: deps.envelope(request.id, null, { error: issued.error ?? "Could not start this payment." }) };
     }
     const response = deps.envelope(request.id, {
       invoiceId: issued.invoice.id,
@@ -277,8 +277,9 @@ export function registerCommerceRoutes(app: FastifyInstance, deps: CommerceDeps)
       amountSats: issued.invoice.amountSats.toString(),
       sandbox: request.storeKey?.sandbox === true,
     });
-    deps.rememberIdempotentResponse("pay.button", request, response);
-    return response;
+    return { status: 200, body: response };
+    });
+    return reply.code(outcome.status).send(outcome.body);
   });
 
   app.get("/api/merchant/balance", async (request: any, reply) => {

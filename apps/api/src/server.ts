@@ -32,7 +32,10 @@ import { quoteFiat, registerCommerceRoutes } from "./commerce-routes.ts";
 import { webhookPoster } from "./webhook-poster.ts";
 import { webhookSignature } from "./webhook-sign.ts";
 import { databaseUrl, flushDurableSync, hydrateDurableFiles } from "./durable-sync.ts";
-import { PersistentStore, type IdempotencyRecord, type WebhookLog } from "./storage.ts";
+import { PersistentStore, type IdempotencyRecord, type WebhookLog, type WebhookOutboxEntry } from "./storage.ts";
+import { IdempotencyReservations, type IdempotentOutcome } from "./idempotency.ts";
+import { reconcileLightningRequests, restoreLightningRequests, serializeLightningRequest } from "./lightning-requests.ts";
+import { WebhookOutbox } from "./webhook-outbox.ts";
 import { executeTachiInstantRefund, PAY_VAULT_REFUND_REASON } from "./tachi-refund.ts";
 import {
   continueTachiFundJob,
@@ -177,6 +180,21 @@ const liquidity = {
   reservedSats: loaded.reservedLiquiditySats,
 };
 const maximumBitcoinSats = 21_000_000n * 100_000_000n;
+/**
+ * Reliability state persisted in the store document: Lightning requests so a
+ * restart restores their watches, and the webhook outbox so deliveries
+ * survive restarts and receiver outages.
+ */
+const lightningRequests = loaded.lightningRequests;
+const webhookOutbox = new WebhookOutbox(loaded.webhookOutbox);
+const reliability = { lightningRequests, webhookOutbox: webhookOutbox.entries };
+const restoredLightning = restoreLightningRequests(lightningRequests.values(), paymentRequests, correspondence);
+for (const { invoiceId, request } of restoredLightning) {
+  // A credited x402 challenge keeps its macaroon across restarts too.
+  if (aggregates.get(invoiceId)?.purpose === "x402-live" && payouts.has(invoiceId)) {
+    liveMacaroons.set(`m_${invoiceId.slice(0, 8)}_${request.paymentHash.slice(0, 12)}`, invoiceId);
+  }
+}
 
 function persist() {
   store.saveDebounced(
@@ -189,7 +207,22 @@ function persist() {
     webhookUrls,
     idempotencyRecords,
     liquidity.reservedSats,
+    reliability,
   );
+}
+
+/** Flush now, for state a crash must not lose (Lightning requests, webhook outbox). */
+function persistNow() {
+  store.flush(aggregates, quotes, transactions, refunds, payouts, webhookLogs, webhookUrls, idempotencyRecords, liquidity.reservedSats, reliability);
+}
+
+/** Record a live Lightning request durably, then watch it. */
+function registerLightningRequest(invoiceId: string, paymentRequest: PaymentRequest) {
+  paymentRequests.set(paymentRequest.paymentHash, paymentRequest);
+  correspondence.link(paymentRequest.paymentHash, invoiceId);
+  lightningRequests.set(paymentRequest.paymentHash, serializeLightningRequest(invoiceId, paymentRequest));
+  persistNow();
+  watcher.watch({ railRequestId: paymentRequest.paymentHash, expiresAt: paymentRequest.expiresAt, invoiceId });
 }
 
 const envelope = (requestId: string, data: unknown, extra: Record<string, unknown> = {}) => ({
@@ -576,6 +609,44 @@ function rememberIdempotentResponse(scope: string, request: any, response: unkno
   persist();
 }
 
+const idempotencyReservations = new IdempotencyReservations();
+
+/**
+ * Idempotent creation with the key reserved synchronously before any await:
+ * concurrent duplicates join the one in-flight creation and receive its
+ * outcome (the sequential-replay semantics), a different body conflicts, and
+ * a failed creation is not remembered, so a later retry can succeed.
+ */
+async function withIdempotency(
+  scope: string,
+  request: any,
+  produce: () => Promise<IdempotentOutcome>,
+): Promise<IdempotentOutcome> {
+  const input = idempotencyInput(request);
+  if (!input) return produce();
+  const cached = cachedIdempotentResponse(scope, request);
+  if (cached.conflict) {
+    return { status: 409, body: envelope(request.id, null, { error: "Idempotency-Key was already used with a different request body" }), remember: false };
+  }
+  if (cached.response) {
+    return { status: 200, body: { ...(cached.response as Record<string, unknown>), requestId: request.id }, remember: false };
+  }
+  const outcome = await idempotencyReservations.run(
+    `${scope}:${input.key}`,
+    input.hash,
+    produce,
+    (result) => rememberIdempotentResponse(scope, request, result.body),
+  );
+  if (outcome === "conflict") {
+    return { status: 409, body: envelope(request.id, null, { error: "Idempotency-Key was already used with a different request body" }), remember: false };
+  }
+  // Joiners and the originator share the outcome; each keeps its own requestId.
+  if (outcome.body && typeof outcome.body === "object" && "requestId" in outcome.body) {
+    return { ...outcome, body: { ...(outcome.body as Record<string, unknown>), requestId: request.id } };
+  }
+  return outcome;
+}
+
 function validatedWebhookUrl(value: string): string | null {
   let url: URL;
   try { url = new URL(value); } catch { return null; }
@@ -742,48 +813,149 @@ function createDemoQuote(invoice: Invoice): RouteQuote {
   };
 }
 
-async function dispatchWebhook(invoiceId: string, url: string, event: string, payload: unknown) {
-  const log: WebhookLog = {
-    id: crypto.randomUUID(),
-    invoiceId,
-    event,
-    // The public log keeps the origin only. deliveryUrl is for redelivery and is stripped on read.
-    url: (() => { try { return new URL(url).origin; } catch { return "invalid webhook URL"; } })(),
-    deliveryUrl: url,
-    status: 0,
-    payload: jsonSafe(payload),
-    timestamp: new Date().toISOString(),
-  };
+/**
+ * Webhook delivery through the durable outbox: the delivery is persisted
+ * before the first attempt, retried with bounded backoff, dead-lettered
+ * visibly, and resumed on startup. Signing and the origin allowlist are
+ * re-checked on every attempt, so a destination that stops being
+ * allow-listed stops receiving (and eventually dead-letters) exactly as a
+ * one-shot delivery would have failed.
+ */
+let webhookTimer: NodeJS.Timeout | null = null;
+const webhookAttemptsInFlight = new Set<string>();
+
+function webhookRetryBaseMs(): number | undefined {
+  const parsed = Number(process.env.SATSLOOM_WEBHOOK_RETRY_BASE_MS);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
+}
+
+function syncWebhookLog(entry: WebhookOutboxEntry) {
+  let log = webhookLogs.find((row) => row.id === entry.id);
+  if (!log) {
+    log = {
+      id: entry.id,
+      eventId: entry.eventId,
+      invoiceId: entry.invoiceId,
+      event: entry.event,
+      url: entry.url,
+      deliveryUrl: entry.deliveryUrl,
+      status: 0,
+      payload: entry.payload,
+      timestamp: entry.timestamp,
+    };
+    webhookLogs.push(log);
+    if (webhookLogs.length > 500) webhookLogs.splice(0, webhookLogs.length - 500);
+  }
+  log.attempts = entry.attempts;
+  log.deliveryState = entry.status;
+  log.status = entry.status === "dead" ? "error" : (entry.lastStatus ?? (entry.lastError ? "error" : 0));
+  log.error = entry.lastError;
+}
+
+function scheduleWebhookOutbox() {
+  if (webhookTimer) clearTimeout(webhookTimer);
+  webhookTimer = null;
+  const next = webhookOutbox.nextDueAt();
+  if (next === null) return;
+  const delay = Math.min(Math.max(next - Date.now(), 0), 60 * 60_000);
+  webhookTimer = setTimeout(() => { void processWebhookOutbox(); }, delay);
+  webhookTimer.unref?.();
+}
+
+async function attemptWebhook(entry: WebhookOutboxEntry): Promise<void> {
+  if (entry.status !== "pending" || webhookAttemptsInFlight.has(entry.id)) return;
+  webhookAttemptsInFlight.add(entry.id);
   try {
-    const validatedUrl = validatedWebhookUrl(url);
+    const validatedUrl = validatedWebhookUrl(entry.deliveryUrl);
     if (!validatedUrl) throw new Error("Webhook destination is no longer allow-listed");
-    const simulation = webhookSimulation(payload, demoMode);
-    const body = JSON.stringify({ id: log.id, event, invoiceId, timestamp: log.timestamp, data: jsonSafe(payload), simulation });
+    const simulation = webhookSimulation(entry.payload, demoMode);
+    const body = JSON.stringify({
+      id: entry.id,
+      eventId: entry.eventId,
+      event: entry.event,
+      invoiceId: entry.invoiceId,
+      timestamp: entry.timestamp,
+      data: jsonSafe(entry.payload),
+      simulation,
+    });
     const signature = webhookSignature(process.env.SATSLOOM_WEBHOOK_SECRET ?? "", body);
     const poster = webhookPoster() ?? postWebhook;
-    log.status = await poster(validatedUrl, body, {
+    const status = await poster(validatedUrl, body, {
       "content-type": "application/json",
-      "x-satsloom-event": event,
-      "x-satsloom-delivery": log.id,
+      "x-satsloom-event": entry.event,
+      "x-satsloom-delivery": entry.id,
       "x-satsloom-signature": signature,
     });
+    if (status >= 200 && status < 300) {
+      webhookOutbox.recordSuccess(entry, status);
+    } else {
+      webhookOutbox.recordFailure(entry, `Webhook receiver answered HTTP ${status}`, status, webhookRetryBaseMs());
+    }
   } catch (error) {
-    log.status = "error";
-    log.error = error instanceof Error ? error.message : String(error);
+    webhookOutbox.recordFailure(
+      entry,
+      error instanceof Error ? error.message : String(error),
+      undefined,
+      webhookRetryBaseMs(),
+    );
+  } finally {
+    webhookAttemptsInFlight.delete(entry.id);
   }
-  webhookLogs.push(log);
-  if (webhookLogs.length > 500) webhookLogs.splice(0, webhookLogs.length - 500);
+  syncWebhookLog(entry);
   persist();
+  scheduleWebhookOutbox();
+}
+
+async function processWebhookOutbox(): Promise<void> {
+  for (const entry of webhookOutbox.due()) {
+    await attemptWebhook(entry);
+  }
+  scheduleWebhookOutbox();
+}
+
+/** Persist a delivery in the outbox; null when this event already queued for that destination. */
+function enqueueWebhook(
+  invoiceId: string,
+  url: string,
+  event: string,
+  payload: unknown,
+  eventId: string,
+  timestamp: string,
+): WebhookOutboxEntry | null {
+  const entry = webhookOutbox.enqueue({
+    id: crypto.randomUUID(),
+    eventId,
+    invoiceId,
+    event,
+    url: (() => { try { return new URL(url).origin; } catch { return "invalid webhook URL"; } })(),
+    deliveryUrl: url,
+    payload: jsonSafe(payload),
+    timestamp,
+  });
+  if (!entry) return null;
+  syncWebhookLog(entry);
+  // Durable before the first attempt: a crash here still delivers later.
+  persistNow();
+  return entry;
+}
+
+/** One explicit delivery (redelivery): a fresh event, attempted immediately, retried by the outbox. */
+async function dispatchWebhook(invoiceId: string, url: string, event: string, payload: unknown) {
+  const entry = enqueueWebhook(invoiceId, url, event, payload, crypto.randomUUID(), new Date().toISOString());
+  if (entry) await attemptWebhook(entry);
+  return entry;
 }
 
 function publishInvoiceEvent(invoiceId: string, event: string, data: unknown) {
+  const eventId = crypto.randomUUID();
+  const timestamp = new Date().toISOString();
   const aggregate = aggregates.get(invoiceId);
   if (aggregate) {
     const events = aggregate.events ?? [];
     events.push({
-      id: crypto.randomUUID(),
+      id: eventId,
       type: event,
-      at: new Date().toISOString(),
+      at: timestamp,
       simulation: webhookSimulation(data, demoMode),
     });
     aggregate.events = events.slice(-100);
@@ -793,10 +965,15 @@ function publishInvoiceEvent(invoiceId: string, event: string, data: unknown) {
     const message = `event: ${event}\ndata: ${JSON.stringify(jsonSafe(data))}\n\n`;
     for (const client of clients) client.write(message);
   }
+  const destinations = new Set<string>();
   const url = webhookUrls.get(invoiceId);
-  if (url) void dispatchWebhook(invoiceId, url, event, data);
+  if (url) destinations.add(url);
   const storeUrl = getStoreSettings().webhookUrl;
-  if (storeUrl && storeUrl !== url) void dispatchWebhook(invoiceId, storeUrl, event, data);
+  if (storeUrl) destinations.add(storeUrl);
+  for (const destination of destinations) {
+    const entry = enqueueWebhook(invoiceId, destination, event, data, eventId, timestamp);
+    if (entry) void attemptWebhook(entry);
+  }
 }
 
 app.addHook("onRequest", async (request: any, reply) => {
@@ -849,7 +1026,8 @@ app.addHook("preHandler", async (request: any, reply) => {
 });
 
 app.addHook("onClose", async () => {
-  store.flush(aggregates, quotes, transactions, refunds, payouts, webhookLogs, webhookUrls, idempotencyRecords, liquidity.reservedSats);
+  if (webhookTimer) clearTimeout(webhookTimer);
+  store.flush(aggregates, quotes, transactions, refunds, payouts, webhookLogs, webhookUrls, idempotencyRecords, liquidity.reservedSats, reliability);
   await flushDurableSync();
 });
 
@@ -1473,13 +1651,10 @@ app.post("/api/invoices", async (request: any, reply) => {
   const keyCheck = checkStoreKey(bearerToken(request), "POST", "/api/invoices", false);
   if (keyCheck.state === "deny") return reply.code(keyCheck.status).send(envelope(request.id, null, { error: keyCheck.error }));
   if (hasInvalidIdempotencyKey(request)) return reply.code(400).send(envelope(request.id, null, { error: "Idempotency-Key must be 8-200 safe characters" }));
-  const cached = cachedIdempotentResponse("invoice.create", request);
-  if (cached.conflict) return reply.code(409).send(envelope(request.id, null, { error: "Idempotency-Key was already used with a different request body" }));
-  if (cached.response) return { ...(cached.response as Record<string, unknown>), requestId: request.id };
-
+  const outcome = await withIdempotency("invoice.create", request, async () => {
   const issued = await issueMerchantInvoice(request.body, { sandbox: keyCheck.state === "ok" ? keyCheck.key.sandbox : undefined });
   if (!issued.invoice || !issued.aggregate || !issued.checkoutToken) {
-    return reply.code(400).send(envelope(request.id, null, { error: issued.error ?? "Could not create invoice" }));
+    return { status: 400, remember: false, body: envelope(request.id, null, { error: issued.error ?? "Could not create invoice" }) };
   }
   const response = envelope(request.id, {
     ...issued.invoice,
@@ -1492,8 +1667,9 @@ app.post("/api/invoices", async (request: any, reply) => {
     pricing: issued.aggregate?.pricing,
     sandbox: issued.aggregate?.sandbox === true,
   }, { simulation: demoMode });
-  rememberIdempotentResponse("invoice.create", request, response);
-  return response;
+  return { status: 200, body: response };
+  });
+  return reply.code(outcome.status).send(outcome.body);
 });
 
 app.post("/api/checkout/session", async (request: any, reply) => {
@@ -1501,16 +1677,13 @@ app.post("/api/checkout/session", async (request: any, reply) => {
   const keyCheck = checkStoreKey(bearerToken(request), "POST", "/api/checkout/session", false);
   if (keyCheck.state === "deny") return reply.code(keyCheck.status).send(envelope(request.id, null, { error: keyCheck.error }));
   if (hasInvalidIdempotencyKey(request)) return reply.code(400).send(envelope(request.id, null, { error: "Idempotency-Key must be 8-200 safe characters" }));
-  const cached = cachedIdempotentResponse("checkout.session", request);
-  if (cached.conflict) return reply.code(409).send(envelope(request.id, null, { error: "Idempotency-Key was already used with a different request body" }));
-  if (cached.response) return { ...(cached.response as Record<string, unknown>), requestId: request.id };
-
+  const outcome = await withIdempotency("checkout.session", request, async () => {
   const issued = await issueMerchantInvoice({
     ...request.body,
     memo: typeof request.body?.memo === "string" ? request.body.memo : `Order ${request.body?.orderId ?? ""}`.trim(),
   }, { sandbox: keyCheck.state === "ok" ? keyCheck.key.sandbox : undefined });
   if (!issued.invoice || !issued.checkoutToken) {
-    return reply.code(400).send(envelope(request.id, null, { error: issued.error ?? "Could not open checkout" }));
+    return { status: 400, remember: false, body: envelope(request.id, null, { error: issued.error ?? "Could not open checkout" }) };
   }
   const invoice = issued.invoice;
   const response = envelope(request.id, {
@@ -1527,8 +1700,9 @@ app.post("/api/checkout/session", async (request: any, reply) => {
     simulation: demoMode,
     invoice,
   }, { simulation: demoMode });
-  rememberIdempotentResponse("checkout.session", request, response);
-  return response;
+  return { status: 200, body: response };
+  });
+  return reply.code(outcome.status).send(outcome.body);
 });
 
 app.get("/api/invoices", async (request: any, reply) => {
@@ -1869,10 +2043,7 @@ app.get("/api/x402/resource", async (request: any, reply) => {
     const aggregate = markQuoted(createInvoiceAggregate(invoice));
     aggregate.purpose = "x402-live";
     aggregates.set(invoice.id, aggregate);
-    paymentRequests.set(paymentRequest.paymentHash, paymentRequest);
-    correspondence.link(paymentRequest.paymentHash, invoice.id);
-    watcher.watch({ railRequestId: paymentRequest.paymentHash, expiresAt: paymentRequest.expiresAt, invoiceId: invoice.id });
-    persist();
+    registerLightningRequest(invoice.id, paymentRequest);
     reply.header("x-satsloom-payment-hash", paymentRequest.paymentHash);
     return reply
       .code(402)
@@ -2048,14 +2219,9 @@ app.post("/api/live/invoices", async (request: any, reply) => {
   }
   const aggregate = markQuoted(createInvoiceAggregate(invoice));
   aggregates.set(invoice.id, aggregate);
-  paymentRequests.set(paymentRequest.paymentHash, paymentRequest);
-  // Indexed hash -> invoice id so the credit path can resolve an observation (which arrives
-  // keyed by payment hash) back to the invoice it belongs to. Keeping this lookup keyed the
-  // same way as the credit path reads it is what makes credit reachable at all.
-  correspondence.link(paymentRequest.paymentHash, invoice.id);
-  // Watch immediately: the payer may settle before this response is even delivered.
-  watcher.watch({ railRequestId: paymentRequest.paymentHash, expiresAt: paymentRequest.expiresAt, invoiceId: invoice.id });
-  persist();
+  // Persisted and watched before the response: the payer may settle before
+  // it is even delivered, and a restart must restore this watch.
+  registerLightningRequest(invoice.id, paymentRequest);
   reply.header("x-satsloom-payment-hash", paymentRequest.paymentHash);
   return envelope(request.id, {
     invoice,
@@ -2193,8 +2359,8 @@ function publicWebhookLogs() {
 async function redeliverWebhook(id: string) {
   const existing = webhookLogs.find((log) => log.id === id);
   if (!existing?.deliveryUrl) return null;
-  await dispatchWebhook(existing.invoiceId, existing.deliveryUrl, existing.event, existing.payload);
-  const created = webhookLogs[webhookLogs.length - 1];
+  const entry = await dispatchWebhook(existing.invoiceId, existing.deliveryUrl, existing.event, existing.payload);
+  const created = entry ? webhookLogs.find((log) => log.id === entry.id) : undefined;
   if (!created) return null;
   const { deliveryUrl: _deliveryUrl, ...rest } = created;
   return rest;
@@ -2236,8 +2402,7 @@ registerCommerceRoutes(app, {
   redeliverWebhook,
   publicWebhookLogs,
   hasInvalidIdempotencyKey,
-  cachedIdempotentResponse,
-  rememberIdempotentResponse,
+  withIdempotency,
 });
 
 // Vercel's Node runtime invokes a default-exported handler and never calls listen(), so the same
@@ -2295,6 +2460,21 @@ if (process.env.NODE_ENV !== "test" && !process.env.VERCEL) {
       }
     })();
     watcher.start();
+    // Resume durable webhook deliveries that were pending across the restart.
+    void processWebhookOutbox();
+    // Restore Lightning watches and reconcile anything paid while down.
+    if (!railUnavailable() && restoredLightning.length > 0) {
+      void reconcileLightningRequests(restoredLightning, {
+        isCredited: (invoiceId) => {
+          const aggregate = aggregates.get(invoiceId);
+          return !aggregate || aggregate.lifecycle === "SETTLED" || aggregate.invoice.status === "confirmed";
+        },
+        observe: (railRequestId) => activeRail.observe(railRequestId),
+        onPaid: (observation) => onRailObservation(observation),
+        watch: (target) => watcher.watch(target),
+        onError: (error, invoiceId) => app.log?.warn?.({ err: error, invoiceId }, "lightning restore observation failed; watch re-registered"),
+      });
+    }
   }).catch((error) => {
     app.log.error(error);
     process.exit(1);

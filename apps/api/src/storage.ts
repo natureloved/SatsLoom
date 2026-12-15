@@ -1,11 +1,14 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { InvoiceAggregate } from "@satsloom/domain";
+import type { PaymentRequest } from "@satsloom/rails";
 import type { RouteQuote, Settlement } from "@satsloom/shared";
 import { scheduleDurableSync } from "./durable-sync.ts";
 
 export type WebhookLog = {
   id: string;
+  /** Outbox event this delivery belongs to; retries share it. */
+  eventId?: string;
   invoiceId: string;
   event: string;
   /** Origin only. The full destination stays in `deliveryUrl` and is not returned by the log API. */
@@ -15,6 +18,41 @@ export type WebhookLog = {
   payload: unknown;
   timestamp: string;
   error?: string;
+  /** Delivery attempts so far, and where the outbox entry stands. */
+  attempts?: number;
+  deliveryState?: "pending" | "delivered" | "dead";
+};
+
+/** A Lightning payment request persisted so a restart can restore its watch. */
+export type StoredLightningRequest = {
+  invoiceId: string;
+  request: Omit<PaymentRequest, "amountMsat"> & { amountMsat: string };
+};
+
+/** One durable webhook delivery, persisted before the first attempt. */
+export type WebhookOutboxEntry = {
+  id: string;
+  eventId: string;
+  invoiceId: string;
+  event: string;
+  /** Origin only, for display. */
+  url: string;
+  deliveryUrl: string;
+  payload: unknown;
+  /** Event timestamp; the signed body is rebuilt identically on every retry. */
+  timestamp: string;
+  status: "pending" | "delivered" | "dead";
+  attempts: number;
+  nextAttemptAt: string;
+  lastStatus?: number;
+  lastError?: string;
+  deliveredAt?: string;
+};
+
+/** Reliability state persisted alongside the store document. */
+export type ReliabilityState = {
+  lightningRequests: Map<string, StoredLightningRequest>;
+  webhookOutbox: WebhookOutboxEntry[];
 };
 
 export type IdempotencyRecord = {
@@ -34,6 +72,8 @@ export type StoreData = {
   webhookUrls: Record<string, string>;
   idempotencyRecords: Record<string, IdempotencyRecord>;
   reservedLiquiditySats: string;
+  lightningRequests?: Record<string, StoredLightningRequest>;
+  webhookOutbox?: WebhookOutboxEntry[];
 };
 
 export type LoadedStoreData = {
@@ -46,6 +86,8 @@ export type LoadedStoreData = {
   webhookUrls: Map<string, string>;
   idempotencyRecords: Map<string, IdempotencyRecord>;
   reservedLiquiditySats: bigint;
+  lightningRequests: Map<string, StoredLightningRequest>;
+  webhookOutbox: WebhookOutboxEntry[];
 };
 
 /**
@@ -70,11 +112,13 @@ export class PersistentStore {
     const payouts = new Map<string, any>();
     const webhookUrls = new Map<string, string>();
     const idempotencyRecords = new Map<string, IdempotencyRecord>();
+    const lightningRequests = new Map<string, StoredLightningRequest>();
+    let webhookOutbox: WebhookOutboxEntry[] = [];
     let webhookLogs: WebhookLog[] = [];
     let reservedLiquiditySats = 0n;
 
     if (!this.filePath || !fs.existsSync(this.filePath)) {
-      return { aggregates, quotes, transactions, refunds, payouts, webhookLogs, webhookUrls, idempotencyRecords, reservedLiquiditySats };
+      return { aggregates, quotes, transactions, refunds, payouts, webhookLogs, webhookUrls, idempotencyRecords, reservedLiquiditySats, lightningRequests, webhookOutbox };
     }
 
     try {
@@ -112,12 +156,14 @@ export class PersistentStore {
       for (const [id, url] of Object.entries(data.webhookUrls ?? {})) webhookUrls.set(id, url);
       for (const [key, record] of Object.entries(data.idempotencyRecords ?? {})) idempotencyRecords.set(key, record);
       if (Array.isArray(data.webhookLogs)) webhookLogs = data.webhookLogs;
+      for (const [hash, record] of Object.entries(data.lightningRequests ?? {})) lightningRequests.set(hash, record);
+      if (Array.isArray(data.webhookOutbox)) webhookOutbox = data.webhookOutbox;
       if (data.reservedLiquiditySats !== undefined) reservedLiquiditySats = BigInt(data.reservedLiquiditySats);
     } catch (error) {
       console.error("[Storage] Failed to read store file; starting with empty demo state:", error);
     }
 
-    return { aggregates, quotes, transactions, refunds, payouts, webhookLogs, webhookUrls, idempotencyRecords, reservedLiquiditySats };
+    return { aggregates, quotes, transactions, refunds, payouts, webhookLogs, webhookUrls, idempotencyRecords, reservedLiquiditySats, lightningRequests, webhookOutbox };
   }
 
   saveDebounced(
@@ -130,12 +176,13 @@ export class PersistentStore {
     webhookUrls: Map<string, string>,
     idempotencyRecords: Map<string, IdempotencyRecord>,
     reservedLiquiditySats: bigint,
+    reliability?: ReliabilityState,
   ) {
     if (!this.filePath) return;
     if (this.saveTimeout) clearTimeout(this.saveTimeout);
     this.saveTimeout = setTimeout(() => {
       this.saveTimeout = null;
-      this.saveSync(aggregates, quotes, transactions, refunds, payouts, webhookLogs, webhookUrls, idempotencyRecords, reservedLiquiditySats);
+      this.saveSync(aggregates, quotes, transactions, refunds, payouts, webhookLogs, webhookUrls, idempotencyRecords, reservedLiquiditySats, reliability);
     }, 150);
   }
 
@@ -149,12 +196,13 @@ export class PersistentStore {
     webhookUrls: Map<string, string>,
     idempotencyRecords: Map<string, IdempotencyRecord>,
     reservedLiquiditySats: bigint,
+    reliability?: ReliabilityState,
   ) {
     if (this.saveTimeout) {
       clearTimeout(this.saveTimeout);
       this.saveTimeout = null;
     }
-    this.saveSync(aggregates, quotes, transactions, refunds, payouts, webhookLogs, webhookUrls, idempotencyRecords, reservedLiquiditySats);
+    this.saveSync(aggregates, quotes, transactions, refunds, payouts, webhookLogs, webhookUrls, idempotencyRecords, reservedLiquiditySats, reliability);
   }
 
   private saveSync(
@@ -167,8 +215,18 @@ export class PersistentStore {
     webhookUrls: Map<string, string>,
     idempotencyRecords: Map<string, IdempotencyRecord>,
     reservedLiquiditySats: bigint,
+    reliability?: ReliabilityState,
   ) {
     if (!this.filePath) return;
+    // Callers that do not carry reliability state must not wipe it: carry
+    // the persisted Lightning requests / webhook outbox over untouched.
+    let carried: Pick<StoreData, "lightningRequests" | "webhookOutbox"> = {};
+    if (!reliability && fs.existsSync(this.filePath)) {
+      try {
+        const existing = JSON.parse(fs.readFileSync(this.filePath, "utf8")) as Partial<StoreData>;
+        carried = { lightningRequests: existing.lightningRequests, webhookOutbox: existing.webhookOutbox };
+      } catch { /* unreadable store is overwritten below, as before */ }
+    }
     const data: StoreData = {
       aggregates: Object.fromEntries(aggregates),
       quotes: Object.fromEntries(quotes),
@@ -179,6 +237,8 @@ export class PersistentStore {
       webhookUrls: Object.fromEntries(webhookUrls),
       idempotencyRecords: Object.fromEntries(idempotencyRecords),
       reservedLiquiditySats: reservedLiquiditySats.toString(),
+      lightningRequests: reliability ? Object.fromEntries(reliability.lightningRequests) : carried.lightningRequests,
+      webhookOutbox: reliability ? reliability.webhookOutbox : carried.webhookOutbox,
     };
     const json = JSON.stringify(data, (_key, value) => typeof value === "bigint" ? value.toString() : value, 2);
     const temporaryPath = `${this.filePath}.${process.pid}.${Date.now()}.tmp`;
