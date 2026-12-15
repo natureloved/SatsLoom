@@ -276,10 +276,22 @@ export interface TachiAdapter {
    * the merchant form. Used for the merchant's onward spend (the merchant
    * vault paying the customer key back) as well as for merchant payments.
    */
+  /**
+   * The daemon's current transfer fee estimate, capped at
+   * TACHI_MAX_FEE_SATS. Callers fetch this BEFORE coin selection so the
+   * dust check runs at the real fee, then lock it into the transfer via
+   * the `feeSats` input below.
+   */
+  estimateTransferFeeSats(): Promise<bigint>;
   transferToXOnlyKey(input: {
     vaultId: string;
     recipientXOnlyHex: string;
     amountSats: bigint;
+    /**
+     * Fee locked in by the caller (from estimateTransferFeeSats, the same
+     * fee coin selection used). When omitted the adapter estimates itself.
+     */
+    feeSats?: bigint;
     /** Legacy single-input form. */
     fundingTxid?: string;
     fundingVout?: number;
@@ -699,10 +711,22 @@ export class TachiSdkAdapter implements TachiAdapter {
     };
   }
 
+  async estimateTransferFeeSats(): Promise<bigint> {
+    const estimate = await this.client.getFeeEstimate();
+    const feeSats = BigInt(Math.max(estimate.recommended_fee_sat, estimate.min_fee_sat));
+    const maxFeeSats = BigInt(process.env.TACHI_MAX_FEE_SATS ?? "1000");
+    if (feeSats <= 0n) throw new Error(`Daemon fee estimate is not positive (${feeSats} sats); refusing to build a transfer`);
+    if (feeSats > maxFeeSats) {
+      throw new Error(`Daemon recommended fee ${feeSats} sats exceeds TACHI_MAX_FEE_SATS=${maxFeeSats}`);
+    }
+    return feeSats;
+  }
+
   async transferToXOnlyKey(input: {
     vaultId: string;
     recipientXOnlyHex: string;
     amountSats: bigint;
+    feeSats?: bigint;
     fundingTxid?: string;
     fundingVout?: number;
     vtxoId?: string;
@@ -758,10 +782,11 @@ export class TachiSdkAdapter implements TachiAdapter {
     // The fee comes from the daemon's own estimate, capped — never a
     // hard-coded number. The experiment paid 1,000 sats because it was
     // hand-typed; the product asks the daemon and refuses when the daemon
-    // wants more than the cap allows.
-    const estimate = await this.client.getFeeEstimate();
-    const feeSats = BigInt(Math.max(estimate.recommended_fee_sat, estimate.min_fee_sat));
+    // wants more than the cap allows. A caller that already fetched the
+    // estimate for coin selection locks that same fee in here, so the
+    // dust arithmetic selection used is the arithmetic enforced below.
     const maxFeeSats = BigInt(process.env.TACHI_MAX_FEE_SATS ?? "1000");
+    const feeSats = input.feeSats ?? (await this.estimateTransferFeeSats());
     if (feeSats <= 0n) throw new Error(`Daemon fee estimate is not positive (${feeSats} sats); refusing to build a transfer`);
     if (feeSats > maxFeeSats) {
       throw new Error(`Daemon recommended fee ${feeSats} sats exceeds TACHI_MAX_FEE_SATS=${maxFeeSats}`);

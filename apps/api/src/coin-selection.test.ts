@@ -20,15 +20,15 @@ describe("coin selection", () => {
   it("combines the recorded VTXO with others when it holds exactly the amount", () => {
     const recorded = credit("a", "1000");
     const other = credit("b", "21000");
-    const selected = selectCredits([recorded, other], 1000n, recorded.vtxoId);
+    const selected = selectCredits([recorded, other], 1000n, 1n, recorded.vtxoId);
     expect(selected?.map((entry) => entry.vtxoId)).toEqual([recorded.vtxoId, other.vtxoId]);
   });
 
   it("prefers a single best-fit VTXO for payouts", () => {
     const small = credit("a", "1500");
     const large = credit("b", "50000");
-    const selected = selectCredits([large, small], 1000n);
-    // 1,500 covers amount + fee allowance but change would be dust, so the
+    const selected = selectCredits([large, small], 1000n, 1n);
+    // 1,500 covers amount + fee but change would be dust, so the
     // large VTXO alone is the clean single input.
     expect(selected?.map((entry) => entry.vtxoId)).toEqual([large.vtxoId]);
   });
@@ -37,14 +37,49 @@ describe("coin selection", () => {
     const a = credit("a", "600");
     const b = credit("b", "700");
     const c = credit("c", "900");
-    const selected = selectCredits([c, a, b], 1000n);
+    const selected = selectCredits([c, a, b], 1000n, 1n);
     expect(selected?.map((entry) => entry.vtxoId)).toEqual([a.vtxoId, b.vtxoId, c.vtxoId]);
   });
 
+  it("selects a non-dust set at a 1,000-sat fee, not fee = 1", () => {
+    // Audit proof: amount 1,000, credits [2,500, 5,000], fee 1,000. The
+    // 2,500 VTXO alone would leave 500 sats of dust change and be rejected
+    // downstream; selection must return a set whose change at the real
+    // fee is 0 or at least the 1,000-sat dust floor.
+    const small = credit("a", "2500");
+    const large = credit("b", "5000");
+    const selected = selectCredits([small, large], 1000n, 1000n);
+    expect(selected).not.toBeNull();
+    const sum = selected!.reduce((total, entry) => total + BigInt(entry.amountSats), 0n);
+    const change = sum - 1000n - 1000n;
+    expect(change === 0n || change >= 1000n).toBe(true);
+    expect(selected!.map((entry) => entry.vtxoId)).toEqual([large.vtxoId]);
+  });
+
+  it("returns null at a 1,000-sat fee when the total is below amount plus fee", () => {
+    expect(selectCredits([credit("a", "1500")], 1000n, 1000n)).toBeNull();
+  });
+
+  it("returns null when every covering set would leave dust change at the real fee", () => {
+    // Single 2,500 VTXO, amount 1,000, fee 1,000: covers, but the 500-sat
+    // change is dust and there is nothing else to combine.
+    expect(selectCredits([credit("a", "2500")], 1000n, 1000n)).toBeNull();
+  });
+
+  it("keeps adding smallest VTXOs until change clears dust at the real fee", () => {
+    // Refund shape: recorded 1,000 + 1,500 sums to 2,500, leaving 500 dust
+    // at fee 1,000; the 5,000 VTXO must be combined too.
+    const recorded = credit("a", "1000");
+    const mid = credit("b", "1500");
+    const large = credit("c", "5000");
+    const selected = selectCredits([recorded, mid, large], 1000n, 1000n, recorded.vtxoId);
+    expect(selected?.map((entry) => entry.vtxoId)).toEqual([recorded.vtxoId, mid.vtxoId, large.vtxoId]);
+  });
+
   it("returns null when the total cannot cover amount plus fee", () => {
-    expect(selectCredits([credit("a", "1000")], 1000n, "a".repeat(64))).toBeNull();
-    expect(selectCredits([credit("a", "500")], 1000n)).toBeNull();
-    expect(selectCredits([], 1000n)).toBeNull();
+    expect(selectCredits([credit("a", "1000")], 1000n, 1n, "a".repeat(64))).toBeNull();
+    expect(selectCredits([credit("a", "500")], 1000n, 1n)).toBeNull();
+    expect(selectCredits([], 1000n, 1n)).toBeNull();
   });
 
   it("builds a multi-input unsigned transfer for client signing", async () => {

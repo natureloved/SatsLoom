@@ -20,7 +20,7 @@ import {
   updateMerchantPayout,
 } from "./commerce.ts";
 import { clearMerchantVault, connectMerchantPublicKey } from "./tachi-merchant-vault.ts";
-import { buildUnsignedTransfer, setTransferPreparer, setTransferSubmitter } from "./payout-prepare.ts";
+import { buildUnsignedTransfer, setFeeEstimator, setTransferPreparer, setTransferSubmitter } from "./payout-prepare.ts";
 import { createDeviceKey } from "../../web/src/lib/merchant-signer.ts";
 
 const ORIGINAL_ENV = { ...process.env };
@@ -81,11 +81,13 @@ beforeEach(() => {
   resetCommerce();
   setTransferPreparer(null);
   setTransferSubmitter(null);
+  setFeeEstimator(async () => 1n);
 });
 
 afterEach(() => {
   setTransferPreparer(null);
   setTransferSubmitter(null);
+  setFeeEstimator(null);
   clearMerchantVault();
   resetCommerce();
   process.env = { ...ORIGINAL_ENV };

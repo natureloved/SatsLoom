@@ -44,8 +44,8 @@ import {
   readVaultBalances,
   transferPayout,
 } from "./merchant-payout.ts";
-import { prepareClientTransfer, submitClientTransfer } from "./payout-prepare.ts";
-import { getMerchantVault } from "./tachi-merchant-vault.ts";
+import { estimateClientTransferFeeSats, prepareClientTransfer, submitClientTransfer } from "./payout-prepare.ts";
+import { getMerchantVault, getMerchantVaultRuntime } from "./tachi-merchant-vault.ts";
 
 export type IssuedInvoice = {
   error?: string;
@@ -341,16 +341,32 @@ export function registerCommerceRoutes(app: FastifyInstance, deps: CommerceDeps)
       if (!vault.xOnlyKey) {
         return reply.code(409).send(deps.envelope(request.id, null, { error: "Connect your public key in Settings before withdrawing." }));
       }
+      // Fee estimate first; selection + reservation then run synchronously
+      // at that fee with no await in between, so a concurrent preparation
+      // cannot select the same VTXO. The reservation is persisted, so the
+      // hold survives a restart until it expires.
+      let feeSats: bigint;
+      try {
+        feeSats = await estimateClientTransferFeeSats();
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        const payout = addMerchantPayout(newPayout({
+          amountSats: amountSats.toString(),
+          destination: destination.toLowerCase(),
+          destinationKind: "x-only",
+          status: "failed",
+          executed: false,
+          note: message || NO_CREDIT_NOTE,
+        }));
+        return reply.code(409).send(deps.envelope(request.id, payout, { error: message, simulation: false, executed: false }));
+      }
       const reserved = reservedVtxoIds();
       const spent = spentVtxoIds();
       const credits = [...deps.instantCredits(), ...extraCredits().map((credit) => ({
         rail: "tachi-pay-instant" as const,
         ...credit,
       }))].filter((credit) => !reserved.has(credit.vtxoId) && !spent.has(credit.vtxoId));
-      // Reserve the selected input synchronously, before any await, so a
-      // concurrent preparation cannot select the same VTXO. The reservation
-      // is persisted, so the hold survives a restart until it expires.
-      const selected = selectCredits(credits, amountSats);
+      const selected = selectCredits(credits, amountSats, feeSats);
       const reservationTokens: string[] = [];
       let reservationFailed = false;
       for (const credit of selected ?? []) {
@@ -378,6 +394,7 @@ export function registerCommerceRoutes(app: FastifyInstance, deps: CommerceDeps)
           destinationXOnly: destination.toLowerCase(),
           merchantXOnlyKey: vault.xOnlyKey,
           credits: selected ?? credits,
+          feeSats,
         });
         const preparedIds = prepared.inputVtxoIds ?? [prepared.inputVtxoId];
         if (selected && !preparedIds.every((id) => selected.some((credit) => credit.vtxoId === id))) {
@@ -444,14 +461,31 @@ export function registerCommerceRoutes(app: FastifyInstance, deps: CommerceDeps)
       }
     }
 
+    // Same fee-first rule for the server-signed path: estimate, then
+    // synchronous selection + reservation at that fee.
+    let feeSats: bigint;
+    try {
+      const runtime = getMerchantVaultRuntime();
+      feeSats = runtime ? await runtime.adapter.estimateTransferFeeSats() : 1n;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const payout = addMerchantPayout(newPayout({
+        amountSats: amountSats.toString(),
+        destination: destination.toLowerCase(),
+        destinationKind: "x-only",
+        status: "failed",
+        executed: false,
+        note: message || NO_CREDIT_NOTE,
+      }));
+      return reply.code(409).send(deps.envelope(request.id, payout, { error: message, simulation: false, executed: false }));
+    }
     const reserved = reservedVtxoIds();
     const spent = spentVtxoIds();
     const credits = [...deps.instantCredits(), ...extraCredits().map((credit) => ({
       rail: "tachi-pay-instant" as const,
       ...credit,
     }))].filter((credit) => !reserved.has(credit.vtxoId) && !spent.has(credit.vtxoId));
-    // Same reserve-before-await rule for the server-signed path.
-    const selected = selectCredits(credits, amountSats);
+    const selected = selectCredits(credits, amountSats, feeSats);
     const reservationTokens: string[] = [];
     let reservationFailed = false;
     for (const credit of selected ?? []) {
@@ -474,7 +508,7 @@ export function registerCommerceRoutes(app: FastifyInstance, deps: CommerceDeps)
       return reply.code(409).send(deps.envelope(request.id, payout, { error: payout.note, simulation: false, executed: false }));
     }
     try {
-      const result = await transferPayout({ amountSats, destination, credits: selected ?? credits });
+      const result = await transferPayout({ amountSats, destination, credits: selected ?? credits, feeSats });
       for (const vtxoId of result.spentVtxoIds ?? [result.spentVtxoId]) markVtxoSpent(vtxoId);
       for (const token of reservationTokens) releaseVtxoReservation(token);
       if (result.change) addExtraCredit(result.change);

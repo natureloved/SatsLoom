@@ -41,13 +41,17 @@ afterEach(() => {
 const MERCHANT_XONLY = "9".repeat(64);
 const CUSTOMER_XONLY = "a".repeat(64);
 
-function merchantAdapter(transfer?: (args: { amountSats: bigint; recipientXOnlyHex: string; inputs?: Array<{ fundingTxid: string; fundingVout: number; vtxoId: string }> }) => Promise<unknown>): TachiAdapter {
+function merchantAdapter(
+  transfer?: (args: { amountSats: bigint; recipientXOnlyHex: string; feeSats?: bigint; inputs?: Array<{ fundingTxid: string; fundingVout: number; vtxoId: string }> }) => Promise<unknown>,
+  feeSats = 2n,
+): TachiAdapter {
   return {
     network: "signet",
     getExplorerUrl: (txid: string) => `https://signet.tachibtcscan.com/tx/${txid}`,
     createVault: async () => ({ id: "tb1p_stub_merchant_vault", address: "tb1p_stub_merchant_vault", csvDelay: 1008 }),
     getFundingAddress: () => "tb1q_stub_merchant_funding",
     getVaultXOnlyKey: () => MERCHANT_XONLY,
+    estimateTransferFeeSats: async () => feeSats,
     listUnspentVtxos: async () => [{ id: "d".repeat(64), amountSats: 5000n }],
     listConfirmedVaultDeposits: async () => [{ txid: "b".repeat(64), amountSats: 10_000n }],
     registerDeposit: async () => ({ broadcastHash: "c".repeat(64), vtxoId: "d".repeat(64), vtxo: {}, feeSats: 1n }),
@@ -205,6 +209,52 @@ describe("merchant invoices", () => {
     expect(again.statusCode).toBe(200);
     expect(again.json().idempotent).toBe(true);
     expect(again.json().data.transferHash).toBe(refund.json().data.transferHash);
+  });
+
+  it("completes a refund at a 1,000-sat fee by combining past the dust change", async () => {
+    // Audit proof: recorded VTXO 1,000 + another 1,500 sums to 2,500,
+    // leaving 500 sats of dust change at fee 1,000 — the old fee=1 dust
+    // check selected that set and the adapter rejected it. Selection at
+    // the real fee must combine the 5,000 VTXO too and complete.
+    addExtraCredit({ vtxoId: "7".repeat(64), fundingTxid: "8".repeat(64), fundingVout: 1, amountSats: "1500" });
+    addExtraCredit({ vtxoId: "9".repeat(64), fundingTxid: "8".repeat(64), fundingVout: 2, amountSats: "5000" });
+    setTachiMerchantVaultAdapterFactory(() => merchantAdapter(async (args) => {
+      expect(args.amountSats).toBe(1000n);
+      expect(args.feeSats).toBe(1000n);
+      expect(args.inputs?.map((entry) => entry.vtxoId)).toEqual(["d".repeat(64), "7".repeat(64), "9".repeat(64)]);
+      return {
+        transferHash: "1".repeat(64),
+        recipientVtxoId: "2".repeat(64),
+        changeVtxoId: "3".repeat(64),
+        changeVout: 1,
+        epoch: 51,
+        feeSats: 1000n,
+        inputVtxoId: "d".repeat(64),
+        inputVtxoIds: ["d".repeat(64), "7".repeat(64), "9".repeat(64)],
+      };
+    }, 1000n));
+    await ensureMerchantVault();
+    await importCustomerVault();
+    const created = await createInvoice({ amountSats: "1000", memo: "Barbing" });
+    const invoiceId = created.data.id as string;
+    const started = await app.inject({ method: "POST", url: `/api/tachi/invoices/${invoiceId}/pay-instant`, payload: {} });
+    expect(started.statusCode).toBe(202);
+    const paymentId = started.json().data.id as string;
+    for (let i = 0; i < 100; i++) {
+      const payment = getTachiPayInstantPayment(paymentId);
+      if (payment?.status === "paid" || payment?.status === "failed") break;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    expect(getTachiPayInstantPayment(paymentId)?.status).toBe("paid");
+
+    const refund = await app.inject({ method: "POST", url: `/api/invoices/${invoiceId}/refund`, payload: {} });
+    expect(refund.statusCode).toBe(200);
+    expect(refund.json().data.executed).toBe(true);
+    expect(refund.json().data.feeSats).toBe("1000");
+    // Change (1,000 + 1,500 + 5,000 - 1,000 - 1,000 fee) recorded.
+    expect(extraCredits()).toEqual([
+      { vtxoId: "3".repeat(64), fundingTxid: "1".repeat(64), fundingVout: 1, amountSats: "5500" },
+    ]);
   });
 
   it("does not mark a pay-to-vault invoice refunded when no ledger refund exists", async () => {

@@ -60,6 +60,8 @@ export type TransferPreparer = (input: {
   destinationXOnly: string;
   merchantXOnlyKey: string;
   credits: TachiCredit[];
+  /** Fee estimate fetched before coin selection; locked into the transfer. */
+  feeSats?: bigint;
 }) => Promise<PreparedTransfer>;
 
 export type TransferSubmitResult = {
@@ -73,9 +75,32 @@ export type TransferSubmitter = (signedTxHex: string, prepared: PreparedTransfer
 
 let preparer: TransferPreparer | null = null;
 let submitter: TransferSubmitter | null = null;
+let feeEstimator: (() => Promise<bigint>) | null = null;
 
 export function setTransferPreparer(next: TransferPreparer | null): void {
   preparer = next;
+}
+
+/** Test seam for the daemon fee estimate, mirroring setTransferPreparer. */
+export function setFeeEstimator(next: (() => Promise<bigint>) | null): void {
+  feeEstimator = next;
+}
+
+/**
+ * The daemon's current transfer fee, capped. Routes fetch this BEFORE
+ * coin selection + reservation so the dust check runs at the real fee,
+ * then lock the same fee into the prepared transfer.
+ */
+export async function estimateClientTransferFeeSats(): Promise<bigint> {
+  if (feeEstimator) return feeEstimator();
+  const config = loadTachiConfig();
+  const estimate = await getFeeEstimate({ baseUrl: config.daemonRpcUrl, timeoutMs: config.timeoutMs });
+  const feeSats = BigInt(Math.max(estimate.recommendedFeeSats, estimate.minFeeSats));
+  const maxFeeSats = BigInt(process.env.TACHI_MAX_FEE_SATS ?? "1000");
+  if (feeSats <= 0n || feeSats > maxFeeSats) {
+    throw new Error(`Daemon fee ${feeSats} sats is outside the allowed range (max ${maxFeeSats}).`);
+  }
+  return feeSats;
 }
 
 export function setTransferSubmitter(next: TransferSubmitter | null): void {
@@ -183,8 +208,11 @@ async function prepareLive(input: {
   destinationXOnly: string;
   merchantXOnlyKey: string;
   credits: TachiCredit[];
+  feeSats?: bigint;
 }): Promise<PreparedTransfer> {
-  const selected = selectCredits(input.credits, input.amountSats);
+  // Fee first, then selection at that fee — never the reverse.
+  const feeSats = input.feeSats ?? (await estimateClientTransferFeeSats());
+  const selected = selectCredits(input.credits, input.amountSats, feeSats);
   if (!selected) throw new Error(NO_CREDIT_NOTE);
   const config = loadTachiConfig();
   const query = { baseUrl: config.daemonRpcUrl, timeoutMs: config.timeoutMs };
@@ -198,12 +226,6 @@ async function prepareLive(input: {
     }
     const row = listed.vtxos.find((item) => item.id.toLowerCase() === credit.vtxoId.toLowerCase());
     if (row?.locked) throw new Error(`VTXO ${credit.vtxoId.slice(0, 8)}… is locked and cannot be transferred.`);
-  }
-  const estimate = await getFeeEstimate(query);
-  const feeSats = BigInt(Math.max(estimate.recommendedFeeSats, estimate.minFeeSats));
-  const maxFeeSats = BigInt(process.env.TACHI_MAX_FEE_SATS ?? "1000");
-  if (feeSats <= 0n || feeSats > maxFeeSats) {
-    throw new Error(`Daemon fee ${feeSats} sats is outside the allowed range (max ${maxFeeSats}).`);
   }
   const nonce = await getAccountNonce(Buffer.from(input.merchantXOnlyKey, "hex"), nonceQuery);
   const vault = await createVault({
@@ -249,6 +271,7 @@ export function prepareClientTransfer(input: {
   destinationXOnly: string;
   merchantXOnlyKey: string;
   credits: TachiCredit[];
+  feeSats?: bigint;
 }): Promise<PreparedTransfer> {
   const run = preparer ?? prepareLive;
   return run(input);

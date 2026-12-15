@@ -22,7 +22,7 @@ import {
   setTachiCustomerVaultAdapterFactory,
 } from "./tachi-customer-vault.ts";
 import { clearTachiPayInstantPayments, getTachiPayInstantPayment, startTachiPayInstantPayment } from "./tachi-pay-instant.ts";
-import { buildUnsignedTransfer, setTransferPreparer, setTransferSubmitter } from "./payout-prepare.ts";
+import { buildUnsignedTransfer, setFeeEstimator, setTransferPreparer, setTransferSubmitter } from "./payout-prepare.ts";
 import { createDeviceKey, signPreparedTransfer } from "../../web/src/lib/merchant-signer.ts";
 import { startTachiPayVaultPayment } from "./tachi-pay-vault.ts";
 import type { TachiAdapter } from "@satsloom/tachi-adapter";
@@ -53,6 +53,7 @@ beforeEach(() => {
   resetCommerce();
   setTransferPreparer(null);
   setTransferSubmitter(null);
+  setFeeEstimator(async () => 1n);
 });
 
 afterEach(() => {
@@ -60,6 +61,7 @@ afterEach(() => {
   setTachiCustomerVaultAdapterFactory(null);
   setTransferPreparer(null);
   setTransferSubmitter(null);
+  setFeeEstimator(null);
   clearMerchantVault();
   clearCustomerVault();
   clearTachiPayInstantPayments();

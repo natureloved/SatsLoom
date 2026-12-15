@@ -81,8 +81,17 @@ export async function executeTachiInstantRefund(
     throw new RefundNotExecuted(`The customer vault key is not available, so the refund was not sent. ${detail}`);
   }
 
-  // Synchronous selection + reservation, before any await.
+  // Fee estimate first, then synchronous selection + reservation at that
+  // fee, with no await in between — a concurrent payout or refund cannot
+  // slip between the reserved-set read and the reservation writes.
   const amountSats = BigInt(credit.amountSats);
+  let feeSats: bigint;
+  try {
+    feeSats = await merchant.adapter.estimateTransferFeeSats();
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new RefundNotExecuted(`Refund not sent — the invoice is still Settled. The network fee could not be read. ${detail}`);
+  }
   const spent = spentVtxoIds();
   const reserved = reservedVtxoIds();
   const byId = new Map<string, TachiCredit>();
@@ -95,14 +104,16 @@ export async function executeTachiInstantRefund(
   const candidates = [...byId.values()].filter(
     (candidate) => !spent.has(candidate.vtxoId) && !reserved.has(candidate.vtxoId),
   );
-  const selected = selectCredits(candidates, amountSats, credit.vtxoId);
+  const selected = selectCredits(candidates, amountSats, feeSats, credit.vtxoId);
   if (!selected) {
     const total = candidates.reduce((sum, entry) => sum + BigInt(entry.amountSats), 0n);
-    const shortfall = amountSats + 1n - total;
+    const shortfall = amountSats + feeSats - total;
     throw new RefundNotExecuted(
       `Refund not sent — the invoice is still Settled. The spendable balance is ${total} sats, ` +
-        `which does not cover the ${amountSats}-sat refund plus the network fee` +
-        (shortfall > 0n ? ` (${shortfall} sats short).` : ".") +
+        `which does not cover the ${amountSats}-sat refund plus the ${feeSats}-sat network fee` +
+        (shortfall > 0n
+          ? ` (${shortfall} sats short).`
+          : " without leaving dust change under the 1,000-sat minimum.") +
         " Receive another payment or top the vault up, then tap Refund again.",
     );
   }
@@ -123,6 +134,7 @@ export async function executeTachiInstantRefund(
       vaultId: merchant.vaultId,
       recipientXOnlyHex,
       amountSats,
+      feeSats,
       inputs: selected.map((entry) => ({
         fundingTxid: entry.fundingTxid,
         fundingVout: entry.fundingVout,

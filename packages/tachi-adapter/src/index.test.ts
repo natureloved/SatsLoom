@@ -371,6 +371,13 @@ describe("instant transfer validation", () => {
     expect(() => adapter.getVaultXOnlyKey("tb1p_unknown")).toThrow(/unknown vault/i);
   });
 
+  it("estimates the transfer fee from the daemon, capped", async () => {
+    const adapter = injectedAdapter({ recommended_fee_sat: 1000, min_fee_sat: 1 });
+    await expect(adapter.estimateTransferFeeSats()).resolves.toBe(1000n);
+    const overCap = injectedAdapter({ recommended_fee_sat: 1001, min_fee_sat: 1 });
+    await expect(overCap.estimateTransferFeeSats()).rejects.toThrow(/exceeds TACHI_MAX_FEE_SATS/i);
+  });
+
   it("refuses a malformed funding txid", async () => {
     const adapter = injectedAdapter();
     await expect(adapter.transferToMerchantVault({ ...validArgs, fundingTxid: "short" })).rejects.toThrow(/not a funding txid/i);
