@@ -412,13 +412,17 @@ export function MerchantCheckout() {
                 >
                   {statusChips}
                 </QrCard>
+                <div className="co-choice">
+                  <button type="button" className="co-primary" disabled={busy} onClick={payInstant}>Pay instantly with Tachi</button>
+                  <p>Pays your key on Tachi. Confirms in seconds.</p>
+                </div>
                 {custody === "server" && (
                   <div className="co-choice">
                     {xverseRoute.route === "app" ? (
                       <>
                         {xverseRoute.appUrl ? (
                         <a
-                          className="co-primary"
+                          className="co-secondary"
                           href={xverseRoute.appUrl}
                           onClick={(event) => {
                             /* Provider injected late: pay here instead of leaving. */
@@ -449,7 +453,7 @@ export function MerchantCheckout() {
                       </>
                     ) : (
                       <>
-                        <button type="button" className="co-primary" disabled={busy} onClick={pay}>{busy ? "Paying…" : "Pay with Xverse"}</button>
+                        <button type="button" className="co-secondary" disabled={busy} onClick={pay}>{busy ? "Paying…" : "Pay with Xverse"}</button>
                         <p>Send exactly {formatSats(invoice.amountSats)} sats.</p>
                         {xverseRoute.route === "install" && (
                           <p>
@@ -463,10 +467,6 @@ export function MerchantCheckout() {
                   </div>
                 )}
                 {custody === "merchant" && <p className="co-memo">On-chain pay is the demo vault only.</p>}
-                <div className="co-choice">
-                  <button type="button" className="co-secondary" disabled={busy} onClick={payInstant}>Pay instantly with Tachi</button>
-                  <p>Pays your key on Tachi. Confirms in seconds.</p>
-                </div>
               </>
             )}
             {payError && <p className="co-error" role="alert">{payError}</p>}

@@ -1622,13 +1622,23 @@ html[data-theme="dark"] .qr-copy:hover {
 }
 
 .co-secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   min-height: 48px;
-  border-radius: 12px;
+  padding: 12px 22px;
+  border-radius: 999px;
   border: 1.5px solid var(--line);
   background: transparent;
   color: var(--ink);
   font: 600 1rem/1 "DM Sans", system-ui, sans-serif;
+  text-decoration: none;
   cursor: pointer;
+}
+
+.loom a.co-secondary {
+  color: var(--ink);
+  text-decoration: none;
 }
 
 .co-secondary:hover {

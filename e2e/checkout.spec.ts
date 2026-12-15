@@ -92,4 +92,17 @@ test("Xverse is the only connected wallet offered", async ({ page }) => {
   await expect(page.getByRole("button", { name: "Pay with Xverse" })).toBeVisible();
   await expect(page.getByText("Send exactly 5,000 sats.")).toBeVisible();
   await expect(page.getByText(/unisat/i)).toHaveCount(0);
+
+  // Hierarchy: pay-instant is the primary action, first and most
+  // prominent; Xverse is the secondary option below it.
+  const instant = page.getByRole("button", { name: "Pay instantly with Tachi" });
+  const xverse = page.getByRole("button", { name: "Pay with Xverse" });
+  await expect(instant).toBeVisible();
+  await expect(instant).toHaveClass(/co-primary/);
+  await expect(xverse).toHaveClass(/co-secondary/);
+  const instantBox = await instant.boundingBox();
+  const xverseBox = await xverse.boundingBox();
+  expect(instantBox).not.toBeNull();
+  expect(xverseBox).not.toBeNull();
+  expect(instantBox!.y).toBeLessThan(xverseBox!.y);
 });
