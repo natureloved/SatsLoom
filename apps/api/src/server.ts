@@ -2609,6 +2609,9 @@ if (process.env.NODE_ENV !== "test" && !process.env.VERCEL) {
         observe: (railRequestId) => activeRail.observe(railRequestId),
         onPaid: (observation) => onRailObservation(observation),
         watch: (target) => watcher.watch(target),
+        prune: (paymentHash) => {
+          if (lightningRequests.delete(paymentHash)) persist();
+        },
         onError: (error, invoiceId) => app.log?.warn?.({ err: error, invoiceId }, "lightning restore observation failed; watch re-registered"),
       });
     }

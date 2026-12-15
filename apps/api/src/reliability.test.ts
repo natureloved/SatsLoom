@@ -264,3 +264,70 @@ describe("webhook outbox", () => {
     expect(delivery?.deliveryState).toBe("delivered");
   });
 });
+
+describe("persisted-state pruning", () => {
+  it("prunes settled and long-expired lightning requests on reconcile, keeps recent ones", async () => {
+    const backend = new FixtureLightningBackend();
+    const rail = new LightningRail({ backend });
+    const now = Math.floor(Date.now() / 1000);
+    const old = now - 30 * 24 * 60 * 60;
+
+    const settledOld = await rail.createRequest({ amountMsat: 1_000n, description: "settled old", expirySeconds: 600 });
+    const expiredOld = await rail.createRequest({ amountMsat: 2_000n, description: "expired old", expirySeconds: 600 });
+    const settledRecent = await rail.createRequest({ amountMsat: 3_000n, description: "settled recent", expirySeconds: 600 });
+    // Backdate expiry for the two historical records.
+    const restored = [
+      { invoiceId: "inv-settled-old", request: { ...settledOld, expiresAt: old } },
+      { invoiceId: "inv-expired-old", request: { ...expiredOld, expiresAt: old } },
+      { invoiceId: "inv-settled-recent", request: settledRecent },
+    ];
+    const persisted = new Map(restored.map(({ invoiceId, request }) => [
+      request.paymentHash,
+      serializeLightningRequest(invoiceId, request),
+    ]));
+    const credited = new Set(["inv-settled-old", "inv-settled-recent"]);
+    const watched: string[] = [];
+
+    await reconcileLightningRequests(restored, {
+      isCredited: (invoiceId) => credited.has(invoiceId),
+      observe: async (railRequestId) => ({
+        railRequestId,
+        paymentHash: railRequestId,
+        state: "expired" as const,
+      }),
+      onPaid: async () => true,
+      watch: (target) => watched.push(target.railRequestId),
+      prune: (paymentHash) => persisted.delete(paymentHash),
+      nowSeconds: () => now,
+    });
+
+    expect(persisted.has(settledOld.paymentHash)).toBe(false);
+    expect(persisted.has(expiredOld.paymentHash)).toBe(false);
+    expect(persisted.has(settledRecent.paymentHash)).toBe(true);
+    expect(watched).toEqual([]);
+  });
+
+  it("caps dead webhook outbox entries at 500 like delivered", () => {
+    const outbox = new WebhookOutbox();
+    for (let i = 0; i < 505; i += 1) {
+      const entry = outbox.enqueue({
+        id: `delivery-dead-${i}`,
+        eventId: `event-dead-${i}`,
+        invoiceId: "invoice-1",
+        event: "invoice.settled",
+        url: "https://hooks.example",
+        deliveryUrl: "https://hooks.example/satsloom",
+        payload: { invoiceId: "invoice-1" },
+        timestamp: new Date().toISOString(),
+      });
+      expect(entry).not.toBeNull();
+      for (let attempt = 0; attempt < 8; attempt += 1) {
+        outbox.recordFailure(entry!, "receiver down", 503, 1);
+      }
+      expect(entry!.status).toBe("dead");
+    }
+    const dead = outbox.entries.filter((entry) => entry.status === "dead");
+    expect(dead).toHaveLength(500);
+    expect(dead[0].id).toBe("delivery-dead-5");
+  });
+});

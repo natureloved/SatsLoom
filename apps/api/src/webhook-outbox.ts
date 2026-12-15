@@ -87,13 +87,15 @@ export class WebhookOutbox {
     return false;
   }
 
-  /** Keep pending/dead entries; delivered history is capped like the log. */
+  /** Cap delivered and dead history like the log; pending is never pruned. */
   private prune(): void {
-    const delivered = this.entries.filter((entry) => entry.status === "delivered");
-    if (delivered.length <= 500) return;
-    const drop = new Set(delivered.slice(0, delivered.length - 500).map((entry) => entry.id));
-    for (let i = this.entries.length - 1; i >= 0; i -= 1) {
-      if (drop.has(this.entries[i].id)) this.entries.splice(i, 1);
+    for (const status of ["delivered", "dead"] as const) {
+      const rows = this.entries.filter((entry) => entry.status === status);
+      if (rows.length <= 500) continue;
+      const drop = new Set(rows.slice(0, rows.length - 500).map((entry) => entry.id));
+      for (let i = this.entries.length - 1; i >= 0; i -= 1) {
+        if (drop.has(this.entries[i].id)) this.entries.splice(i, 1);
+      }
     }
   }
 }
