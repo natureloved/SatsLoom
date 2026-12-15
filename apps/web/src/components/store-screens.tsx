@@ -62,6 +62,13 @@ const SCOPES: Array<{ id: string; label: string }> = [
   { id: "webhooks:manage", label: "Webhooks" },
 ];
 
+function payoutPill(status: string): string {
+  if (status === "sent") return "pay-label pay-settled";
+  if (status === "failed") return "pay-label pay-invalid";
+  if (status === "cancelled" || status === "expired") return "pay-label pay-expired";
+  return "pay-label pay-processing";
+}
+
 function payoutLabel(status: string): string {
   if (status === "sent") return "Sent";
   if (status === "failed") return "Failed";
@@ -138,13 +145,13 @@ export function PaymentLinksScreen({ currency }: { currency: Currency }) {
         {links.length === 0 ? <EmptyNote>No links yet.</EmptyNote> : (
           <ul className="mc-list">
             {links.map((link) => (
-              <li key={link.id}>
+              <li key={link.id} className={link.active ? undefined : "mc-row-dim"}>
                 <strong>{link.title}</strong>
                 <span>{link.kind === "open" ? "Customer enters the amount" : link.currency === "sats" ? `${formatSats(link.amount)} sats` : formatFiat(link.currency, link.amount || "0")}{link.active ? "" : " · Stopped"}</span>
                 {link.active && (
                   <span className="mc-links">
                     <button type="button" className="mc-text" onClick={() => navigator.clipboard.writeText(share(link.id))}>Copy link</button>
-                    <button type="button" className="mc-text" onClick={() => {
+                    <button type="button" className="mc-text mc-text-danger" onClick={() => {
                       apiFetch(`/api/payment-links/${link.id}/disable`, { method: "POST", headers: operatorHeaders(), body: "{}" })
                         .then(() => load())
                         .catch((cause) => setError(cause instanceof Error ? cause.message : String(cause)));
@@ -284,7 +291,7 @@ export function PayoutsScreen() {
                 <tr key={row.id}>
                   <td>{formatSats(row.amountSats)}</td>
                   <td>{row.explorerUrl ? <a href={row.explorerUrl} target="_blank" rel="noreferrer">{shortDest(row.destination)}</a> : shortDest(row.destination)}</td>
-                  <td title={row.note}>{payoutLabel(row.status)}</td>
+                  <td title={row.note}><span className={payoutPill(row.status)}>{payoutLabel(row.status)}</span></td>
                 </tr>
               ))}
             </tbody>
@@ -376,11 +383,11 @@ export function DeveloperScreen() {
         )}
         <ul className="mc-list">
           {keys.map((key) => (
-            <li key={key.id}>
+            <li key={key.id} className={key.revokedAt ? "mc-row-dim" : undefined}>
               <strong>{key.label}</strong>
               <span>{key.prefix}… · {key.sandbox ? "Test" : "Live"}{key.revokedAt ? " · Revoked" : ""}</span>
               {!key.revokedAt && (
-                <button type="button" className="mc-text" onClick={() => {
+                <button type="button" className="mc-text mc-text-danger" onClick={() => {
                   apiFetch(`/api/keys/${key.id}/revoke`, { method: "POST", headers: operatorHeaders(), body: "{}" })
                     .then(() => load())
                     .catch((cause) => setError(cause instanceof Error ? cause.message : String(cause)));
@@ -411,7 +418,7 @@ export function DeveloperScreen() {
             {deliveries.slice().reverse().slice(0, 20).map((row) => (
               <li key={row.id}>
                 <strong>{row.event}</strong>
-                <span>{String(row.status)} · {new Date(row.timestamp).toLocaleString()}</span>
+                <span><span className={typeof row.status === "number" && row.status >= 200 && row.status < 300 ? "mc-delivery-ok" : "mc-delivery-bad"}>{String(row.status)}</span> · {new Date(row.timestamp).toLocaleString()}</span>
                 <button type="button" className="mc-text" onClick={() => {
                   apiFetch(`/api/webhooks/${row.id}/redeliver`, { method: "POST", headers: operatorHeaders(), body: "{}" })
                     .then(() => load())

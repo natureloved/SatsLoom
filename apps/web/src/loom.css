@@ -50,7 +50,7 @@ html[data-theme="dark"] .loom {
   --line-strong: #4A3A1E;
   --danger: #FF6D5A;
   --warning: #E8B93C;
-  --ok: #B8E069;
+  --ok: #93C5A8;
   --shadow: 0 18px 40px rgba(0, 0, 0, 0.38);
   color-scheme: dark;
 }
@@ -320,8 +320,8 @@ html[data-theme="dark"] .lp-copy h1 em { color: #E07840; }
   justify-content: center;
   min-height: 48px;
   padding: 12px 18px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
+  border: 1.5px solid var(--line-strong);
+  border-radius: 999px;
   background: var(--paper-raised);
   color: var(--ink);
   font: 600 1rem/1.2 "DM Sans", system-ui, sans-serif;
@@ -380,9 +380,17 @@ html[data-theme="dark"] .mc-pill-demo { background: #3D2C16; color: #FFD7A8; }
 }
 
 .lp-secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 48px;
+  padding: 12px 22px;
+  border: 1.5px solid var(--line-strong);
+  border-radius: 999px;
+  background: var(--paper-raised);
   color: var(--ink);
   font-weight: 600;
-  text-underline-offset: 4px;
+  text-decoration: none;
 }
 
 /* Warm v5 (10 Dec 2026): "How it works" is three numbered cards, not a
@@ -701,7 +709,7 @@ html[data-theme="dark"] .weave-meter {
 }
 
 .weave-wait {
-  background: repeating-linear-gradient(#2B1F6B 0 3px, transparent 3px 5px);
+  background: repeating-linear-gradient(#B9531F 0 3px, transparent 3px 5px);
 }
 
 html[data-theme="dark"] .weave-wait {
@@ -873,7 +881,7 @@ html[data-theme="dark"] .loom-main a {
 }
 
 .mc-table tbody tr:hover {
-  background: rgba(43, 31, 107, 0.05);
+  background: rgba(185, 83, 31, 0.05);
 }
 
 html[data-theme="dark"] .mc-table tbody tr:hover {
@@ -905,17 +913,17 @@ tr.is-weaving td {
   white-space: nowrap;
 }
 
-.pay-new { background: #E4DFF6; color: #2B1F6B; }
+.pay-new { background: #FDE4C4; color: #7A3E00; }
 .pay-processing { background: #FDE4C4; color: #7A3E00; }
 .pay-settled { background: #EEF3EC; color: #4D7C5F; border: 1px solid #CFE0D2; }
 .pay-expired { background: #E7E2DA; color: #3F3A34; }
 .pay-refunded { background: #F6D9EA; color: #7A2458; }
 .pay-invalid { background: #F8D6D2; color: #8E1E16; }
 
-html[data-theme="dark"] .pay-new { background: #33200F; color: #F5C39A; }
+html[data-theme="dark"] .pay-new { background: #3D2C16; color: #FFD7A8; }
 html[data-theme="dark"] .pay-processing { background: #3D2C16; color: #FFD7A8; }
 html[data-theme="dark"] .pay-settled { background: #123528; color: #B6F0D2; }
-html[data-theme="dark"] .pay-expired { background: #2C2832; color: #E4DDD4; }
+html[data-theme="dark"] .pay-expired { background: #2E2A24; color: #E4DDD4; }
 html[data-theme="dark"] .pay-refunded { background: #3C2232; color: #F8C8E0; }
 html[data-theme="dark"] .pay-invalid { background: #3C1C1A; color: #FFC8C2; }
 
@@ -1292,7 +1300,7 @@ label.mc-check,
   border-radius: inherit;
   padding: 3px;
   background:
-    repeating-linear-gradient(90deg, #2B1F6B 0 2px, transparent 2px 7px),
+    repeating-linear-gradient(90deg, #5B8A72 0 2px, transparent 2px 7px),
     repeating-linear-gradient(#F7931A 0 2px, transparent 2px 8px);
   -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
   mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
@@ -2236,7 +2244,7 @@ html[data-theme="dark"] .lp-tag-warn {
 html[data-theme="light"] .weave-wait {
   background: repeating-linear-gradient(#B9531F 0 3px, transparent 3px 5px);
 }
-html[data-theme="light"] .pay-new { background: #F5ECE0; color: #B9531F; }
+html[data-theme="light"] .pay-new { background: #FDE4C4; color: #7A3E00; }
 html[data-theme="light"] .co-card::before {
   background:
     repeating-linear-gradient(90deg, #B9531F 0 2px, transparent 2px 7px),
@@ -2611,6 +2619,180 @@ html[data-theme="light"] .pos-keys button:active { background: #B9531F; color: #
     font-size: 10px;
   }
 }
+
+/* ============ Alignment polish pass (15 Dec 2026) ============
+   One spacing/alignment system across surfaces: 40px theme toggle
+   centred in every header bar and flush with the page padding edge,
+   panel heads on one baseline, filters side by side when they fit,
+   stat cards in a row on mobile, destructive actions distinguished,
+   stopped/revoked rows dimmed, snippet breaks at token boundaries. */
+
+/* Theme toggle: one size, one shape, everywhere. 40px touch target,
+   soft bordered circle; headers align it centre against the brand. */
+.loom .theme-toggle {
+  width: 40px;
+  height: 40px;
+  flex: 0 0 auto;
+  align-self: center;
+  border: 1.5px solid var(--line-strong);
+  background: var(--paper-raised);
+  color: var(--ink-soft);
+}
+.loom .theme-toggle svg { width: 17px; height: 17px; }
+.loom .theme-toggle:hover {
+  border-color: var(--indigo);
+  background: var(--surface-2);
+  color: var(--ink);
+}
+/* Console mobile rail is dark in both themes: cream ring, same size,
+   padding matches the 16px page edge below it. */
+@media (max-width: 760px) {
+  .loom-rail { padding: 10px 16px; min-height: 60px; }
+  .loom-rail .rail-theme-toggle {
+    width: 40px;
+    height: 40px;
+    color: #EFE7D3;
+    border-color: rgba(246, 241, 231, 0.35);
+    background: rgba(246, 241, 231, 0.06);
+  }
+  .loom-rail .rail-theme-toggle:hover {
+    color: #FFFFFF;
+    border-color: rgba(246, 241, 231, 0.6);
+    background: rgba(246, 241, 231, 0.12);
+  }
+}
+/* Landing nav mobile: side padding matches the 20px hero column so
+   brand and toggle sit on the same edges as the content. */
+@media (max-width: 760px) {
+  .lp-nav { padding: 14px 20px 12px; }
+}
+@media (max-width: 380px) {
+  .lp-nav { gap: 8px; }
+  .lp-nav .loom-brand { font-size: 1.08rem; gap: 6px; }
+  .lp-nav .loom-logo { width: 28px; height: 28px; }
+  .lp-nav-demo { font-size: 0.88rem; }
+}
+/* POS header: store name centred between brand and toggle, banner
+   text centred over the amount column. */
+.pos-top { padding: 14px 16px 0; }
+.pos-top .mc-store { text-align: center; min-width: 0; }
+.mc-banner.pos-banner { text-align: center; }
+/* Checkout / pay-link top bar: toggle flush with the card edge. */
+.co-page { flex-direction: column; }
+.co-topbar {
+  width: min(420px, 100%);
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  margin-bottom: 12px;
+}
+
+/* Panel heads: title and actions on one baseline, actions right. */
+.mc-panel-head { flex-wrap: nowrap; }
+.mc-panel-head h2 { margin: 0; min-width: 0; }
+.mc-panel-head .mc-links { margin-left: auto; flex: none; }
+@media (max-width: 520px) {
+  .mc-panel-head h2 { font-size: 1.35rem; }
+  .mc-panel-head .mc-links { gap: 12px; font-size: 0.92rem; white-space: nowrap; }
+}
+/* Invoice filters: search grows, status select hugs, one row when
+   there is room; stacked full-width only on narrow phones. */
+.mc-filters { flex-wrap: nowrap; }
+.mc-filters input { flex: 1 1 auto; min-width: 0; }
+.mc-filters select { flex: 0 1 180px; width: auto; }
+@media (max-width: 520px) {
+  .mc-filters { flex-wrap: wrap; }
+  .mc-filters select { flex: 1 1 100%; width: 100%; }
+}
+/* Tables: order ids and amounts never break mid-token on desktop;
+   mobile rows keep the id on one line beside its pill. */
+.mc-table td:first-child { white-space: nowrap; }
+@media (min-width: 701px) {
+  .mc-table td:nth-child(3) { white-space: nowrap; }
+}
+@media (max-width: 700px) {
+  .mc-table td:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+}
+/* Stat cards: three across even on mobile (compact), not three tall
+   full-width slabs pushing the form below the fold. */
+@media (max-width: 700px) {
+  .mc-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+  .mc-stats article { padding: 14px 12px 12px; border-radius: 16px; }
+  .mc-stats strong { font-size: 1.25rem; }
+  .mc-stats span, .mc-stats small { font-size: 0.8rem; line-height: 1.35; }
+}
+/* Dashboard stat band: contained rhythm, side rows aligned to the
+   same right edge as the panel below; no dead middle on desktop. */
+.stat-band { max-width: 1040px; }
+@media (min-width: 900px) {
+  .stat-band { grid-template-columns: minmax(0, 1fr) minmax(260px, 380px); }
+}
+/* Dark vault card keeps a visible edge on the dark page. */
+html[data-theme="dark"] .mc-vault-card { border: 1px solid var(--line-strong); }
+/* Form primaries align with their inputs on mobile. */
+@media (max-width: 560px) {
+  .mc-form .mc-primary { width: 100%; }
+}
+/* Destructive text actions read as destructive; stopped/revoked
+   rows dim so live rows carry the eye. */
+.mc-text-danger { color: var(--danger); }
+.mc-row-dim { opacity: 0.55; }
+/* Webhook delivery status: failures coloured, successes sage. */
+.mc-delivery-bad { color: var(--danger); font-weight: 700; }
+.mc-delivery-ok { color: var(--ok); font-weight: 700; }
+/* Snippet wraps at spaces, never mid-token. */
+.mc-snippet { word-break: normal; overflow-wrap: break-word; }
+/* Scopes: two columns on wider panels so keys are not buried. */
+@media (min-width: 560px) {
+  .mc-scopes { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 20px; }
+  .mc-scopes legend { grid-column: 1 / -1; }
+}
+/* Landing proof chips: even two-by-two grid on mobile, no orphan. */
+@media (max-width: 700px) {
+  .lp-proof span { flex: 1 1 42%; text-align: center; font-size: 0.68rem; padding: 6px 8px; }
+  .lp-secondary { width: 100%; }
+}
+/* Demo QR centred in its card, a touch larger. */
+.lp-demo-qr { display: block; width: 144px; height: 144px; margin: 16px auto; }
+/* Divider dashes fade at both edges instead of clipping mid-dash. */
+.lp-divider {
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 24px, #000 calc(100% - 24px), transparent);
+  mask-image: linear-gradient(90deg, transparent, #000 24px, #000 calc(100% - 24px), transparent);
+}
+/* Live pill: dot stays with the first line at 320px. */
+.lp-live-pill { align-items: center; }
+@media (max-width: 360px) {
+  .lp-live-pill { font-size: 0.66rem; padding: 6px 10px; }
+}
+/* Tab bar labels never wrap or touch the edges at 320px. */
+@media (max-width: 760px) {
+  .mc-tab { font-size: 10.5px; white-space: nowrap; padding-left: 1px; padding-right: 1px; }
+  .mc-tab-fab span { font-size: 9.5px; }
+}
+/* Settings: vault address wraps cleanly with copy affordance row;
+   more-links ink with terracotta chevron, not action-terracotta. */
+.mc-more a { color: var(--ink); }
+.mc-vault-addr {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.mc-vault-addr code { flex: 1 1 220px; min-width: 0; overflow-wrap: anywhere; }
+/* Invoice timeline: connecting thread between dots. */
+.inv-timeline { position: relative; }
+.inv-timeline::before {
+  content: "";
+  position: absolute;
+  left: 3.5px;
+  top: 10px;
+  bottom: 10px;
+  width: 1px;
+  background: var(--line-strong);
+}
+.inv-dot { position: relative; z-index: 1; box-shadow: 0 0 0 3px var(--paper-raised); }
+/* Fraunces naira: a hair of tracking so the glyph clears the digit. */
+.pos-amount, .co-amount, .inv-amount { letter-spacing: -0.01em; }
 
 /* ============ Hero motion: The thread settles (15 Dec 2026) ============ */
 /* The thread and bead are part of the settled hero design. Their final

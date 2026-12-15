@@ -212,7 +212,11 @@ export function VaultSettings({
         <p className="mc-muted"><code>{vault.xOnlyKey}</code></p>
       )}
       {vault?.custody === "server" && vault.vaultAddress && (
-        <p className="mc-muted">Vault <code>{vault.vaultAddress}</code></p>
+        <p className="mc-muted mc-vault-addr">
+          <span>Vault</span>
+          <code>{vault.vaultAddress}</code>
+          <button type="button" className="inv-copy" onClick={() => navigator.clipboard.writeText(vault.vaultAddress!)}>Copy</button>
+        </p>
       )}
       {!vault && <p className="mc-muted">No key yet. Paste one, or create it on this device.</p>}
       {demoActive && (

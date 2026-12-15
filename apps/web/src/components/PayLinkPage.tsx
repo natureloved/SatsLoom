@@ -4,6 +4,7 @@ import { formatFiat, formatSats } from "../lib/payment-label";
 import { TEST_PAYMENT_NOTE } from "../lib/mode-copy";
 import { payLinkId } from "../lib/routes";
 import { Logo } from "./Logo";
+import { ThemeToggle, useTheme } from "./ThemeProvider";
 
 type LinkView = {
   id: string;
@@ -18,6 +19,7 @@ type LinkView = {
 };
 
 export function PayLinkPage() {
+  const { theme, toggle } = useTheme();
   const id = payLinkId(window.location.hash);
   const [link, setLink] = useState<LinkView | null>(null);
   const [amount, setAmount] = useState("");
@@ -78,6 +80,9 @@ export function PayLinkPage() {
 
   return (
     <div className="loom co-page">
+      <div className="co-topbar">
+        <ThemeToggle theme={theme} onToggle={toggle} />
+      </div>
       <main className="co-card">
         {error && <p className="co-error" role="alert">{error}</p>}
         {link && (

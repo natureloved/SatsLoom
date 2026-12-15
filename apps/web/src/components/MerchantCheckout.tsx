@@ -3,6 +3,7 @@ import { apiBase, apiFetch, parseCheckoutHash } from "../lib/api";
 import { formatFiat, formatSats, paymentLabel } from "../lib/payment-label";
 import { TEST_PAYMENT_NOTE } from "../lib/mode-copy";
 import { Logo } from "./Logo";
+import { ThemeToggle, useTheme } from "./ThemeProvider";
 import { QrCard } from "./QrCard";
 import { CountdownRing } from "./motifs";
 import { ReceiptVaultMotion } from "./ReceiptVaultMotion";
@@ -36,6 +37,7 @@ function btcAmount(sats: string): string {
 }
 
 export function MerchantCheckout() {
+  const { theme, toggle } = useTheme();
   const route = parseCheckoutHash();
   const [invoice, setInvoice] = useState<InvoiceView | null>(null);
   const [error, setError] = useState("");
@@ -333,6 +335,9 @@ export function MerchantCheckout() {
 
   return (
     <div className="loom co-page">
+      <div className="co-topbar">
+        <ThemeToggle theme={theme} onToggle={toggle} />
+      </div>
       <main className={receiptPlaying ? "co-card is-receipt-playing" : "co-card"}>
         {error && <p className="co-error" role="alert">{error}</p>}
         {invoice && (
