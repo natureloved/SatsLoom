@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite --config vite.config.ts --force --host 0.0.0.0",
     "build": "vite build --config vite.config.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
     "preview": "vite preview --config vite.config.ts --host 0.0.0.0"
   },
   "dependencies": {

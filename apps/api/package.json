@@ -4,9 +4,10 @@
   "type": "module",
   "scripts": {
     "build": "npm run bundle && tsc --noEmit -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
     "bundle": "node build.mjs",
     "start": "node dist/server.mjs",
-    "dev": "node dist/server.mjs"
+    "dev": "npm run bundle && node dist/server.mjs"
   },
   "dependencies": {
     "@satsloom/bolt11": "0.1.0",

@@ -9,8 +9,8 @@
   ],
   "scripts": {
     "dev": "node --experimental-strip-types scripts/dev.ts",
-    "build": "npm run build --workspace @satsloom/web",
-    "typecheck": "tsc --noEmit",
+    "build": "npm run build --workspace @satsloom/api && npm run build --workspace @satsloom/web",
+    "typecheck": "tsc --noEmit && npm run typecheck --workspace @satsloom/api && npm run typecheck --workspace @satsloom/web",
     "spike:tachi": "node --experimental-strip-types scripts/spike-tachi.ts",
     "test": "vitest run",
     "smoke:api": "node scripts/smoke-api.mjs",
