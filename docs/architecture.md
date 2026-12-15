@@ -50,6 +50,6 @@ A Bitcoin address is not a Tachi transfer output. Received instant payments are 
 ## Security boundaries
 
 - Private API routes require a Bearer `SATSLOOM_ADMIN_TOKEN` when demo mode is disabled. Use a secret manager and rotate tokens. The in-memory token-bucket limiter is a basic per-process guard, not a distributed rate limiter.
-- Webhook registration requires HTTPS, an exact configured origin, and `SATSLOOM_WEBHOOK_SECRET`; IP-literal/local hosts are rejected, DNS is resolved and pinned to public IPv4 at dispatch, and redirects are not followed. The receiver can verify `x-satsloom-signature` as HMAC-SHA256 over the exact JSON body. Delivery is best-effort and not durably queued.
+- Webhook registration requires HTTPS, an exact configured origin, and `SATSLOOM_WEBHOOK_SECRET`; IP-literal/local hosts are rejected, DNS is resolved and pinned to public IPv4 at dispatch, and redirects are not followed. The receiver can verify `x-satsloom-signature` as HMAC-SHA256 over the exact JSON body. Delivery goes through a durable outbox persisted in the store document: retries with bounded backoff, event-id deduplication, dead-letter visibility, and resume on startup.
 - `WEB_ORIGIN` is an exact browser origin for CORS; it is not an API authentication mechanism.
 - The local JSON file is not safe for concurrent writers, serverless persistence, or production financial records. Use a shared transactional database, unique idempotency constraints, and a durable webhook/outbox before production use.

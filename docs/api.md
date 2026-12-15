@@ -96,7 +96,9 @@ export function signedBySatsLoom(secret, rawBody, header) {
 }
 ```
 
-`GET /api/webhooks` is the recent delivery log. The stored URL is the origin only. `POST /api/webhooks/:id/redeliver` sends that delivery again, with a new id and timestamp.
+Deliveries go through a durable outbox: each one is persisted before the first attempt, retried with backoff (8 attempts over roughly an hour) when the receiver is down or answers non-2xx, deduplicated by event id, and resumed after an API restart. The delivery `id` in the body and `x-satsloom-delivery` header is stable across retries, so receivers can deduplicate on it. After the attempt budget the delivery dead-letters and stays visible in the log with `deliveryState: "dead"`.
+
+`GET /api/webhooks` is the recent delivery log, including `attempts` and `deliveryState` (`pending`, `delivered`, or `dead`). The stored URL is the origin only. `POST /api/webhooks/:id/redeliver` sends that delivery again as a new event, with a new id and timestamp.
 
 ## Plugins
 

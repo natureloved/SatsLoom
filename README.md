@@ -84,7 +84,7 @@ npm run smoke:api
 npm run test:e2e  # Playwright browser smoke tests (first run: npx playwright install chromium)
 ```
 
-Tests: **220 passing, 26 files**, plus 3 Playwright browser tests (landing, checkout settle, console) — verified 15 Dec 2026. CI runs typecheck, tests, builds, the browser suite, and a report-only `npm audit` on every push and pull request.
+Tests: **232 passing, 27 files**, plus 3 Playwright browser tests (landing, checkout settle, console) — verified 15 Dec 2026. CI runs typecheck, tests, builds, the browser suite, and a report-only `npm audit` on every push and pull request.
 
 ## UI
 
