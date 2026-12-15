@@ -26,8 +26,22 @@ import {
 import type { Invoice, Merchant, RouteQuote, Settlement } from "@satsloom/shared";
 import { jsonSafe } from "@satsloom/shared";
 import { checkoutTokenMatches, hashCheckoutToken, newCheckoutToken, presentedCheckoutToken, webhookSimulation } from "./checkout-auth.ts";
-import { checkStoreKey } from "./commerce-auth.ts";
-import { getStoreSettings, spentVtxoIds } from "./commerce.ts";
+import {
+  LEGACY_STORE_ID,
+  authRateLimited,
+  changePassword,
+  ensureLegacyStore,
+  loadAccounts,
+  loginAccount,
+  publicAccount,
+  publicStore,
+  registerAccount,
+  renameStore,
+  revokeSession,
+  storeNameOf,
+} from "./accounts.ts";
+import { bearerTokenOf, resolveAuth, type AuthContext } from "./request-auth.ts";
+import { getStoreSettings, loadCommerce, recordStoreId, spentVtxoIds } from "./commerce.ts";
 import { quoteFiat, registerCommerceRoutes } from "./commerce-routes.ts";
 import { webhookPoster } from "./webhook-poster.ts";
 import { webhookSignature } from "./webhook-sign.ts";
@@ -102,6 +116,12 @@ const storeFile = process.env.NODE_ENV === "test"
 // Hydrate the data directory before the JSON store and the vault files are read.
 if (databaseUrl()) {
   await hydrateDurableFiles();
+  // Accounts and commerce state load at module import, before hydration
+  // rewrites their files from Postgres; reload so the restored documents
+  // are what this process serves (and later persists) instead of the
+  // pre-hydration snapshot.
+  loadAccounts();
+  loadCommerce();
 }
 const store = new PersistentStore(storeFile);
 const loaded = store.load();
@@ -164,6 +184,9 @@ const merchant: Merchant = {
     liquidityPenalty: 0.1,
   },
 };
+
+// Pre-accounts data belongs to the legacy store, owned by the operator.
+ensureLegacyStore(storeName);
 
 const aggregates: Map<string, InvoiceAggregate> = loaded.aggregates;
 const quotes: Map<string, RouteQuote> = loaded.quotes;
@@ -315,7 +338,7 @@ async function onRailObservation(observation: PaymentObservation): Promise<boole
     verified: true,
     simulation: false,
   };
-  payouts.set(invoiceId, { ...received, id: crypto.randomUUID(), amountSats: verdict.amountMsat / 1000n, status: "credited", createdAt: new Date(verdict.settledAt * 1000).toISOString(), verification: "preimage-sha256" });
+  payouts.set(invoiceId, { ...received, id: crypto.randomUUID(), storeId: aggregateStoreId(aggregate), amountSats: verdict.amountMsat / 1000n, status: "credited", createdAt: new Date(verdict.settledAt * 1000).toISOString(), verification: "preimage-sha256" });
   // A live x402 challenge is settled: bind a macaroon to it so a retry carrying the preimage can
   // unlock the resource. The macaroon is only issued after credit, so possession of it implies a
   // payment this node actually verified.
@@ -477,6 +500,46 @@ function requireAdmin(request: any, reply: any): boolean {
   return true;
 }
 
+/** Auth context the preHandler resolved for this request. */
+function authOf(request: any): AuthContext {
+  return (request.auth as AuthContext | undefined) ?? { kind: "none", storeId: null };
+}
+
+/** The store an invoice belongs to; pre-accounts invoices are legacy. */
+function aggregateStoreId(aggregate: InvoiceAggregate): string {
+  return aggregate.storeId || LEGACY_STORE_ID;
+}
+
+function storeDisplayName(storeId: string): string {
+  return storeId === LEGACY_STORE_ID ? merchant.name : storeNameOf(storeId, merchant.name);
+}
+
+/**
+ * Operator-only routes (fund flow, customer-vault top-up, live liquidity):
+ * the admin token, or the test environment's existing bypass. A signed-in
+ * merchant gets an honest 403 — their store is not the operator's.
+ */
+function requireOperator(request: any, reply: any): boolean {
+  if (process.env.NODE_ENV === "test") return true;
+  if (authOf(request).kind === "admin") return true;
+  if (authOf(request).kind === "session" || authOf(request).kind === "apiKey") {
+    reply.code(403).send(envelope(request.id, null, { error: "That is operator-only. It is not part of a merchant store." }));
+    return false;
+  }
+  return requireAdmin(request, reply);
+}
+
+/** 404 when a merchant caller reaches for another store's invoice. */
+function invoiceForMerchant(request: any, reply: any, invoiceId: string): InvoiceAggregate | null {
+  const aggregate = aggregates.get(invoiceId);
+  const auth = authOf(request);
+  if (!aggregate || (auth.storeId && aggregateStoreId(aggregate) !== auth.storeId)) {
+    reply.code(404).send(envelope(request.id, null, { error: "invoice not found" }));
+    return null;
+  }
+  return aggregate;
+}
+
 /**
  * A checkout credential is the invoice's original checkout token or an
  * unexpired session token issued by redeeming a single-use handoff code
@@ -503,7 +566,10 @@ function authorizeInvoicePayer(request: any, reply: any, invoiceId: string): boo
   const token = presentedCheckoutToken(typeof request.headers.authorization === "string" ? request.headers.authorization : undefined);
   if (checkoutCredentialMatches(aggregates.get(invoiceId), token)) return true;
   if (adminToken && isValidAdminToken(bearerToken(request))) return true;
-  if (demoMode) return true;
+  const auth = authOf(request);
+  const aggregate = aggregates.get(invoiceId);
+  if (auth.kind === "session" && aggregate && aggregateStoreId(aggregate) === auth.storeId) return true;
+  if (demoMode && auth.kind === "demo") return true;
   reply.code(401).header("www-authenticate", "Checkout").send(envelope(request.id, null, {
     error: "A checkout token for this invoice is required (Authorization: Checkout <token>).",
   }));
@@ -823,7 +889,8 @@ function invoiceView(aggregate: InvoiceAggregate, detail = false) {
   return {
     ...aggregate.invoice,
     amountReceivedSats: (aggregate.amountReceivedSats ?? 0n).toString(),
-    storeName: merchant.name,
+    storeId: aggregateStoreId(aggregate),
+    storeName: storeDisplayName(aggregateStoreId(aggregate)),
     simulation: demoMode,
     lifecycle: aggregate.lifecycle,
     merchantStatus,
@@ -855,7 +922,7 @@ function publicInvoiceView(aggregate: InvoiceAggregate) {
     createdAt: invoice.createdAt,
     expiresAt: invoice.expiresAt,
     amountReceivedSats: (aggregate.amountReceivedSats ?? 0n).toString(),
-    storeName: merchant.name,
+    storeName: storeDisplayName(aggregateStoreId(aggregate)),
     simulation: demoMode,
     lifecycle: aggregate.lifecycle,
     merchantStatus: merchantInvoiceStatus(aggregate, Date.now(), { partial: invoiceHasPartial(aggregate.invoice.id) }),
@@ -868,17 +935,30 @@ function publicInvoiceView(aggregate: InvoiceAggregate) {
 
 /**
  * Who may read the full invoice detail (customer/order fields, payments,
- * events): the holder of that invoice checkout token, a store key with
- * invoices:read, or the operator token. Demo mode is local simulated data
- * and keeps the console working without tokens, matching the pay routes;
- * production always enforces this.
+ * events): the holder of that invoice's checkout token, or a merchant
+ * caller (session, store key, operator, demo) whose store owns the
+ * invoice. A merchant caller from another store gets neither detail nor
+ * the public view on merchant reads — the route answers 404, so invoice
+ * ids do not confirm another store's data to a signed-in stranger. The
+ * account-free checkout read still earns the checkout-safe public view.
  */
 function invoiceReadAuthorized(request: any, aggregate: InvoiceAggregate): boolean {
-  if (demoMode) return true;
   const authorization = typeof request.headers.authorization === "string" ? request.headers.authorization : undefined;
   if (checkoutCredentialMatches(aggregate, presentedCheckoutToken(authorization))) return true;
-  if (adminToken && isValidAdminToken(bearerToken(request))) return true;
-  return checkStoreKey(bearerToken(request), "GET", "/api/invoices", false).state === "ok";
+  const auth = authOf(request);
+  return auth.storeId !== null && auth.storeId === aggregateStoreId(aggregate);
+}
+
+/** True when a merchant caller is reaching into another store. */
+function crossStoreMerchant(request: any, aggregate: InvoiceAggregate): boolean {
+  const auth = authOf(request);
+  if (auth.kind === "none") return false;
+  // The anonymous demo context is the legacy merchant for legacy data, but
+  // a customer for account stores: their checkout reads stay public-view.
+  if (auth.kind === "demo" && aggregateStoreId(aggregate) !== LEGACY_STORE_ID) return false;
+  const authorization = typeof request.headers.authorization === "string" ? request.headers.authorization : undefined;
+  if (checkoutCredentialMatches(aggregate, presentedCheckoutToken(authorization))) return false;
+  return auth.storeId !== aggregateStoreId(aggregate);
 }
 
 function createDemoQuote(invoice: Invoice): RouteQuote {
@@ -917,6 +997,7 @@ function syncWebhookLog(entry: WebhookOutboxEntry) {
   if (!log) {
     log = {
       id: entry.id,
+      storeId: entry.storeId ?? LEGACY_STORE_ID,
       eventId: entry.eventId,
       invoiceId: entry.invoiceId,
       event: entry.event,
@@ -1007,6 +1088,7 @@ function enqueueWebhook(
 ): WebhookOutboxEntry | null {
   const entry = webhookOutbox.enqueue({
     id: crypto.randomUUID(),
+    storeId: aggregates.get(invoiceId) ? aggregateStoreId(aggregates.get(invoiceId)!) : LEGACY_STORE_ID,
     eventId,
     invoiceId,
     event,
@@ -1051,7 +1133,7 @@ function publishInvoiceEvent(invoiceId: string, event: string, data: unknown) {
   const destinations = new Set<string>();
   const url = webhookUrls.get(invoiceId);
   if (url) destinations.add(url);
-  const storeUrl = getStoreSettings().webhookUrl;
+  const storeUrl = getStoreSettings(aggregate ? aggregateStoreId(aggregate) : LEGACY_STORE_ID).webhookUrl;
   if (storeUrl) destinations.add(storeUrl);
   for (const destination of destinations) {
     const entry = enqueueWebhook(invoiceId, destination, event, data, eventId, timestamp);
@@ -1066,51 +1148,82 @@ app.addHook("onRequest", async (request: any, reply) => {
 });
 
 /**
- * Production write gate. Outside demo mode, every mutation needs the admin
- * token — except creating an invoice, opening a checkout session, and
- * paying an invoice with that invoice's checkout token. Creating an
- * invoice moves no money. Paying one moves only that invoice, and only
- * for a caller holding its checkout token. Fund, vault creation, top-up,
- * refunds, and simulation-only routes stay admin-gated.
+ * Auth gate. Every request resolves to a session store, a store API key's
+ * store, the operator's legacy store, the demo legacy store (demo mode /
+ * tests), or nobody. Customer routes stay account-free: checkout reads,
+ * paying an invoice with its checkout token, payment links, the Xverse
+ * hand-off, and health/status. Everything merchant-shaped needs a caller
+ * with a store; operator-only routes need the admin token. A presented
+ * but invalid bearer is denied, never downgraded to demo or public.
  */
+const PUBLIC_ROUTES = new Set([
+  "GET /api/health",
+  "GET /api/health/ready",
+  "GET /api/merchant",
+  "GET /api/tachi/status",
+  "GET /api/tachi/telemetry",
+  "GET /api/tachi/validators",
+  "GET /api/tachi/customer-vault",
+  "GET /api/tachi/invoices/:id/pay-instant/:paymentId",
+  "GET /api/tachi/invoices/:id/pay-vault/:paymentId",
+  "GET /api/invoices/:id",
+  "GET /api/invoices/:id/routes",
+  "GET /api/invoices/:id/settlement",
+  "GET /api/invoices/:id/events",
+  "GET /api/transactions/:txid",
+  "GET /api/pay/links/:id",
+  "GET /api/x402/resource",
+  "POST /api/auth/register",
+  "POST /api/auth/login",
+  "POST /api/pay/links/:id",
+  "POST /api/invoices/:id/checkout-handoff",
+  "POST /api/invoices/:id/checkout-handoff/redeem",
+]);
+
+const OPERATOR_ROUTES = new Set([
+  "POST /api/tachi/vault/fund",
+  "GET /api/tachi/vault/fund/:jobId",
+  "POST /api/tachi/vault/fund/:jobId/continue",
+  "POST /api/tachi/customer-vault/top-up",
+  // The live Lightning rail is the operator's node, not per-store custody:
+  // a merchant session must not issue against it or pay out of it.
+  "GET /api/live/liquidity",
+  "POST /api/live/invoices",
+  "GET /api/live/invoices/:id",
+  "POST /api/live/payouts",
+]);
+
 app.addHook("preHandler", async (request: any, reply) => {
-  if (process.env.NODE_ENV === "test" || demoMode || request.method === "OPTIONS") return;
+  if (!request.url.startsWith("/api/") || request.method === "OPTIONS") return;
+  const routePath = request.routeOptions?.url ?? request.url.split("?")[0];
+  const resolution = resolveAuth(request, { adminToken, demoMode, routePath });
+  if (!resolution.ok) {
+    reply.code(resolution.status).header("www-authenticate", "Bearer")
+      .send(envelope(request.id, null, { error: resolution.error }));
+    return reply;
+  }
+  request.auth = resolution.auth;
+  const auth = resolution.auth;
+
+  if (PUBLIC_ROUTES.has(`${request.method} ${routePath}`)) return;
+
+  // Paying one invoice with its checkout token needs no account.
   const payInvoiceId = customerPayInvoiceId(request);
   if (payInvoiceId) {
     const token = presentedCheckoutToken(typeof request.headers.authorization === "string" ? request.headers.authorization : undefined);
     if (checkoutCredentialMatches(aggregates.get(payInvoiceId), token)) return;
   }
-  const routePath = request.routeOptions?.url ?? request.url.split("?")[0];
-  const keyCheck = checkStoreKey(bearerToken(request), request.method, routePath, false);
-  if (keyCheck.state === "deny") {
-    reply.code(keyCheck.status).send(envelope(request.id, null, { error: keyCheck.error }));
+
+  if (OPERATOR_ROUTES.has(`${request.method} ${routePath}`)) {
+    if (!requireOperator(request, reply)) return reply;
+    return;
+  }
+
+  if (auth.kind === "none") {
+    reply.code(401).header("www-authenticate", "Bearer")
+      .send(envelope(request.id, null, { error: "Sign in to continue." }));
     return reply;
   }
-  if (keyCheck.state === "ok") return;
-  const publicRead = request.method === "GET" && (
-    routePath === "/api/health" ||
-    routePath === "/api/health/ready" ||
-    routePath === "/api/merchant" ||
-    routePath.startsWith("/api/tachi/") ||
-    routePath === "/api/x402/resource" ||
-    routePath === "/api/invoices/:id" ||
-    routePath === "/api/invoices/:id/routes" ||
-    routePath === "/api/invoices/:id/settlement" ||
-    routePath === "/api/invoices/:id/events" ||
-    routePath === "/api/transactions/:txid" ||
-    routePath === "/api/pay/links/:id" ||
-    routePath === "/api/invoices/:id/checkout-handoff" ||
-    routePath === "/api/invoices/:id/checkout-handoff/redeem"
-  );
-  const publicWrite = request.method === "POST" && (
-    routePath === "/api/invoices" ||
-    routePath === "/api/checkout/session" ||
-    routePath === "/api/pay/button" ||
-    routePath === "/api/pay/links/:id" ||
-    routePath === "/api/invoices/:id/checkout-handoff" ||
-    routePath === "/api/invoices/:id/checkout-handoff/redeem"
-  );
-  if (!publicRead && !publicWrite && !requireAdmin(request, reply)) return reply;
 });
 
 app.addHook("onClose", async () => {
@@ -1129,12 +1242,103 @@ app.addHook("onSend", async (request, reply, payload) => {
     if (allowedOrigin) reply.header("access-control-allow-origin", allowedOrigin);
   }
   reply.header("vary", "Origin");
-  reply.header("access-control-allow-methods", "GET,POST,OPTIONS");
+  reply.header("access-control-allow-methods", "GET,POST,PATCH,OPTIONS");
   reply.header("access-control-allow-headers", "content-type,idempotency-key,x-idempotency-key,authorization,x-402-payment,x-payment-invoice");
   reply.header("access-control-expose-headers", "www-authenticate,x-402-invoice-id,x-402-price-sats,x-402-payment-url");
   return payload;
 });
 app.options("/*", async (_request, reply) => reply.code(204).send());
+
+/* ------------------------------------------------------------- merchant accounts */
+
+/**
+ * Email + password accounts, one store per merchant. Register/login return
+ * the session token once; only its sha256 is stored. Errors are generic:
+ * login failure is identical for unknown email and wrong password, and a
+ * duplicate registration does not say the email is taken.
+ */
+function authRateLimitReply(request: any, reply: any, emailKey: string): boolean {
+  if (!authRateLimited(request.ip ?? "unknown", emailKey)) return false;
+  reply.header("retry-after", "900");
+  reply.code(429).send(envelope(request.id, null, { error: "Too many attempts. Try again later." }));
+  return true;
+}
+
+function sessionReply(request: any, reply: any, result: Awaited<ReturnType<typeof registerAccount>>, status: number) {
+  if (!result.ok) {
+    return reply.code(result.status).send(envelope(request.id, null, { error: result.error }));
+  }
+  return reply.code(status).send(envelope(request.id, {
+    account: publicAccount(result.account),
+    store: publicStore(result.store),
+    sessionToken: result.sessionToken,
+    expiresAt: result.expiresAt,
+  }));
+}
+
+/** The signed-in session, or a 401 already sent. Demo/admin/keys have no account. */
+function requireSession(request: any, reply: any) {
+  const auth = authOf(request);
+  if (auth.kind !== "session") {
+    reply.code(401).header("www-authenticate", "Bearer")
+      .send(envelope(request.id, null, { error: "Sign in to continue." }));
+    return null;
+  }
+  return auth.session;
+}
+
+app.post("/api/auth/register", async (request: any, reply) => {
+  const emailKey = typeof request.body?.email === "string" ? request.body.email : "";
+  if (authRateLimitReply(request, reply, emailKey)) return;
+  const result = await registerAccount({
+    email: request.body?.email,
+    password: request.body?.password,
+    storeName: request.body?.storeName,
+  });
+  return sessionReply(request, reply, result, 201);
+});
+
+app.post("/api/auth/login", async (request: any, reply) => {
+  const emailKey = typeof request.body?.email === "string" ? request.body.email : "";
+  if (authRateLimitReply(request, reply, emailKey)) return;
+  const result = await loginAccount({ email: request.body?.email, password: request.body?.password });
+  return sessionReply(request, reply, result, 200);
+});
+
+app.post("/api/auth/logout", async (request: any, reply) => {
+  if (!requireSession(request, reply)) return;
+  revokeSession(bearerTokenOf(request));
+  return reply.code(204).send();
+});
+
+app.get("/api/auth/me", async (request: any, reply) => {
+  const session = requireSession(request, reply);
+  if (!session) return;
+  return envelope(request.id, {
+    account: publicAccount(session.account),
+    store: publicStore(session.store),
+  });
+});
+
+app.post("/api/auth/change-password", async (request: any, reply) => {
+  const session = requireSession(request, reply);
+  if (!session) return;
+  if (authRateLimitReply(request, reply, session.account.email)) return;
+  const result = await changePassword(session, {
+    currentPassword: request.body?.currentPassword,
+    newPassword: request.body?.newPassword,
+  });
+  if (!result.ok) return reply.code(result.status).send(envelope(request.id, null, { error: result.error }));
+  return envelope(request.id, { ok: true });
+});
+
+app.patch("/api/auth/store", async (request: any, reply) => {
+  const session = requireSession(request, reply);
+  if (!session) return;
+  const store = renameStore(session, request.body?.name);
+  if (!store) return reply.code(400).send(envelope(request.id, null, { error: "Give your store a name." }));
+  return envelope(request.id, { store: publicStore(store) });
+});
 
 app.get("/api/health", async (request) => {
   // Uptime pings must stay cheap. The rail check is local for the fixture and
@@ -1343,7 +1547,7 @@ app.get("/api/tachi/validators", async (request) => envelope(request.id, [], { s
  * pay-to-vault deposit (POST /api/tachi/invoices/:id/pay-vault) instead.
  */
 app.post("/api/tachi/vault/fund", async (request: any, reply) => {
-  if (process.env.NODE_ENV !== "test" && !requireAdmin(request, reply)) return;
+  if (!requireOperator(request, reply)) return;
   if (!isTachiFundEnabled()) {
     return reply.code(503).send(envelope(request.id, null, {
       error: "Tachi vault funding is not enabled: set SATSLOOM_TACHI_FUND_ENABLED=true to opt in. It spends signet test coins from a fresh disposable vault.",
@@ -1366,7 +1570,7 @@ app.get("/api/tachi/vault/fund/:jobId", async (request: any, reply) => {
 });
 
 app.post("/api/tachi/vault/fund/:jobId/continue", async (request: any, reply) => {
-  if (process.env.NODE_ENV !== "test" && !requireAdmin(request, reply)) return;
+  if (!requireOperator(request, reply)) return;
   if (!isTachiFundEnabled()) {
     return reply.code(503).send(envelope(request.id, null, { error: "Tachi vault funding is not enabled: set SATSLOOM_TACHI_FUND_ENABLED=true to opt in." }));
   }
@@ -1406,10 +1610,13 @@ app.post("/api/tachi/vault/fund/:jobId/continue", async (request: any, reply) =>
  * crediting the wrong VTXO.
  */
 app.post("/api/tachi/merchant-vault/connect", async (request: any, reply) => {
-  if (process.env.NODE_ENV !== "test" && !demoMode && !requireAdmin(request, reply)) return;
+  const auth = authOf(request);
+  if (auth.kind === "apiKey") {
+    return reply.code(403).send(envelope(request.id, null, { error: "Store API keys cannot do that. Sign in to the console instead." }));
+  }
   const xOnlyKey = typeof request.body?.xOnlyKey === "string" ? request.body.xOnlyKey : "";
   try {
-    const vault = connectMerchantPublicKey(xOnlyKey);
+    const vault = connectMerchantPublicKey(xOnlyKey, auth.storeId ?? LEGACY_STORE_ID);
     return envelope(request.id, vault);
   } catch (error) {
     return reply.code(400).send(envelope(request.id, null, { error: error instanceof Error ? error.message : String(error) }));
@@ -1417,14 +1624,22 @@ app.post("/api/tachi/merchant-vault/connect", async (request: any, reply) => {
 });
 
 app.post("/api/tachi/merchant-vault", async (request: any, reply) => {
-  if (process.env.NODE_ENV !== "test" && !requireAdmin(request, reply)) return;
+  // Creating a store's demo vault: that store's session, or the operator
+  // for the legacy store. Demo-mode anonymous stays refused, as before.
+  const auth = authOf(request);
+  if (process.env.NODE_ENV !== "test" && auth.kind !== "session" && auth.kind !== "admin") {
+    if (auth.kind === "apiKey") {
+      return reply.code(403).send(envelope(request.id, null, { error: "Store API keys cannot do that. Sign in to the console instead." }));
+    }
+    return requireAdmin(request, reply);
+  }
   if (!isTachiFundEnabled()) {
     return reply.code(503).send(envelope(request.id, null, {
       error: "Tachi merchant settlement is not enabled: set SATSLOOM_TACHI_FUND_ENABLED=true to opt in. It creates a persistent merchant vault on Bitcoin signet.",
     }));
   }
   try {
-    const vault = await ensureMerchantVault();
+    const vault = await ensureMerchantVault(auth.storeId ?? LEGACY_STORE_ID);
     return envelope(request.id, vault);
   } catch (error) {
     return reply.code(502).send(envelope(request.id, null, { error: error instanceof Error ? error.message : String(error) }));
@@ -1432,10 +1647,11 @@ app.post("/api/tachi/merchant-vault", async (request: any, reply) => {
 });
 
 app.get("/api/tachi/merchant-vault", async (request: any, reply) => {
-  const vault = getMerchantVault();
+  const auth = authOf(request);
+  const vault = getMerchantVault(auth.storeId ?? LEGACY_STORE_ID);
   if (!vault) return reply.code(404).send(envelope(request.id, null, { error: "No merchant vault exists yet; create one first (POST /api/tachi/merchant-vault)" }));
   let spendableSats: string | null = null;
-  const runtime = getMerchantVaultRuntime();
+  const runtime = getMerchantVaultRuntime(auth.storeId ?? LEGACY_STORE_ID);
   if (runtime) {
     try {
       const vtxos = await runtime.adapter.listUnspentVtxos(runtime.vaultId);
@@ -1474,7 +1690,7 @@ app.post("/api/tachi/invoices/:id/pay-vault", async (request: any, reply) => {
   if (inFlight) {
     return reply.code(409).send(envelope(request.id, null, { error: `A ${inFlight.rail} payment for this invoice is already in flight (payment ${inFlight.id}); wait for it to settle or fail before starting another` }));
   }
-  const merchantVault = getMerchantVault();
+  const merchantVault = getMerchantVault(aggregateStoreId(aggregate));
   if (!merchantVault) {
     return reply.code(409).send(envelope(request.id, null, { error: "No merchant vault exists yet; create one first (POST /api/tachi/merchant-vault)" }));
   }
@@ -1487,7 +1703,7 @@ app.post("/api/tachi/invoices/:id/pay-vault", async (request: any, reply) => {
   aggregate.invoice.expiresAt = new Date(Date.now() + tachiPayVaultDeadlineMs()).toISOString();
   let payment;
   try {
-    payment = startTachiPayVaultPayment(aggregate.invoice.id, aggregate.invoice.amountSats, onTachiPayVaultSettled);
+    payment = startTachiPayVaultPayment(aggregate.invoice.id, aggregate.invoice.amountSats, onTachiPayVaultSettled, aggregateStoreId(aggregate));
   } catch (error) {
     return reply.code(409).send(envelope(request.id, null, { error: error instanceof Error ? error.message : String(error) }));
   }
@@ -1569,7 +1785,7 @@ app.post("/api/tachi/invoices/:id/pay-instant", async (request: any, reply) => {
   if (inFlight) {
     return reply.code(409).send(envelope(request.id, null, { error: `A ${inFlight.rail} payment for this invoice is already in flight (payment ${inFlight.id}); wait for it to settle or fail before starting another` }));
   }
-  if (!getMerchantVault()) {
+  if (!getMerchantVault(aggregateStoreId(aggregate))) {
     return reply.code(409).send(envelope(request.id, null, { error: "No merchant vault exists yet; create one first (POST /api/tachi/merchant-vault)" }));
   }
   if (!getCustomerVault()) {
@@ -1577,7 +1793,7 @@ app.post("/api/tachi/invoices/:id/pay-instant", async (request: any, reply) => {
   }
   let payment;
   try {
-    payment = startTachiPayInstantPayment(aggregate.invoice.id, aggregate.invoice.amountSats, onTachiPayInstantSettled);
+    payment = startTachiPayInstantPayment(aggregate.invoice.id, aggregate.invoice.amountSats, onTachiPayInstantSettled, aggregateStoreId(aggregate));
   } catch (error) {
     return reply.code(409).send(envelope(request.id, null, { error: error instanceof Error ? error.message : String(error) }));
   }
@@ -1628,7 +1844,7 @@ app.get("/api/tachi/customer-vault", async (request: any, reply) => {
  * holds a spendable VTXO is not deposited into again.
  */
 app.post("/api/tachi/customer-vault/top-up", async (request: any, reply) => {
-  if (process.env.NODE_ENV !== "test" && !requireAdmin(request, reply)) return;
+  if (!requireOperator(request, reply)) return;
   if (!isTachiFundEnabled()) {
     return reply.code(503).send(envelope(request.id, null, { error: "Tachi instant settlement is not enabled: set SATSLOOM_TACHI_FUND_ENABLED=true to opt in." }));
   }
@@ -1643,15 +1859,27 @@ app.post("/api/tachi/customer-vault/top-up", async (request: any, reply) => {
   }
 });
 
-app.get("/api/merchant", async (request) => envelope(request.id, {
-  ...merchant,
-  currency: getStoreSettings().currency,
-  sandbox: getStoreSettings().sandbox,
-}));
+app.get("/api/merchant", async (request: any) => {
+  // Public legacy identity for checkout pages; a signed-in merchant (or
+  // key/operator) sees their own store instead.
+  const storeId = authOf(request).storeId ?? LEGACY_STORE_ID;
+  return envelope(request.id, {
+    ...merchant,
+    id: storeId === LEGACY_STORE_ID ? merchant.id : storeId,
+    storeId,
+    name: storeDisplayName(storeId),
+    currency: getStoreSettings(storeId).currency,
+    sandbox: getStoreSettings(storeId).sandbox,
+  });
+});
 
-app.get("/api/overview", async (request) => {
-  const sandbox = getStoreSettings().sandbox;
-  const all = [...aggregates.values()].filter((item) => (item.sandbox === true) === sandbox);
+app.get("/api/overview", async (request: any) => {
+  const auth = authOf(request);
+  const storeId = auth.storeId ?? LEGACY_STORE_ID;
+  const sandbox = getStoreSettings(storeId).sandbox;
+  const all = [...aggregates.values()].filter(
+    (item) => aggregateStoreId(item) === storeId && (item.sandbox === true) === sandbox,
+  );
   const settled = all.filter((item) => item.lifecycle === "SETTLED");
   const refunded = all.filter((item) => item.lifecycle === "REFUNDED");
   const pending = all.filter((item) => {
@@ -1661,7 +1889,7 @@ app.get("/api/overview", async (request) => {
   const settledSats = settled.reduce((sum, item) => sum + item.invoice.amountSats, 0n);
   const realSettled = settled.filter((item) => item.settlement?.simulation === false);
   return envelope(request.id, {
-    storeName: merchant.name,
+    storeName: storeDisplayName(storeId),
     invoiceCount: all.length,
     settledCount: settled.length,
     settledSats,
@@ -1669,10 +1897,10 @@ app.get("/api/overview", async (request) => {
     pendingSats: pending.reduce((sum, item) => sum + item.invoice.amountSats, 0n),
     refundedSats: refunded.reduce((sum, item) => sum + item.invoice.amountSats, 0n),
     revenueSats: settledSats,
-    // The finite demo pool pay-instant spends from. Overview is operator-
-    // authenticated in production (not a public read), so the usable pool
-    // balance and its low warning live here, not on a public route.
-    payInstantPool: getPayInstantPoolStatus(),
+    // The finite demo pool pay-instant spends from is global operator
+    // infrastructure, not a merchant balance: only the operator (and the
+    // local demo) sees its usable balance and low-pool warning.
+    payInstantPool: auth.kind === "admin" || auth.kind === "demo" ? getPayInstantPoolStatus() : null,
     routingLiquiditySats: 0n,
     simulatedRoutingLiquiditySats: 1_350_000n,
     reservedLiquiditySats: liquidity.reservedSats,
@@ -1680,13 +1908,25 @@ app.get("/api/overview", async (request) => {
 });
 
 app.get("/api/liquidity", async (request) => envelope(request.id, liquidity, { simulation: true }));
-app.get("/api/transactions", async (request) => {
-  const rows = [...transactions.values()];
+app.get("/api/transactions", async (request: any) => {
+  const storeId = authOf(request).storeId ?? LEGACY_STORE_ID;
+  const rows = [...transactions.values()].filter((row) => {
+    const aggregate = aggregates.get(row.invoiceId);
+    return aggregate ? aggregateStoreId(aggregate) === storeId : storeId === LEGACY_STORE_ID;
+  });
   const simulation = rows.length === 0 || rows.every((row) => row.simulation !== false);
   return envelope(request.id, rows, { simulation });
 });
-app.get("/api/refunds", async (request) => envelope(request.id, [...refunds.values()], { simulation: true }));
-app.get("/api/payouts", async (request) => envelope(request.id, [...payouts.values()], { simulation: true }));
+app.get("/api/refunds", async (request: any) => {
+  const storeId = authOf(request).storeId ?? LEGACY_STORE_ID;
+  const rows = [...refunds.values()].filter((row) => recordStoreId(row) === storeId);
+  return envelope(request.id, rows, { simulation: true });
+});
+app.get("/api/payouts", async (request: any) => {
+  const storeId = authOf(request).storeId ?? LEGACY_STORE_ID;
+  const rows = [...payouts.values()].filter((row) => recordStoreId(row) === storeId);
+  return envelope(request.id, rows, { simulation: true });
+});
 
 /** null = invalid, undefined = omitted. */
 function optionalText(value: unknown, max: number): string | undefined | null {
@@ -1719,7 +1959,7 @@ function optionalRedirect(value: unknown): string | undefined | null {
  * Issues a merchant invoice and a one-invoice checkout token.
  * The token is returned once, in this response. Reads of the invoice never include it.
  */
-async function issueMerchantInvoice(body: any, options?: { sandbox?: boolean; paymentLinkId?: string }): Promise<{ error?: string; invoice?: Invoice; aggregate?: InvoiceAggregate; checkoutToken?: string; webhookUrl?: string | null }> {
+async function issueMerchantInvoice(body: any, options?: { sandbox?: boolean; paymentLinkId?: string; storeId?: string }): Promise<{ error?: string; invoice?: Invoice; aggregate?: InvoiceAggregate; checkoutToken?: string; webhookUrl?: string | null }> {
   if (body?.currency !== undefined && body?.currency !== "" && body?.currency !== "sats" && body?.currency !== "USD" && body?.currency !== "NGN") {
     return { error: "currency must be sats, USD, or NGN" };
   }
@@ -1776,7 +2016,8 @@ async function issueMerchantInvoice(body: any, options?: { sandbox?: boolean; pa
   const aggregate = markQuoted(createInvoiceAggregate(invoice));
   aggregate.checkoutTokenHash = hashCheckoutToken(checkoutToken);
   aggregate.pricing = pricing;
-  aggregate.sandbox = options?.sandbox ?? getStoreSettings().sandbox;
+  aggregate.storeId = options?.storeId || LEGACY_STORE_ID;
+  aggregate.sandbox = options?.sandbox ?? getStoreSettings(aggregate.storeId).sandbox;
   if (options?.paymentLinkId) aggregate.paymentLinkId = options.paymentLinkId;
   aggregates.set(invoice.id, aggregate);
   quotes.set(invoice.id, createDemoQuote(invoice));
@@ -1794,14 +2035,17 @@ async function issueMerchantInvoice(body: any, options?: { sandbox?: boolean; pa
 }
 
 app.post("/api/invoices", async (request: any, reply) => {
-  // Creating an invoice moves no money, so it is not simulation-gated:
-  // it works in demo mode and in production. Only the payment itself is
-  // real or simulated, and the envelope says which.
-  const keyCheck = checkStoreKey(bearerToken(request), "POST", "/api/invoices", false);
-  if (keyCheck.state === "deny") return reply.code(keyCheck.status).send(envelope(request.id, null, { error: keyCheck.error }));
+  // Invoice creation is merchant work (POS charging included): a session,
+  // a store key with invoices:write, the operator, or the local demo.
+  // The preHandler already refused the unauthenticated in production.
+  const auth = authOf(request);
+  const storeId = auth.storeId ?? LEGACY_STORE_ID;
   if (hasInvalidIdempotencyKey(request)) return reply.code(400).send(envelope(request.id, null, { error: "Idempotency-Key must be 8-200 safe characters" }));
-  const outcome = await withIdempotency("invoice.create", request, async () => {
-  const issued = await issueMerchantInvoice(request.body, { sandbox: keyCheck.state === "ok" ? keyCheck.key.sandbox : undefined });
+  const outcome = await withIdempotency(`invoice.create:${storeId}`, request, async () => {
+  const issued = await issueMerchantInvoice(request.body, {
+    sandbox: auth.kind === "apiKey" ? auth.key.sandbox : undefined,
+    storeId,
+  });
   if (!issued.invoice || !issued.aggregate || !issued.checkoutToken) {
     return { status: 400, remember: false, body: envelope(request.id, null, { error: issued.error ?? "Could not create invoice" }) };
   }
@@ -1809,7 +2053,8 @@ app.post("/api/invoices", async (request: any, reply) => {
     ...issued.invoice,
     lifecycle: issued.aggregate.lifecycle,
     merchantStatus: merchantInvoiceStatus(issued.aggregate),
-    storeName: merchant.name,
+    storeId,
+    storeName: storeDisplayName(storeId),
     checkoutToken: issued.checkoutToken,
     checkoutUrl: `/#checkout/${issued.invoice.id}/${issued.checkoutToken}`,
     paymentUrl: `/#checkout/${issued.invoice.id}`,
@@ -1822,15 +2067,15 @@ app.post("/api/invoices", async (request: any, reply) => {
 });
 
 app.post("/api/checkout/session", async (request: any, reply) => {
-  // Like invoice creation: opening a checkout session moves no money.
-  const keyCheck = checkStoreKey(bearerToken(request), "POST", "/api/checkout/session", false);
-  if (keyCheck.state === "deny") return reply.code(keyCheck.status).send(envelope(request.id, null, { error: keyCheck.error }));
+  // Like invoice creation: merchant-authenticated (session or store key).
+  const auth = authOf(request);
+  const storeId = auth.storeId ?? LEGACY_STORE_ID;
   if (hasInvalidIdempotencyKey(request)) return reply.code(400).send(envelope(request.id, null, { error: "Idempotency-Key must be 8-200 safe characters" }));
-  const outcome = await withIdempotency("checkout.session", request, async () => {
+  const outcome = await withIdempotency(`checkout.session:${storeId}`, request, async () => {
   const issued = await issueMerchantInvoice({
     ...request.body,
     memo: typeof request.body?.memo === "string" ? request.body.memo : `Order ${request.body?.orderId ?? ""}`.trim(),
-  }, { sandbox: keyCheck.state === "ok" ? keyCheck.key.sandbox : undefined });
+  }, { sandbox: auth.kind === "apiKey" ? auth.key.sandbox : undefined, storeId });
   if (!issued.invoice || !issued.checkoutToken) {
     return { status: 400, remember: false, body: envelope(request.id, null, { error: issued.error ?? "Could not open checkout" }) };
   }
@@ -1855,18 +2100,18 @@ app.post("/api/checkout/session", async (request: any, reply) => {
 });
 
 app.get("/api/invoices", async (request: any, reply) => {
-  const keyCheck = checkStoreKey(bearerToken(request), "GET", "/api/invoices", false);
-  if (keyCheck.state === "deny") return reply.code(keyCheck.status).send(envelope(request.id, null, { error: keyCheck.error }));
+  const storeId = authOf(request).storeId ?? LEGACY_STORE_ID;
   const query = request.query ?? {};
   const books = query.books === "all" || query.books === "test" || query.books === "live"
     ? query.books
-    : (getStoreSettings().sandbox ? "test" : "live");
+    : (getStoreSettings(storeId).sandbox ? "test" : "live");
   const statusFilter = typeof query.status === "string" && query.status.trim() ? query.status.trim().toLowerCase() : "";
   const q = typeof query.q === "string" ? query.q.trim().toLowerCase() : "";
   const limitRaw = Number(query.limit ?? 100);
   const limit = Number.isFinite(limitRaw) ? Math.min(200, Math.max(1, Math.floor(limitRaw))) : 100;
   const seen = new Set<string>();
   const rows = [...aggregates.values()]
+    .filter((aggregate) => aggregateStoreId(aggregate) === storeId)
     .map((aggregate) => invoiceView(aggregate, false))
     .filter((row) => {
       if (seen.has(row.id)) return false;
@@ -1893,12 +2138,11 @@ app.get("/api/invoices", async (request: any, reply) => {
  * ISO dates on createdAt. No checkout token or hash ever rides it.
  */
 app.get("/api/invoices/export.csv", async (request: any, reply) => {
-  const keyCheck = checkStoreKey(bearerToken(request), "GET", "/api/invoices/export.csv", false);
-  if (keyCheck.state === "deny") return reply.code(keyCheck.status).send(envelope(request.id, null, { error: keyCheck.error }));
+  const storeId = authOf(request).storeId ?? LEGACY_STORE_ID;
   const query = request.query ?? {};
   const books = query.books === "all" || query.books === "test" || query.books === "live"
     ? query.books
-    : (getStoreSettings().sandbox ? "test" : "live");
+    : (getStoreSettings(storeId).sandbox ? "test" : "live");
   const statusFilter = typeof query.status === "string" && query.status.trim() ? query.status.trim().toLowerCase() : "";
   const q = typeof query.q === "string" ? query.q.trim().toLowerCase() : "";
   const fromMs = typeof query.from === "string" && query.from ? Date.parse(query.from) : null;
@@ -1908,6 +2152,7 @@ app.get("/api/invoices/export.csv", async (request: any, reply) => {
   }
   const seen = new Set<string>();
   const rows = [...aggregates.values()]
+    .filter((aggregate) => aggregateStoreId(aggregate) === storeId)
     .filter((aggregate) => {
       if (seen.has(aggregate.invoice.id)) return false;
       seen.add(aggregate.invoice.id);
@@ -1956,7 +2201,9 @@ app.get("/api/invoices/export.csv", async (request: any, reply) => {
 
 app.get("/api/invoices/:id", async (request: any, reply) => {
   const aggregate = aggregates.get(request.params.id);
-  if (!aggregate) return reply.code(404).send(envelope(request.id, null, { error: "invoice not found" }));
+  if (!aggregate || crossStoreMerchant(request, aggregate)) {
+    return reply.code(404).send(envelope(request.id, null, { error: "invoice not found" }));
+  }
   // The id alone (it travels in the checkout URL) only earns the
   // checkout-safe view; customer/order detail needs a capability.
   const view = invoiceReadAuthorized(request, aggregate)
@@ -1983,8 +2230,10 @@ app.post("/api/invoices/:id/checkout-handoff", async (request: any, reply) => {
   // Issuance is original-token only: a redeemed session token keeps
   // read/pay for its 24h, but must not mint further handoffs, or that
   // expiry would be illusory (each redemption would renew it forever).
-  const authorized = demoMode
+  const auth = authOf(request);
+  const authorized = (demoMode && auth.kind === "demo")
     || checkoutTokenMatches(aggregate.checkoutTokenHash, presentedCheckoutToken(authorization))
+    || (auth.kind === "session" && auth.storeId === aggregateStoreId(aggregate))
     || (adminToken && isValidAdminToken(bearerToken(request)));
   if (!authorized) {
     return reply.code(401).header("www-authenticate", "Checkout").send(envelope(request.id, null, {
@@ -2027,10 +2276,10 @@ app.post("/api/invoices/:id/checkout-handoff/redeem", async (request: any, reply
 });
 
 app.post("/api/invoices/:id/test-pay", async (request: any, reply) => {
-  const keyCheck = checkStoreKey(bearerToken(request), "POST", "/api/invoices/:id/test-pay", false);
-  if (keyCheck.state === "deny") return reply.code(keyCheck.status).send(envelope(request.id, null, { error: keyCheck.error }));
   const aggregate = aggregates.get(request.params.id);
-  if (!aggregate) return reply.code(404).send(envelope(request.id, null, { error: "invoice not found" }));
+  if (!aggregate || crossStoreMerchant(request, aggregate)) {
+    return reply.code(404).send(envelope(request.id, null, { error: "invoice not found" }));
+  }
   if (aggregate.sandbox !== true) {
     return reply.code(409).send(envelope(request.id, null, { error: "This is a live invoice. Test payment only works on a test-mode invoice.", executed: false }));
   }
@@ -2066,8 +2315,8 @@ app.post("/api/invoices/:id/test-pay", async (request: any, reply) => {
 
 app.post("/api/invoices/:id/simulate-payment", async (request: any, reply) => {
   if (!requireSimulation(request, reply)) return;
-  const aggregate = aggregates.get(request.params.id);
-  if (!aggregate) return reply.code(404).send(envelope(request.id, null, { error: "invoice not found" }));
+  const aggregate = invoiceForMerchant(request, reply, request.params.id);
+  if (!aggregate) return;
   try {
     const result = confirmPayment(aggregate);
     if (!result.idempotent) {
@@ -2086,6 +2335,9 @@ app.get("/api/invoices/:id/events", async (request: any, reply: any) => {
   // The stream carries full invoice detail (snapshot + settlement events),
   // so it needs the same capability as a detailed read. Clients without a
   // token poll the checkout-safe public view instead.
+  if (crossStoreMerchant(request, aggregate)) {
+    return reply.code(404).send(envelope(request.id, null, { error: "invoice not found" }));
+  }
   if (!invoiceReadAuthorized(request, aggregate)) {
     return reply.code(401).header("www-authenticate", "Checkout").send(envelope(request.id, null, {
       error: "A checkout token for this invoice is required (Authorization: Checkout <token>).",
@@ -2113,13 +2365,18 @@ app.get("/api/invoices/:id/events", async (request: any, reply: any) => {
 });
 
 app.get("/api/invoices/:id/routes", async (request: any, reply) => {
+  const aggregate = aggregates.get(request.params.id);
+  if (aggregate && crossStoreMerchant(request, aggregate)) {
+    return reply.code(404).send(envelope(request.id, null, { error: "invoice not found" }));
+  }
   const quote = quotes.get(request.params.id);
   return quote ? envelope(request.id, quote, { simulation: true }) : reply.code(404).send(envelope(request.id, null, { error: "quote not found" }));
 });
 
 app.post("/api/invoices/:id/select-route", async (request: any, reply) => {
   if (!requireSimulation(request, reply)) return;
-  const aggregate = aggregates.get(request.params.id);
+  const aggregate = invoiceForMerchant(request, reply, request.params.id);
+  if (!aggregate) return;
   const quote = quotes.get(request.params.id);
   if (!aggregate || !quote) return reply.code(404).send(envelope(request.id, null, { error: "invoice or quote not found" }));
   try {
@@ -2134,7 +2391,8 @@ app.post("/api/invoices/:id/select-route", async (request: any, reply) => {
 
 app.post("/api/invoices/:id/invalidate-best-route", async (request: any, reply) => {
   if (!requireSimulation(request, reply)) return;
-  const aggregate = aggregates.get(request.params.id);
+  const aggregate = invoiceForMerchant(request, reply, request.params.id);
+  if (!aggregate) return;
   const quote = quotes.get(request.params.id);
   if (!aggregate || !quote) return reply.code(404).send(envelope(request.id, null, { error: "invoice or quote not found" }));
   if (["SETTLED", "REFUNDED", "SETTLEMENT_FAILED", "REFUND_REQUIRED"].includes(aggregate.lifecycle)) {
@@ -2150,7 +2408,8 @@ app.post("/api/invoices/:id/invalidate-best-route", async (request: any, reply) 
 
 app.post("/api/invoices/:id/settle", async (request: any, reply) => {
   if (!requireSimulation(request, reply)) return;
-  const aggregate = aggregates.get(request.params.id);
+  const aggregate = invoiceForMerchant(request, reply, request.params.id);
+  if (!aggregate) return;
   const quote = quotes.get(request.params.id);
   if (!aggregate || !quote) return reply.code(404).send(envelope(request.id, null, { error: "invoice or quote not found" }));
   try {
@@ -2178,8 +2437,9 @@ app.post("/api/invoices/:id/settle", async (request: any, reply) => {
 });
 
 app.post("/api/invoices/:id/refund", async (request: any, reply) => {
-  const aggregate = aggregates.get(request.params.id);
-  if (!aggregate) return reply.code(404).send(envelope(request.id, null, { error: "invoice not found" }));
+  const aggregate = invoiceForMerchant(request, reply, request.params.id);
+  if (!aggregate) return;
+  const storeId = aggregateStoreId(aggregate);
   const reason = typeof request.body?.reason === "string" ? request.body.reason.slice(0, 200) : "Merchant requested refund";
   const tachiSettled = aggregate.settlement?.simulation === false &&
     (aggregate.settlement.routeId === "tachi-pay-instant" || aggregate.settlement.routeId === "tachi-pay-vault");
@@ -2193,13 +2453,14 @@ app.post("/api/invoices/:id/refund", async (request: any, reply) => {
     }
     try {
       const refundCandidates = [...aggregates.values()]
-        .filter((item) => item.lifecycle === "SETTLED" && item.tachiCredit?.rail === "tachi-pay-instant")
+        .filter((item) => aggregateStoreId(item) === storeId && item.lifecycle === "SETTLED" && item.tachiCredit?.rail === "tachi-pay-instant")
         .map((item) => item.tachiCredit!);
-      const result = await executeTachiInstantRefund(aggregate.tachiCredit, refundCandidates);
+      const result = await executeTachiInstantRefund(aggregate.tachiCredit, refundCandidates, storeId);
       aggregate.invoice.status = "refunded";
       aggregate.lifecycle = "REFUNDED";
       const refund = {
         id: crypto.randomUUID(),
+        storeId,
         invoiceId: aggregate.invoice.id,
         status: "refunded",
         reason,
@@ -2229,6 +2490,7 @@ app.post("/api/invoices/:id/refund", async (request: any, reply) => {
   aggregate.lifecycle = "REFUNDED";
   const refund = {
     id: crypto.randomUUID(),
+    storeId,
     invoiceId: aggregate.invoice.id,
     amountSats: aggregate.invoice.amountSats,
     status: "refunded",
@@ -2252,6 +2514,7 @@ app.post("/api/payouts", async (request: any, reply) => {
   if (!destination) return reply.code(400).send(envelope(request.id, null, { error: "destination label is required; payouts are simulation records and do not broadcast" }));
   const payout = {
     id: crypto.randomUUID(),
+    storeId: authOf(request).storeId ?? LEGACY_STORE_ID,
     amountSats,
     destination,
     status: "queued",
@@ -2266,6 +2529,9 @@ app.post("/api/payouts", async (request: any, reply) => {
 
 app.get("/api/invoices/:id/settlement", async (request: any, reply) => {
   const aggregate = aggregates.get(request.params.id);
+  if (aggregate && crossStoreMerchant(request, aggregate)) {
+    return reply.code(404).send(envelope(request.id, null, { error: "invoice not found" }));
+  }
   return aggregate
     ? envelope(request.id, { settlement: aggregate.settlement ?? null, lifecycle: aggregate.lifecycle, decision: aggregate.decision, fallbackHistory: aggregate.fallbackHistory })
     : reply.code(404).send(envelope(request.id, null, { error: "invoice not found" }));
@@ -2273,6 +2539,10 @@ app.get("/api/invoices/:id/settlement", async (request: any, reply) => {
 
 app.get("/api/transactions/:txid", async (request: any, reply) => {
   const settlement = transactions.get(request.params.txid);
+  const owner = settlement ? aggregates.get(settlement.invoiceId) : undefined;
+  if (settlement && owner && crossStoreMerchant(request, owner)) {
+    return reply.code(404).send(envelope(request.id, null, { error: "transaction not found" }));
+  }
   return settlement
     ? envelope(request.id, settlement, { simulation: settlement.simulation })
     : reply.code(404).send(envelope(request.id, null, { error: "transaction not found" }));
@@ -2337,6 +2607,7 @@ app.get("/api/x402/resource", async (request: any, reply) => {
       }));
     }
     const aggregate = markQuoted(createInvoiceAggregate(invoice));
+    aggregate.storeId = LEGACY_STORE_ID;
     aggregate.purpose = "x402-live";
     aggregates.set(invoice.id, aggregate);
     registerLightningRequest(invoice.id, paymentRequest);
@@ -2397,6 +2668,7 @@ app.get("/api/x402/resource", async (request: any, reply) => {
     expiresAt: new Date(now.getTime() + 15 * 60_000).toISOString(),
   };
   const aggregate = markQuoted(createInvoiceAggregate(invoice));
+  aggregate.storeId = LEGACY_STORE_ID;
   aggregate.purpose = "x402-demo";
   aggregates.set(invoice.id, aggregate);
   quotes.set(invoice.id, createDemoQuote(invoice));
@@ -2514,6 +2786,7 @@ app.post("/api/live/invoices", async (request: any, reply) => {
     }));
   }
   const aggregate = markQuoted(createInvoiceAggregate(invoice));
+  aggregate.storeId = authOf(request).storeId ?? LEGACY_STORE_ID;
   aggregates.set(invoice.id, aggregate);
   // Persisted and watched before the response: the payer may settle before
   // it is even delivered, and a restart must restore this watch.
@@ -2541,8 +2814,8 @@ app.get("/api/live/invoices/:id", async (request: any, reply) => {
   if (railUnavailable()) {
     return reply.code(503).send(envelope(request.id, null, { error: "No Lightning node is configured" }));
   }
-  const aggregate = aggregates.get(request.params.id);
-  if (!aggregate) return reply.code(404).send(envelope(request.id, null, { error: "invoice not found" }));
+  const aggregate = invoiceForMerchant(request, reply, request.params.id);
+  if (!aggregate) return;
   const paymentHash = correspondence.paymentHashFor(request.params.id);
   const paymentRequest = paymentHash ? paymentRequests.get(paymentHash) : undefined;
   if (!paymentRequest) {
@@ -2625,6 +2898,7 @@ app.post("/api/live/payouts", async (request: any, reply) => {
     const result = await activeRail.pay(invoice, maxFeeMsat);
     const payoutRecord = {
       id: crypto.randomUUID(),
+      storeId: authOf(request).storeId ?? LEGACY_STORE_ID,
       paymentHash: result.paymentHash,
       preimage: result.preimage,
       amountMsat: result.paidMsat,
@@ -2648,46 +2922,48 @@ app.post("/api/live/payouts", async (request: any, reply) => {
   }
 });
 
-function publicWebhookLogs() {
-  return webhookLogs.map(({ deliveryUrl: _deliveryUrl, ...rest }) => rest);
+function publicWebhookLogs(storeId: string) {
+  return webhookLogs
+    .filter((log) => (log.storeId || LEGACY_STORE_ID) === storeId)
+    .map(({ deliveryUrl: _deliveryUrl, storeId: _storeId, ...rest }) => rest);
 }
 
-async function redeliverWebhook(id: string) {
-  const existing = webhookLogs.find((log) => log.id === id);
+async function redeliverWebhook(id: string, storeId: string) {
+  const existing = webhookLogs.find((log) => log.id === id && (log.storeId || LEGACY_STORE_ID) === storeId);
   if (!existing?.deliveryUrl) return null;
   const entry = await dispatchWebhook(existing.invoiceId, existing.deliveryUrl, existing.event, existing.payload);
   const created = entry ? webhookLogs.find((log) => log.id === entry.id) : undefined;
   if (!created) return null;
-  const { deliveryUrl: _deliveryUrl, ...rest } = created;
+  const { deliveryUrl: _deliveryUrl, storeId: _storeId, ...rest } = created;
   return rest;
 }
 
 registerCommerceRoutes(app, {
   envelope,
   demoMode,
-  storeName: merchant.name,
-  bearerToken,
-  requireAdmin,
+  storeName: storeDisplayName,
+  authOf,
   optionalText,
   optionalRedirect,
   validatedWebhookUrl,
   parseSats,
   issueInvoice: (body, options) => issueMerchantInvoice(body, options),
   checkoutPath: (invoiceId, token) => `/#checkout/${invoiceId}/${token}`,
-  pendingSats: () => {
-    const sandbox = getStoreSettings().sandbox;
+  pendingSats: (storeId: string) => {
+    const sandbox = getStoreSettings(storeId).sandbox;
     return [...aggregates.values()]
-      .filter((item) => (item.sandbox === true) === sandbox)
+      .filter((item) => aggregateStoreId(item) === storeId && (item.sandbox === true) === sandbox)
       .filter((item) => {
         const status = merchantInvoiceStatus(item, Date.now(), { partial: invoiceHasPartial(item.invoice.id) });
         return status === "New" || status === "Processing";
       })
       .reduce((sum, item) => sum + item.invoice.amountSats, 0n);
   },
-  instantCredits: () => {
+  instantCredits: (storeId: string) => {
     const spent = spentVtxoIds();
     const credits = [];
     for (const aggregate of aggregates.values()) {
+      if (aggregateStoreId(aggregate) !== storeId) continue;
       const credit = aggregate.tachiCredit;
       if (!credit || credit.rail !== "tachi-pay-instant" || aggregate.lifecycle !== "SETTLED") continue;
       if (spent.has(credit.vtxoId)) continue;

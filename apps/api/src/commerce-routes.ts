@@ -33,7 +33,8 @@ import {
   type ApiScope,
   type MerchantPayout,
 } from "./commerce.ts";
-import { checkStoreKey, type KeyCheck } from "./commerce-auth.ts";
+import { recordStoreId } from "./commerce.ts";
+import type { AuthContext } from "./request-auth.ts";
 import {
   MAINNET_PAYOUT_NOTE,
   NO_CREDIT_NOTE,
@@ -56,19 +57,20 @@ export type IssuedInvoice = {
 export type CommerceDeps = {
   envelope: (requestId: string, data: unknown, extra?: Record<string, unknown>) => Record<string, unknown>;
   demoMode: boolean;
-  storeName: string;
-  bearerToken: (request: any) => string | undefined;
-  requireAdmin: (request: any, reply: any) => boolean;
+  /** Display name for a store (account store name, or the legacy env name). */
+  storeName: (storeId: string) => string;
+  /** Auth context resolved by the server preHandler. */
+  authOf: (request: any) => AuthContext;
   optionalText: (value: unknown, max: number) => string | undefined | null;
   optionalRedirect: (value: unknown) => string | undefined | null;
   validatedWebhookUrl: (value: string) => string | null;
   parseSats: (value: unknown) => bigint | null;
-  issueInvoice: (body: any, options?: { sandbox?: boolean; paymentLinkId?: string }) => Promise<IssuedInvoice>;
+  issueInvoice: (body: any, options?: { sandbox?: boolean; paymentLinkId?: string; storeId?: string }) => Promise<IssuedInvoice>;
   checkoutPath: (invoiceId: string, token: string) => string;
-  pendingSats: () => bigint;
-  instantCredits: () => TachiCredit[];
-  redeliverWebhook: (id: string) => Promise<unknown | null>;
-  publicWebhookLogs: () => unknown[];
+  pendingSats: (storeId: string) => bigint;
+  instantCredits: (storeId: string) => TachiCredit[];
+  redeliverWebhook: (id: string, storeId: string) => Promise<unknown | null>;
+  publicWebhookLogs: (storeId: string) => unknown[];
   hasInvalidIdempotencyKey: (request: any) => boolean;
   withIdempotency: (
     scope: string,
@@ -83,10 +85,10 @@ function currencyOf(value: unknown): StoreCurrency | null {
   return null;
 }
 
-function deny(reply: any, check: KeyCheck, envelope: CommerceDeps["envelope"], requestId: string): boolean {
-  if (check.state !== "deny") return false;
-  reply.code(check.status).send(envelope(requestId, null, { error: check.error }));
-  return true;
+/** Public payout shape: the storeId is routing, not merchant data. */
+function publicPayout(payout: MerchantPayout): MerchantPayout {
+  const { storeId: _storeId, ...rest } = payout;
+  return rest as MerchantPayout;
 }
 
 function newPayout(partial: Omit<MerchantPayout, "id" | "createdAt" | "simulation"> & { simulation?: false }): MerchantPayout {
@@ -102,27 +104,35 @@ export function registerCommerceRoutes(app: FastifyInstance, deps: CommerceDeps)
   const saved = savedPrices();
   if (saved) seedRateCache(saved);
 
-  const guard = (request: any, reply: any, routePath: string, required: boolean): boolean => {
-    const check = checkStoreKey(deps.bearerToken(request), request.method, routePath, required);
-    if (deny(reply, check, deps.envelope, request.id)) return false;
-    if (check.state === "ok") request.storeKey = check.key;
-    return true;
-  };
-
-  const operator = (request: any, reply: any): boolean => {
-    if (deps.demoMode || process.env.NODE_ENV === "test") return true;
-    return deps.requireAdmin(request, reply);
+  /**
+   * Merchant-console guard. The server preHandler already resolved the
+   * caller (session / store key / operator / demo) and scope-checked any
+   * API key; here we only refuse the unauthenticated and, for
+   * console-only routes, API keys. Returns the caller's storeId.
+   */
+  const guard = (request: any, reply: any, options: { consoleOnly?: boolean } = {}): string | null => {
+    const auth = deps.authOf(request);
+    if (auth.kind === "none" || !auth.storeId) {
+      reply.code(401).header("www-authenticate", "Bearer").send(deps.envelope(request.id, null, { error: "Sign in to continue." }));
+      return null;
+    }
+    if (options.consoleOnly && auth.kind === "apiKey") {
+      reply.code(403).send(deps.envelope(request.id, null, { error: "Store API keys cannot do that. Sign in to the console instead." }));
+      return null;
+    }
+    if (auth.kind === "apiKey") request.storeKey = auth.key;
+    return auth.storeId;
   };
 
   app.get("/api/store/settings", async (request: any, reply) => {
-    if (!guard(request, reply, "/api/store/settings", false)) return;
-    if (!operator(request, reply)) return;
-    return deps.envelope(request.id, { ...getStoreSettings(), storeName: deps.storeName });
+    const storeId = guard(request, reply, { consoleOnly: true });
+    if (!storeId) return;
+    return deps.envelope(request.id, { ...getStoreSettings(storeId), storeName: deps.storeName(storeId) });
   });
 
   app.post("/api/store/settings", async (request: any, reply) => {
-    if (!guard(request, reply, "/api/store/settings", false)) return;
-    if (!operator(request, reply)) return;
+    const storeId = guard(request, reply, { consoleOnly: true });
+    if (!storeId) return;
     const body = request.body ?? {};
     const next: { currency?: StoreCurrency; sandbox?: boolean; webhookUrl?: string } = {};
     if (body.currency !== undefined) {
@@ -147,18 +157,18 @@ export function registerCommerceRoutes(app: FastifyInstance, deps: CommerceDeps)
         next.webhookUrl = validated;
       }
     }
-    return deps.envelope(request.id, updateStoreSettings(next));
+    return deps.envelope(request.id, updateStoreSettings(next, storeId));
   });
 
   app.get("/api/keys", async (request: any, reply) => {
-    if (!guard(request, reply, "/api/keys", false)) return;
-    if (!operator(request, reply)) return;
-    return deps.envelope(request.id, { keys: listApiKeys() });
+    const storeId = guard(request, reply, { consoleOnly: true });
+    if (!storeId) return;
+    return deps.envelope(request.id, { keys: listApiKeys(storeId) });
   });
 
   app.post("/api/keys", async (request: any, reply) => {
-    if (!guard(request, reply, "/api/keys", false)) return;
-    if (!operator(request, reply)) return;
+    const storeId = guard(request, reply, { consoleOnly: true });
+    if (!storeId) return;
     const label = deps.optionalText(request.body?.label, 40);
     if (!label) return reply.code(400).send(deps.envelope(request.id, null, { error: "label is required" }));
     const rawScopes = Array.isArray(request.body?.scopes) ? request.body.scopes : ["invoices:write"];
@@ -171,7 +181,7 @@ export function registerCommerceRoutes(app: FastifyInstance, deps: CommerceDeps)
     }
     if (scopes.length === 0) return reply.code(400).send(deps.envelope(request.id, null, { error: "Choose what this key can do." }));
     try {
-      const created = createApiKey({ label, scopes, sandbox: getStoreSettings().sandbox });
+      const created = createApiKey({ label, scopes, sandbox: getStoreSettings(storeId).sandbox, storeId });
       return deps.envelope(request.id, { ...created.key, secret: created.secret });
     } catch (error) {
       return reply.code(409).send(deps.envelope(request.id, null, { error: error instanceof Error ? error.message : String(error) }));
@@ -179,20 +189,22 @@ export function registerCommerceRoutes(app: FastifyInstance, deps: CommerceDeps)
   });
 
   app.post("/api/keys/:id/revoke", async (request: any, reply) => {
-    if (!guard(request, reply, "/api/keys/:id/revoke", false)) return;
-    if (!operator(request, reply)) return;
-    const key = revokeApiKey(request.params.id);
+    const storeId = guard(request, reply, { consoleOnly: true });
+    if (!storeId) return;
+    const key = revokeApiKey(request.params.id, storeId);
     if (!key) return reply.code(404).send(deps.envelope(request.id, null, { error: "Key not found." }));
     return deps.envelope(request.id, key);
   });
 
   app.get("/api/payment-links", async (request: any, reply) => {
-    if (!guard(request, reply, "/api/payment-links", false)) return;
-    return deps.envelope(request.id, { links: listPaymentLinks() });
+    const storeId = guard(request, reply);
+    if (!storeId) return;
+    return deps.envelope(request.id, { links: listPaymentLinks(storeId) });
   });
 
   app.post("/api/payment-links", async (request: any, reply) => {
-    if (!guard(request, reply, "/api/payment-links", false)) return;
+    const storeId = guard(request, reply);
+    if (!storeId) return;
     const title = deps.optionalText(request.body?.title, 80);
     if (!title) return reply.code(400).send(deps.envelope(request.id, null, { error: "Give the link a name." }));
     const kind = request.body?.kind === "open" ? "open" : request.body?.kind === "fixed" ? "fixed" : null;
@@ -200,7 +212,7 @@ export function registerCommerceRoutes(app: FastifyInstance, deps: CommerceDeps)
     if (request.body?.currency !== undefined && currencyOf(request.body.currency) === null) {
       return reply.code(400).send(deps.envelope(request.id, null, { error: "currency must be sats, USD, or NGN" }));
     }
-    const currency = currencyOf(request.body?.currency) ?? getStoreSettings().currency;
+    const currency = currencyOf(request.body?.currency) ?? getStoreSettings(storeId).currency;
     const note = deps.optionalText(request.body?.note, 200);
     if (note === null) return reply.code(400).send(deps.envelope(request.id, null, { error: "note must be plain text" }));
     let amount: string | undefined;
@@ -208,13 +220,14 @@ export function registerCommerceRoutes(app: FastifyInstance, deps: CommerceDeps)
       amount = fixedAmount(request.body?.amount, currency) ?? undefined;
       if (!amount) return reply.code(400).send(deps.envelope(request.id, null, { error: currency === "sats" ? "Enter an amount in sats." : "Enter a price like 10.00" }));
     }
-    const link = createPaymentLink({ title, kind, currency, amount, note: note || undefined });
+    const link = createPaymentLink({ title, kind, currency, amount, note: note || undefined, storeId });
     return deps.envelope(request.id, link);
   });
 
   app.post("/api/payment-links/:id/disable", async (request: any, reply) => {
-    if (!guard(request, reply, "/api/payment-links/:id/disable", false)) return;
-    const link = disablePaymentLink(request.params.id);
+    const storeId = guard(request, reply);
+    if (!storeId) return;
+    const link = disablePaymentLink(request.params.id, storeId);
     if (!link) return reply.code(404).send(deps.envelope(request.id, null, { error: "Payment link not found." }));
     return deps.envelope(request.id, link);
   });
@@ -230,8 +243,8 @@ export function registerCommerceRoutes(app: FastifyInstance, deps: CommerceDeps)
       amount: link.amount ?? null,
       note: link.note ?? null,
       active: link.active,
-      storeName: deps.storeName,
-      sandbox: getStoreSettings().sandbox,
+      storeName: deps.storeName(recordStoreId(link)),
+      sandbox: getStoreSettings(recordStoreId(link)).sandbox,
     });
   });
 
@@ -243,6 +256,7 @@ export function registerCommerceRoutes(app: FastifyInstance, deps: CommerceDeps)
     const amount = link.kind === "fixed" ? link.amount : request.body?.amount;
     const issued = await deps.issueInvoice(invoiceBody(link.currency, amount, link.title, link.note), {
       paymentLinkId: link.id,
+      storeId: recordStoreId(link),
     });
     if (!issued.invoice || !issued.checkoutToken) {
       return reply.code(400).send(deps.envelope(request.id, null, { error: issued.error ?? "Could not start this payment." }));
@@ -255,11 +269,15 @@ export function registerCommerceRoutes(app: FastifyInstance, deps: CommerceDeps)
   });
 
   app.post("/api/pay/button", async (request: any, reply) => {
-    if (!guard(request, reply, "/api/pay/button", true)) return;
+    const storeId = guard(request, reply);
+    if (!storeId) return;
+    if (deps.authOf(request).kind !== "apiKey") {
+      return reply.code(401).send(deps.envelope(request.id, null, { error: "A store API key is required (Authorization: Bearer sl_…)." }));
+    }
     if (deps.hasInvalidIdempotencyKey(request)) {
       return reply.code(400).send(deps.envelope(request.id, null, { error: "Idempotency-Key must be 8-200 safe characters" }));
     }
-    const outcome = await deps.withIdempotency("pay.button", request, async () => {
+    const outcome = await deps.withIdempotency(`pay.button:${storeId}`, request, async () => {
     if (request.body?.currency !== undefined && currencyOf(request.body.currency) === null) {
       return { status: 400, remember: false, body: deps.envelope(request.id, null, { error: "currency must be sats, USD, or NGN" }) };
     }
@@ -275,7 +293,7 @@ export function registerCommerceRoutes(app: FastifyInstance, deps: CommerceDeps)
       orderId: orderId || undefined,
       redirectUrl: redirectUrl || undefined,
       buyerEmail: request.body?.buyerEmail,
-    }, { sandbox: request.storeKey?.sandbox });
+    }, { sandbox: request.storeKey?.sandbox, storeId });
     if (!issued.invoice || !issued.checkoutToken) {
       return { status: 400, remember: false, body: deps.envelope(request.id, null, { error: issued.error ?? "Could not start this payment." }) };
     }
@@ -291,9 +309,10 @@ export function registerCommerceRoutes(app: FastifyInstance, deps: CommerceDeps)
   });
 
   app.get("/api/merchant/balance", async (request: any, reply) => {
-    if (!guard(request, reply, "/api/merchant/balance", false)) return;
-    const vault = await readVaultBalances();
-    const pendingSats = deps.pendingSats();
+    const storeId = guard(request, reply);
+    if (!storeId) return;
+    const vault = await readVaultBalances(storeId);
+    const pendingSats = deps.pendingSats(storeId);
     const available = vault.spendableSats;
     let note = "Available is what your key can send on Tachi. Waiting is invoices that are not paid yet. Pay-to-vault deposits are not withdrawn to a Bitcoin address from here.";
     if (!vault.vaultAddress) note = "Connect your vault in Settings to see a balance.";
@@ -309,12 +328,14 @@ export function registerCommerceRoutes(app: FastifyInstance, deps: CommerceDeps)
   });
 
   app.get("/api/merchant/payouts", async (request: any, reply) => {
-    if (!guard(request, reply, "/api/merchant/payouts", false)) return;
-    return deps.envelope(request.id, listMerchantPayouts(), { simulation: false });
+    const storeId = guard(request, reply);
+    if (!storeId) return;
+    return deps.envelope(request.id, listMerchantPayouts(storeId).map(publicPayout), { simulation: false });
   });
 
   app.post("/api/merchant/payouts", async (request: any, reply) => {
-    if (!guard(request, reply, "/api/merchant/payouts", false)) return;
+    const storeId = guard(request, reply);
+    if (!storeId) return;
     const amountSats = deps.parseSats(request.body?.amountSats);
     if (amountSats === null) return reply.code(400).send(deps.envelope(request.id, null, { error: "Enter an amount in sats." }));
     const destination = typeof request.body?.destination === "string" ? request.body.destination.trim() : "";
@@ -326,6 +347,7 @@ export function registerCommerceRoutes(app: FastifyInstance, deps: CommerceDeps)
     }
     if (kind === "signet-address" || kind === "mainnet-address") {
       const payout = addMerchantPayout(newPayout({
+        storeId,
         amountSats: amountSats.toString(),
         destination,
         destinationKind: kind,
@@ -333,10 +355,10 @@ export function registerCommerceRoutes(app: FastifyInstance, deps: CommerceDeps)
         executed: false,
         note: kind === "mainnet-address" ? MAINNET_PAYOUT_NOTE : ONCHAIN_PAYOUT_NOTE,
       }));
-      return deps.envelope(request.id, payout, { simulation: false, executed: false });
+      return deps.envelope(request.id, publicPayout(payout), { simulation: false, executed: false });
     }
 
-    const vault = getMerchantVault();
+    const vault = getMerchantVault(storeId);
     if (vault?.custody === "merchant") {
       if (!vault.xOnlyKey) {
         return reply.code(409).send(deps.envelope(request.id, null, { error: "Connect your public key in Settings before withdrawing." }));
@@ -351,6 +373,7 @@ export function registerCommerceRoutes(app: FastifyInstance, deps: CommerceDeps)
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         const payout = addMerchantPayout(newPayout({
+        storeId,
           amountSats: amountSats.toString(),
           destination: destination.toLowerCase(),
           destinationKind: "x-only",
@@ -358,11 +381,11 @@ export function registerCommerceRoutes(app: FastifyInstance, deps: CommerceDeps)
           executed: false,
           note: message || NO_CREDIT_NOTE,
         }));
-        return reply.code(409).send(deps.envelope(request.id, payout, { error: message, simulation: false, executed: false }));
+        return reply.code(409).send(deps.envelope(request.id, publicPayout(payout), { error: message, simulation: false, executed: false }));
       }
-      const reserved = reservedVtxoIds();
+      const reserved = reservedVtxoIds(Date.now(), storeId);
       const spent = spentVtxoIds();
-      const credits = [...deps.instantCredits(), ...extraCredits().map((credit) => ({
+      const credits = [...deps.instantCredits(storeId), ...extraCredits(storeId).map((credit) => ({
         rail: "tachi-pay-instant" as const,
         ...credit,
       }))].filter((credit) => !reserved.has(credit.vtxoId) && !spent.has(credit.vtxoId));
@@ -370,7 +393,7 @@ export function registerCommerceRoutes(app: FastifyInstance, deps: CommerceDeps)
       const reservationTokens: string[] = [];
       let reservationFailed = false;
       for (const credit of selected ?? []) {
-        const token = reserveVtxo(credit.vtxoId, "prepare", PAYOUT_PREPARE_TTL_MS);
+        const token = reserveVtxo(credit.vtxoId, "prepare", PAYOUT_PREPARE_TTL_MS, Date.now(), storeId);
         if (!token) { reservationFailed = true; break; }
         reservationTokens.push(token);
       }
@@ -379,6 +402,7 @@ export function registerCommerceRoutes(app: FastifyInstance, deps: CommerceDeps)
       }
       if (selected && reservationFailed) {
         const payout = addMerchantPayout(newPayout({
+        storeId,
           amountSats: amountSats.toString(),
           destination: destination.toLowerCase(),
           destinationKind: "x-only",
@@ -386,7 +410,7 @@ export function registerCommerceRoutes(app: FastifyInstance, deps: CommerceDeps)
           executed: false,
           note: "That balance is already reserved by another withdrawal in progress. Try again shortly.",
         }));
-        return reply.code(409).send(deps.envelope(request.id, payout, { error: payout.note, simulation: false, executed: false }));
+        return reply.code(409).send(deps.envelope(request.id, publicPayout(payout), { error: payout.note, simulation: false, executed: false }));
       }
       try {
         const prepared = await prepareClientTransfer({
@@ -401,6 +425,7 @@ export function registerCommerceRoutes(app: FastifyInstance, deps: CommerceDeps)
           throw new Error("Prepared transfer does not spend the reserved inputs.");
         }
         const payout = addMerchantPayout(newPayout({
+        storeId,
           amountSats: amountSats.toString(),
           destination: destination.toLowerCase(),
           destinationKind: "x-only",
@@ -415,11 +440,12 @@ export function registerCommerceRoutes(app: FastifyInstance, deps: CommerceDeps)
           reservationExpiresAt = bindVtxoReservation(token, payout.id) ?? reservationExpiresAt;
         }
         if (reservationExpiresAt) updateMerchantPayout(payout.id, { reservationExpiresAt });
-        return deps.envelope(request.id, getMerchantPayout(payout.id) ?? payout, { simulation: false, executed: false });
+        return deps.envelope(request.id, publicPayout(getMerchantPayout(payout.id, storeId) ?? payout), { simulation: false, executed: false });
       } catch (error) {
         for (const token of reservationTokens) releaseVtxoReservation(token);
         const message = error instanceof Error ? error.message : String(error);
         const payout = addMerchantPayout(newPayout({
+        storeId,
           amountSats: amountSats.toString(),
           destination: destination.toLowerCase(),
           destinationKind: "x-only",
@@ -427,7 +453,7 @@ export function registerCommerceRoutes(app: FastifyInstance, deps: CommerceDeps)
           executed: false,
           note: message || NO_CREDIT_NOTE,
         }));
-        return reply.code(409).send(deps.envelope(request.id, payout, { error: message, simulation: false, executed: false }));
+        return reply.code(409).send(deps.envelope(request.id, publicPayout(payout), { error: message, simulation: false, executed: false }));
       }
     }
 
@@ -436,6 +462,7 @@ export function registerCommerceRoutes(app: FastifyInstance, deps: CommerceDeps)
       try {
         const result = await stub({ amountSats, destination: destination.toLowerCase() });
         const payout = addMerchantPayout(newPayout({
+        storeId,
           amountSats: amountSats.toString(),
           destination: destination.toLowerCase(),
           destinationKind: "x-only",
@@ -446,10 +473,11 @@ export function registerCommerceRoutes(app: FastifyInstance, deps: CommerceDeps)
           explorerUrl: result.explorerUrl,
           feeSats: result.feeSats,
         }));
-        return deps.envelope(request.id, payout, { simulation: false, executed: true });
+        return deps.envelope(request.id, publicPayout(payout), { simulation: false, executed: true });
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         const payout = addMerchantPayout(newPayout({
+        storeId,
           amountSats: amountSats.toString(),
           destination: destination.toLowerCase(),
           destinationKind: "x-only",
@@ -457,7 +485,7 @@ export function registerCommerceRoutes(app: FastifyInstance, deps: CommerceDeps)
           executed: false,
           note: message,
         }));
-        return reply.code(409).send(deps.envelope(request.id, payout, { error: message, simulation: false, executed: false }));
+        return reply.code(409).send(deps.envelope(request.id, publicPayout(payout), { error: message, simulation: false, executed: false }));
       }
     }
 
@@ -465,11 +493,12 @@ export function registerCommerceRoutes(app: FastifyInstance, deps: CommerceDeps)
     // synchronous selection + reservation at that fee.
     let feeSats: bigint;
     try {
-      const runtime = getMerchantVaultRuntime();
+      const runtime = getMerchantVaultRuntime(storeId);
       feeSats = runtime ? await runtime.adapter.estimateTransferFeeSats() : 1n;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       const payout = addMerchantPayout(newPayout({
+        storeId,
         amountSats: amountSats.toString(),
         destination: destination.toLowerCase(),
         destinationKind: "x-only",
@@ -477,11 +506,11 @@ export function registerCommerceRoutes(app: FastifyInstance, deps: CommerceDeps)
         executed: false,
         note: message || NO_CREDIT_NOTE,
       }));
-      return reply.code(409).send(deps.envelope(request.id, payout, { error: message, simulation: false, executed: false }));
+      return reply.code(409).send(deps.envelope(request.id, publicPayout(payout), { error: message, simulation: false, executed: false }));
     }
-    const reserved = reservedVtxoIds();
+    const reserved = reservedVtxoIds(Date.now(), storeId);
     const spent = spentVtxoIds();
-    const credits = [...deps.instantCredits(), ...extraCredits().map((credit) => ({
+    const credits = [...deps.instantCredits(storeId), ...extraCredits(storeId).map((credit) => ({
       rail: "tachi-pay-instant" as const,
       ...credit,
     }))].filter((credit) => !reserved.has(credit.vtxoId) && !spent.has(credit.vtxoId));
@@ -489,7 +518,7 @@ export function registerCommerceRoutes(app: FastifyInstance, deps: CommerceDeps)
     const reservationTokens: string[] = [];
     let reservationFailed = false;
     for (const credit of selected ?? []) {
-      const token = reserveVtxo(credit.vtxoId, "server-transfer", PAYOUT_PREPARE_TTL_MS);
+      const token = reserveVtxo(credit.vtxoId, "server-transfer", PAYOUT_PREPARE_TTL_MS, Date.now(), storeId);
       if (!token) { reservationFailed = true; break; }
       reservationTokens.push(token);
     }
@@ -498,6 +527,7 @@ export function registerCommerceRoutes(app: FastifyInstance, deps: CommerceDeps)
     }
     if (selected && reservationFailed) {
       const payout = addMerchantPayout(newPayout({
+        storeId,
         amountSats: amountSats.toString(),
         destination: destination.toLowerCase(),
         destinationKind: "x-only",
@@ -505,14 +535,15 @@ export function registerCommerceRoutes(app: FastifyInstance, deps: CommerceDeps)
         executed: false,
         note: "That balance is already reserved by another withdrawal in progress. Try again shortly.",
       }));
-      return reply.code(409).send(deps.envelope(request.id, payout, { error: payout.note, simulation: false, executed: false }));
+      return reply.code(409).send(deps.envelope(request.id, publicPayout(payout), { error: payout.note, simulation: false, executed: false }));
     }
     try {
-      const result = await transferPayout({ amountSats, destination, credits: selected ?? credits, feeSats });
+      const result = await transferPayout({ storeId, amountSats, destination, credits: selected ?? credits, feeSats });
       for (const vtxoId of result.spentVtxoIds ?? [result.spentVtxoId]) markVtxoSpent(vtxoId);
       for (const token of reservationTokens) releaseVtxoReservation(token);
-      if (result.change) addExtraCredit(result.change);
+      if (result.change) addExtraCredit({ ...result.change, storeId });
       const payout = addMerchantPayout(newPayout({
+        storeId,
         amountSats: amountSats.toString(),
         destination: destination.toLowerCase(),
         destinationKind: "x-only",
@@ -523,13 +554,14 @@ export function registerCommerceRoutes(app: FastifyInstance, deps: CommerceDeps)
         explorerUrl: result.explorerUrl,
         feeSats: result.feeSats,
       }));
-      return deps.envelope(request.id, payout, { simulation: false, executed: true });
+      return deps.envelope(request.id, publicPayout(payout), { simulation: false, executed: true });
     } catch (error) {
       // Keep the reservation until expiry: a server-signed transfer failure
       // may be ambiguous (the transfer could have committed), so the input
       // must not be immediately reusable. The hold is bounded by the TTL.
       const message = error instanceof Error ? error.message : String(error);
       const payout = addMerchantPayout(newPayout({
+        storeId,
         amountSats: amountSats.toString(),
         destination: destination.toLowerCase(),
         destinationKind: "x-only",
@@ -537,22 +569,23 @@ export function registerCommerceRoutes(app: FastifyInstance, deps: CommerceDeps)
         executed: false,
         note: message || NO_CREDIT_NOTE,
       }));
-      return reply.code(409).send(deps.envelope(request.id, payout, { error: message, simulation: false, executed: false }));
+      return reply.code(409).send(deps.envelope(request.id, publicPayout(payout), { error: message, simulation: false, executed: false }));
     }
   });
 
   app.post("/api/merchant/payouts/:id/cancel", async (request: any, reply) => {
-    if (!guard(request, reply, "/api/merchant/payouts/:id/cancel", false)) return;
-    const payout = getMerchantPayout(request.params.id);
+    const storeId = guard(request, reply);
+    if (!storeId) return;
+    const payout = getMerchantPayout(request.params.id, storeId);
     if (!payout) return reply.code(404).send(deps.envelope(request.id, null, { error: "Withdrawal not found." }));
     if (payout.status === "submitting") {
-      return reply.code(409).send(deps.envelope(request.id, payout, { error: "This withdrawal is already being submitted, so it cannot be cancelled." }));
+      return reply.code(409).send(deps.envelope(request.id, publicPayout(payout), { error: "This withdrawal is already being submitted, so it cannot be cancelled." }));
     }
     if (payout.status !== "awaiting-signature") {
-      return reply.code(409).send(deps.envelope(request.id, payout, { error: "This withdrawal is not waiting for your signature, so it cannot be cancelled." }));
+      return reply.code(409).send(deps.envelope(request.id, publicPayout(payout), { error: "This withdrawal is not waiting for your signature, so it cannot be cancelled." }));
     }
     if (payout.submissionUncertain) {
-      return reply.code(409).send(deps.envelope(request.id, payout, { error: "A submit attempt may already have reached the ledger, so this withdrawal cannot be cancelled yet. Retry the same signed withdrawal." }));
+      return reply.code(409).send(deps.envelope(request.id, publicPayout(payout), { error: "A submit attempt may already have reached the ledger, so this withdrawal cannot be cancelled yet. Retry the same signed withdrawal." }));
     }
     releaseVtxoReservation(payout.id);
     const updated = updateMerchantPayout(payout.id, {
@@ -564,16 +597,17 @@ export function registerCommerceRoutes(app: FastifyInstance, deps: CommerceDeps)
       submissionClaimedAt: undefined,
       submissionUncertain: undefined,
     });
-    return deps.envelope(request.id, updated, { simulation: false, executed: false });
+    return deps.envelope(request.id, updated ? publicPayout(updated) : updated, { simulation: false, executed: false });
   });
 
   app.post("/api/merchant/payouts/:id/submit", async (request: any, reply) => {
-    if (!guard(request, reply, "/api/merchant/payouts/:id/submit", false)) return;
-    const payout = getMerchantPayout(request.params.id);
+    const storeId = guard(request, reply);
+    if (!storeId) return;
+    const payout = getMerchantPayout(request.params.id, storeId);
     if (!payout) return reply.code(404).send(deps.envelope(request.id, null, { error: "Withdrawal not found." }));
-    if (payout.status === "sent") return deps.envelope(request.id, payout, { simulation: false, executed: true });
+    if (payout.status === "sent") return deps.envelope(request.id, publicPayout(payout), { simulation: false, executed: true });
     if (payout.status === "submitting") {
-      return reply.code(409).send(deps.envelope(request.id, payout, { error: "This withdrawal is already being submitted." }));
+      return reply.code(409).send(deps.envelope(request.id, publicPayout(payout), { error: "This withdrawal is already being submitted." }));
     }
     if (payout.status !== "awaiting-signature" || !payout.prepared) {
       return reply.code(409).send(deps.envelope(request.id, null, { error: "This withdrawal is not waiting for your signature." }));
@@ -585,11 +619,11 @@ export function registerCommerceRoutes(app: FastifyInstance, deps: CommerceDeps)
     // Claim synchronously before the broadcast await. From here, cancel and
     // the expiry sweep refuse this payout, and a concurrent submit cannot
     // also broadcast or record the change output.
-    const claim = claimMerchantPayoutSubmission(payout.id);
+    const claim = claimMerchantPayoutSubmission(payout.id, Date.now(), storeId);
     if (!claim) {
-      const current = getMerchantPayout(payout.id);
-      if (current?.status === "sent") return deps.envelope(request.id, current, { simulation: false, executed: true });
-      return reply.code(409).send(deps.envelope(request.id, current, { error: "This withdrawal is already being submitted or is no longer waiting for your signature." }));
+      const current = getMerchantPayout(payout.id, storeId);
+      if (current?.status === "sent") return deps.envelope(request.id, publicPayout(current), { simulation: false, executed: true });
+      return reply.code(409).send(deps.envelope(request.id, current ? publicPayout(current) : current, { error: "This withdrawal is already being submitted or is no longer waiting for your signature." }));
     }
     const prepared = claim.prepared;
     try {
@@ -598,7 +632,7 @@ export function registerCommerceRoutes(app: FastifyInstance, deps: CommerceDeps)
         if (vtxoId) markVtxoSpent(vtxoId);
       }
       releaseVtxoReservation(payout.id);
-      if (result.change) addExtraCredit(result.change);
+      if (result.change) addExtraCredit({ ...result.change, storeId });
       const updated = updateMerchantPayout(payout.id, {
         status: "sent",
         executed: true,
@@ -611,19 +645,20 @@ export function registerCommerceRoutes(app: FastifyInstance, deps: CommerceDeps)
         submissionClaimedAt: undefined,
         submissionUncertain: undefined,
       });
-      return deps.envelope(request.id, updated, { simulation: false, executed: true });
+      return deps.envelope(request.id, updated ? publicPayout(updated) : updated, { simulation: false, executed: true });
     } catch (error) {
       // Ambiguous failure: the transfer may have committed. Keep the input
       // held and the prepared transfer intact for a retry; do not free it.
-      const current = failMerchantPayoutSubmission(payout.id) ?? getMerchantPayout(payout.id);
+      const current = failMerchantPayoutSubmission(payout.id) ?? getMerchantPayout(payout.id, storeId);
       const message = error instanceof Error ? error.message : String(error);
-      return reply.code(409).send(deps.envelope(request.id, current, { error: message, simulation: false, executed: false }));
+      return reply.code(409).send(deps.envelope(request.id, current ? publicPayout(current) : current, { error: message, simulation: false, executed: false }));
     }
   });
 
   app.get("/api/webhooks", async (request: any, reply) => {
-    if (!guard(request, reply, "/api/webhooks", false)) return;
-    const rows = deps.publicWebhookLogs();
+    const storeId = guard(request, reply);
+    if (!storeId) return;
+    const rows = deps.publicWebhookLogs(storeId);
     const simulation = rows.length === 0 || rows.every((row) => {
       const payload = (row as { payload?: { simulation?: boolean } }).payload;
       return payload?.simulation !== false;
@@ -632,8 +667,9 @@ export function registerCommerceRoutes(app: FastifyInstance, deps: CommerceDeps)
   });
 
   app.post("/api/webhooks/:id/redeliver", async (request: any, reply) => {
-    if (!guard(request, reply, "/api/webhooks/:id/redeliver", false)) return;
-    const delivery = await deps.redeliverWebhook(request.params.id);
+    const storeId = guard(request, reply);
+    if (!storeId) return;
+    const delivery = await deps.redeliverWebhook(request.params.id, storeId);
     if (!delivery) return reply.code(404).send(deps.envelope(request.id, null, { error: "Delivery not found, or it was recorded without a destination." }));
     return deps.envelope(request.id, delivery);
   });

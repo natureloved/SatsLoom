@@ -208,7 +208,7 @@ describe("merchant invoices", () => {
     expect(spentVtxoIds().has("7".repeat(64))).toBe(true);
     // Change (5,000 + 17,000 - 5,000 - 2 fee) recorded as spendable.
     expect(extraCredits()).toEqual([
-      { vtxoId: "3".repeat(64), fundingTxid: "1".repeat(64), fundingVout: 1, amountSats: "16998" },
+      { storeId: "legacy", vtxoId: "3".repeat(64), fundingTxid: "1".repeat(64), fundingVout: 1, amountSats: "16998" },
     ]);
     const after = await app.inject({ method: "GET", url: `/api/invoices/${invoiceId}` });
     expect(after.json().data.merchantStatus).toBe("Refunded");
@@ -262,7 +262,7 @@ describe("merchant invoices", () => {
     expect(refund.json().data.feeSats).toBe("1000");
     // Change (1,000 + 1,500 + 5,000 - 1,000 - 1,000 fee) recorded.
     expect(extraCredits()).toEqual([
-      { vtxoId: "3".repeat(64), fundingTxid: "1".repeat(64), fundingVout: 1, amountSats: "5500" },
+      { storeId: "legacy", vtxoId: "3".repeat(64), fundingTxid: "1".repeat(64), fundingVout: 1, amountSats: "5500" },
     ]);
   });
 

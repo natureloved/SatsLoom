@@ -16,6 +16,7 @@ process.env.SATSLOOM_DEMO_MODE = "false";
 process.env.NODE_ENV = "production";
 process.env.VERCEL = "1";
 process.env.SATSLOOM_ADMIN_TOKEN = "handoff-test-operator";
+process.env.SATSLOOM_ACCOUNTS_FILE = join(mkdtempSync(join(tmpdir(), "satsloom-accounts-")), "accounts.json");
 process.env.SATSLOOM_COMMERCE_FILE = join(mkdtempSync(join(tmpdir(), "satsloom-handoff-commerce-")), "commerce.json");
 
 vi.resetModules();
@@ -30,6 +31,7 @@ async function createInvoice() {
   const created = await app.inject({
     method: "POST",
     url: "/api/invoices",
+    headers: { authorization: "Bearer handoff-test-operator" },
     payload: { amountSats: "5000", memo: "handoff test", buyerEmail: "buyer@example.com" },
   });
   expect(created.statusCode).toBe(200);

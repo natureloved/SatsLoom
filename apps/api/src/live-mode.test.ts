@@ -20,6 +20,7 @@ process.env.NODE_ENV = "production";
 process.env.VERCEL = "1";
 process.env.SATSLOOM_ADMIN_TOKEN = "live-mode-test-token";
 process.env.SATSLOOM_TACHI_FUND_ENABLED = "true";
+process.env.SATSLOOM_ACCOUNTS_FILE = join(mkdtempSync(join(tmpdir(), "satsloom-accounts-")), "accounts.json");
 process.env.SATSLOOM_COMMERCE_FILE = join(mkdtempSync(join(tmpdir(), "satsloom-live-commerce-")), "commerce.json");
 
 vi.resetModules();
@@ -32,10 +33,13 @@ afterAll(async () => {
 
 const SIMULATION_503 = "Live payment execution is not configured; simulated payment endpoints are disabled";
 
+const OPERATOR = { authorization: "Bearer live-mode-test-token" };
+
 async function createInvoice(amountSats = "5000") {
   const created = await app.inject({
     method: "POST",
     url: "/api/invoices",
+    headers: OPERATOR,
     payload: { amountSats, memo: "live-mode test invoice" },
   });
   expect(created.statusCode).toBe(200);
@@ -47,6 +51,7 @@ describe("live mode (DEMO_MODE=false, NODE_ENV=production)", () => {
     const created = await app.inject({
       method: "POST",
       url: "/api/invoices",
+      headers: OPERATOR,
       payload: { amountSats: "5000", memo: "live-mode test invoice" },
     });
     expect(created.statusCode).toBe(200);
@@ -63,6 +68,7 @@ describe("live mode (DEMO_MODE=false, NODE_ENV=production)", () => {
     const session = await app.inject({
       method: "POST",
       url: "/api/checkout/session",
+      headers: OPERATOR,
       payload: { amountSats: "2500", memo: "live checkout" },
     });
     expect(session.statusCode).toBe(200);
@@ -132,6 +138,7 @@ describe("live mode (DEMO_MODE=false, NODE_ENV=production)", () => {
     const created = await app.inject({
       method: "POST",
       url: "/api/invoices",
+      headers: OPERATOR,
       payload: { amountSats: "2100", memo: "checkout token", orderId: "ord-live" },
     });
     const token = created.json().data.checkoutToken as string;
@@ -217,7 +224,64 @@ describe("live mode (DEMO_MODE=false, NODE_ENV=production)", () => {
   });
 
   it("reports no merchant vault yet instead of a demo stub", async () => {
-    const vault = await app.inject({ method: "GET", url: "/api/tachi/merchant-vault" });
+    const anonymous = await app.inject({ method: "GET", url: "/api/tachi/merchant-vault" });
+    expect(anonymous.statusCode).toBe(401);
+    const vault = await app.inject({ method: "GET", url: "/api/tachi/merchant-vault", headers: OPERATOR });
     expect(vault.statusCode).toBe(404);
+  });
+
+  it("registers a merchant whose invoices are invisible to the operator store", async () => {
+    const registered = await app.inject({
+      method: "POST",
+      url: "/api/auth/register",
+      payload: { email: "prod-merchant@example.com", password: "correct horse battery", storeName: "Prod Shop" },
+    });
+    expect(registered.statusCode).toBe(201);
+    const { sessionToken, store } = registered.json().data;
+    const session = { authorization: `Bearer ${sessionToken}` };
+
+    const created = await app.inject({
+      method: "POST",
+      url: "/api/invoices",
+      headers: session,
+      payload: { amountSats: "3300", memo: "prod shop invoice" },
+    });
+    expect(created.statusCode).toBe(200);
+    expect(created.json().data.storeId).toBe(store.id);
+    expect(created.json().data.storeName).toBe("Prod Shop");
+
+    const ownList = await app.inject({ method: "GET", url: "/api/invoices?books=all", headers: session });
+    expect(ownList.json().data.invoices.some((row: { id: string }) => row.id === created.json().data.id)).toBe(true);
+    const operatorList = await app.inject({ method: "GET", url: "/api/invoices?books=all", headers: OPERATOR });
+    expect(operatorList.json().data.invoices.some((row: { id: string }) => row.id === created.json().data.id)).toBe(false);
+
+    const me = await app.inject({ method: "GET", url: "/api/auth/me", headers: session });
+    expect(me.json().data.store).toEqual(store);
+    const anonymousMe = await app.inject({ method: "GET", url: "/api/auth/me" });
+    expect(anonymousMe.statusCode).toBe(401);
+    const operatorMe = await app.inject({ method: "GET", url: "/api/auth/me", headers: OPERATOR });
+    expect(operatorMe.statusCode).toBe(401);
+  });
+
+  it("refuses unauthenticated invoice creation and checkout sessions", async () => {
+    const invoice = await app.inject({
+      method: "POST",
+      url: "/api/invoices",
+      payload: { amountSats: "5000", memo: "anonymous" },
+    });
+    expect(invoice.statusCode).toBe(401);
+    const session = await app.inject({
+      method: "POST",
+      url: "/api/checkout/session",
+      payload: { amountSats: "2500", memo: "anonymous checkout" },
+    });
+    expect(session.statusCode).toBe(401);
+    const garbage = await app.inject({
+      method: "POST",
+      url: "/api/invoices",
+      headers: { authorization: "Bearer not-a-session" },
+      payload: { amountSats: "5000" },
+    });
+    expect(garbage.statusCode).toBe(401);
   });
 });

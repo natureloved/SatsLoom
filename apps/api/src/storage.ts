@@ -7,6 +7,8 @@ import { scheduleDurableSync } from "./durable-sync.ts";
 
 export type WebhookLog = {
   id: string;
+  /** Owning store (the invoice's). Absent on pre-accounts rows: legacy. */
+  storeId?: string;
   /** Outbox event this delivery belongs to; retries share it. */
   eventId?: string;
   invoiceId: string;
@@ -32,6 +34,7 @@ export type StoredLightningRequest = {
 /** One durable webhook delivery, persisted before the first attempt. */
 export type WebhookOutboxEntry = {
   id: string;
+  storeId?: string;
   eventId: string;
   invoiceId: string;
   event: string;

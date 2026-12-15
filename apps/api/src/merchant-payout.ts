@@ -138,13 +138,13 @@ export function pickCredit(credits: TachiCredit[], amountSats: bigint): TachiCre
   return fits[0] ?? null;
 }
 
-export async function readVaultBalances(): Promise<{
+export async function readVaultBalances(storeId?: string): Promise<{
   vaultAddress: string | null;
   spendableSats: bigint | null;
   lockedSats: bigint | null;
   readError?: string;
 }> {
-  const vault = getMerchantVault();
+  const vault = getMerchantVault(storeId);
   if (!vault) return { vaultAddress: null, spendableSats: null, lockedSats: null };
   if (vault.custody === "merchant") {
     let spendableSats: bigint | null = null;
@@ -160,7 +160,7 @@ export async function readVaultBalances(): Promise<{
     }
     return { vaultAddress: vault.keyAddress || null, spendableSats, lockedSats: null, readError };
   }
-  const runtime = getMerchantVaultRuntime();
+  const runtime = getMerchantVaultRuntime(storeId);
   if (!runtime) return { vaultAddress: vault.vaultAddress, spendableSats: null, lockedSats: null, readError: "The vault is saved but not loaded, so the balance could not be read." };
   let spendableSats: bigint | null = null;
   let lockedSats: bigint | null = null;
@@ -184,13 +184,14 @@ export async function readVaultBalances(): Promise<{
 }
 
 export async function transferPayout(input: {
+  storeId?: string;
   amountSats: bigint;
   destination: string;
   credits: TachiCredit[];
   /** Fee estimate fetched before selection; locked into the transfer. */
   feeSats: bigint;
 }): Promise<PayoutExecution & { spentVtxoId: string; spentVtxoIds: string[]; change?: { vtxoId: string; fundingTxid: string; fundingVout: number; amountSats: string } }> {
-  const runtime = getMerchantVaultRuntime();
+  const runtime = getMerchantVaultRuntime(input.storeId);
   if (!runtime) throw new Error("Connect your vault in Settings before withdrawing.");
   const selected = selectCredits(input.credits, input.amountSats, input.feeSats);
   if (!selected) throw new Error(NO_CREDIT_NOTE);

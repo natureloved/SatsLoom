@@ -65,6 +65,8 @@ export type TachiPayInstantPayment = {
   id: string;
   invoiceId: string;
   merchantId: string;
+  /** Store that owns the invoice (and the receiving vault). Absent: legacy. */
+  storeId?: string;
   amountSats: string;
   vaultAddress: string;
   /** The merchant's x-only public key (64 hex chars) the payment goes to. */
@@ -168,7 +170,7 @@ async function runTachiPayInstantPayment(entry: PaymentEntry): Promise<void> {
   try {
     const customer = getCustomerVaultRuntime();
     if (!customer) throw new Error("No customer vault exists; import one first (POST /api/tachi/customer-vault/top-up needs it)");
-    const receiving = getMerchantReceivingKey();
+    const receiving = getMerchantReceivingKey(payment.storeId);
     if (!receiving) throw new Error("No merchant key is connected. Paste a public key or create a vault on this device.");
     const funding = getCustomerVaultFunding();
     if (!funding) {
@@ -248,6 +250,7 @@ export function startTachiPayInstantPayment(
   invoiceId: string,
   amountSats: bigint,
   onSettled: TachiPayInstantSettledHandler | null,
+  storeId?: string,
 ): TachiPayInstantPayment {
   // In-flight guard: the invoice stays pending while the background transfer
   // settles, so without this a second start in that window would launch a
@@ -263,9 +266,9 @@ export function startTachiPayInstantPayment(
         "wait for it to settle or fail before starting another",
     );
   }
-  const merchantVault = getMerchantVault();
+  const merchantVault = getMerchantVault(storeId);
   if (!merchantVault) throw new Error("No merchant vault exists; create one first (POST /api/tachi/merchant-vault)");
-  const receiving = getMerchantReceivingKey();
+  const receiving = getMerchantReceivingKey(storeId);
   if (!receiving?.xOnlyKey) throw new Error("No merchant key is connected. Paste a public key or create a vault on this device.");
   const merchantXOnlyKey = receiving.xOnlyKey;
   const customer = getCustomerVaultRuntime();
@@ -275,6 +278,7 @@ export function startTachiPayInstantPayment(
     id: randomUUID(),
     invoiceId,
     merchantId: merchantVault.merchantId,
+    storeId: merchantVault.storeId,
     amountSats: amountSats.toString(),
     vaultAddress: receiving.address || merchantVault.vaultAddress || merchantVault.keyAddress,
     merchantXOnlyKey,

@@ -58,15 +58,16 @@ const REFUND_RESERVATION_TTL_MS = 5 * 60_000;
 export async function executeTachiInstantRefund(
   credit: TachiCredit,
   candidateCredits: TachiCredit[] = [],
+  storeId?: string,
 ): Promise<ExecutedTachiRefund> {
   if (credit.rail !== "tachi-pay-instant") throw new RefundNotExecuted(PAY_VAULT_REFUND_REASON);
-  const active = getMerchantVault();
+  const active = getMerchantVault(storeId);
   if (active?.custody === "merchant") {
     throw new RefundNotExecuted(
       "You hold your keys, so this service cannot sign the refund. Withdraw from Payouts — that signs on your device. This invoice stays Settled.",
     );
   }
-  const merchant = getMerchantVaultRuntime();
+  const merchant = getMerchantVaultRuntime(storeId);
   const customer = getCustomerVaultRuntime();
   if (!merchant || !customer) {
     throw new RefundNotExecuted(
@@ -93,9 +94,9 @@ export async function executeTachiInstantRefund(
     throw new RefundNotExecuted(`Refund not sent — the invoice is still Settled. The network fee could not be read. ${detail}`);
   }
   const spent = spentVtxoIds();
-  const reserved = reservedVtxoIds();
+  const reserved = reservedVtxoIds(Date.now(), storeId);
   const byId = new Map<string, TachiCredit>();
-  for (const candidate of [credit, ...candidateCredits, ...extraCredits().map((entry) => ({
+  for (const candidate of [credit, ...candidateCredits, ...extraCredits(storeId).map((entry) => ({
     rail: "tachi-pay-instant" as const,
     ...entry,
   }))]) {
@@ -119,7 +120,7 @@ export async function executeTachiInstantRefund(
   }
   const tokens: string[] = [];
   for (const entry of selected) {
-    const token = reserveVtxo(entry.vtxoId, "server-transfer", REFUND_RESERVATION_TTL_MS);
+    const token = reserveVtxo(entry.vtxoId, "server-transfer", REFUND_RESERVATION_TTL_MS, Date.now(), storeId);
     if (!token) {
       for (const held of tokens) releaseVtxoReservation(held);
       throw new RefundNotExecuted(
@@ -148,6 +149,7 @@ export async function executeTachiInstantRefund(
     const changeSats = inputSats - amountSats - result.feeSats;
     if (result.changeVtxoId && result.changeVout != null && changeSats > 0n) {
       addExtraCredit({
+        storeId,
         vtxoId: result.changeVtxoId,
         fundingTxid: result.transferHash,
         fundingVout: result.changeVout,

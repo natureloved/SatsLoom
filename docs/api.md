@@ -6,27 +6,59 @@ Every JSON body is an envelope: `requestId`, `demo`, `data`, and usually `simula
 
 ## Authentication
 
+Merchants register with email + password; each account owns exactly one
+store, and every merchant route is scoped to the caller's store.
+Resolution order per request: session bearer, then store API key, then
+the operator token. A presented but invalid bearer is refused, never
+downgraded. See `docs/accounts-migration.md` for the legacy store and
+rollback.
+
 | Caller | Header | Can do |
 |---|---|---|
-| Operator | `Authorization: Bearer <SATSLOOM_ADMIN_TOKEN>` | Settings, keys, refunds, vault, and every store route |
-| Store key | `Authorization: Bearer sl_live_…` or `sl_test_…` | Only the permissions on that key |
+| Merchant session | `Authorization: Bearer <sessionToken>` | Their own store: invoices, links, keys, settings, vault, payouts, webhooks, refunds, export, overview |
+| Store key | `Authorization: Bearer sl_live_…` or `sl_test_…` | Only the permissions on that key, only its store |
+| Operator | `Authorization: Bearer <SATSLOOM_ADMIN_TOKEN>` | Admin of the legacy/demo store; operator-only routes (fund flow, customer-vault top-up, live liquidity) |
 | Checkout | `Authorization: Checkout <token>` | Pay that one invoice, or mark a test invoice paid |
-| Browser on the store | none, in demo mode | The console, while `SATSLOOM_DEMO_MODE` is on |
+| Browser on the store | none, in demo mode | The legacy console, while `SATSLOOM_DEMO_MODE` is on |
 
-Create a key with `POST /api/keys` (`label`, `scopes`). The response includes `secret` once. Later reads return `prefix` only. `POST /api/keys/:id/revoke` stops the key. A test key works only while Settings → Test mode is on, and a live key only while it is off.
+Account routes (responses use the usual envelope; shapes below are `data`):
+
+- `POST /api/auth/register` `{email, password, storeName}` → `201 {account:{id,email}, store:{id,name}, sessionToken, expiresAt}`. Passwords need 10+ characters. A duplicate email answers a generic 409 that does not say the email is taken.
+- `POST /api/auth/login` `{email, password}` → `200`, same shape. Unknown email and wrong password fail identically.
+- `POST /api/auth/logout` (session) → `204`, revokes the session.
+- `GET /api/auth/me` (session) → `{account:{id,email}, store:{id,name}}`.
+- `POST /api/auth/change-password` `{currentPassword, newPassword}` (session) → revokes every other session.
+- `PATCH /api/auth/store` `{name}` (session) → `{store:{id,name}}`.
+
+Sessions last 30 days; only their sha256 is stored. Auth attempts are
+rate-limited per IP + email (10 per 15 minutes, then 429). Errors are
+`{error}` in the envelope.
+
+Invoice creation, POS charging, and checkout sessions need a session or
+a store key in production. Customer checkout, pay-instant, pay-to-vault,
+the Xverse hand-off, and payment-link pages need no account.
+
+Create a key with `POST /api/keys` (`label`, `scopes`) while signed in.
+The response includes `secret` once. Later reads return `prefix` only.
+`POST /api/keys/:id/revoke` stops the key. A test key works only while
+that store's Settings → Test mode is on, and a live key only while it
+is off. Keys cannot reach settings, key management, account, or
+operator routes.
 
 Permissions:
 
 | Scope | Routes |
 |---|---|
 | `invoices:write` | `POST /api/invoices`, `POST /api/checkout/session`, `POST /api/pay/button`, `POST /api/invoices/:id/test-pay` |
-| `invoices:read` | `GET /api/invoices` |
+| `invoices:read` | `GET /api/invoices`, `GET /api/invoices/export.csv` |
 | `links:write` | `GET/POST /api/payment-links`, `POST /api/payment-links/:id/disable` |
 | `payouts:read` | `GET /api/merchant/balance`, `GET /api/merchant/payouts` |
 | `payouts:write` | `POST /api/merchant/payouts`, `POST /api/merchant/payouts/:id/submit`, `POST /api/merchant/payouts/:id/cancel` |
 | `webhooks:manage` | `GET /api/webhooks`, `POST /api/webhooks/:id/redeliver` |
 
-`POST /api/pay/button` is the cross-origin route for `pay.js`. The response allows the browser’s `Origin`. Other routes stay on `WEB_ORIGIN`.
+`POST /api/pay/button` is the cross-origin route for `pay.js` and
+requires a store key. The response allows the browser’s `Origin`. Other
+routes stay on `WEB_ORIGIN`.
 
 ## Invoices
 

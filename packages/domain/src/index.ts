@@ -81,6 +81,8 @@ export type InvoiceAggregate = {
   sandbox?: boolean;
   /** Payment link that created this invoice, when it came from one. */
   paymentLinkId?: string;
+  /** Owning merchant store. Absent on pre-accounts invoices: the legacy store. */
+  storeId?: string;
 };
 
 export type MerchantInvoiceStatus = "New" | "Processing" | "Settled" | "Expired" | "Refunded" | "Invalid";

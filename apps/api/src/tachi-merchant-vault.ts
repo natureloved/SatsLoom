@@ -2,6 +2,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSy
 import { dirname, resolve } from "node:path";
 import { generateMnemonic } from "@tachibtc/taurus-wallet-aggregator";
 import { xOnlyKeyToP2trAddress, TachiSdkAdapter, type TachiAdapter } from "@satsloom/tachi-adapter";
+import { LEGACY_STORE_ID } from "./accounts.ts";
 import { satsloomDataDir } from "./data-dir.ts";
 import { scheduleDurableSync } from "./durable-sync.ts";
 import { decryptMnemonic, encryptMnemonic } from "./vault-secret.ts";
@@ -20,6 +21,13 @@ import { decryptMnemonic, encryptMnemonic } from "./vault-secret.ts";
  *
  * Instant payments pay whichever key is active. A merchant-held key does not
  * need a loaded signer — the customer vault pays the public key.
+ *
+ * One vault record per merchant store, keyed by storeId; every function
+ * defaults to the legacy store, so pre-accounts callers keep their meaning.
+ * The persisted file keeps the legacy record at the top level (the exact
+ * pre-accounts shape, so a rollback still reads the legacy vault) and puts
+ * account stores under `stores`. Creating or connecting a vault for one
+ * store never touches another store's record.
  */
 
 export const MERCHANT_ID = "merchant-demo";
@@ -42,6 +50,8 @@ export type MerchantCustody = "merchant" | "server";
 
 export type MerchantVault = {
   merchantId: string;
+  /** Owning store. The legacy store keeps merchantId "merchant-demo". */
+  storeId: string;
   custody: MerchantCustody;
   /** 64 hex chars. Empty only for a demo vault whose adapter could not report one. */
   xOnlyKey: string;
@@ -70,6 +80,8 @@ type MerchantKeyRecord = {
 };
 
 type PersistedMerchantVault = {
+  /** Account stores' records, keyed by storeId. Only on the top-level (legacy) record. */
+  stores?: Record<string, PersistedMerchantVault>;
   version: 1 | 2;
   vault: MerchantVault;
   mnemonic: string | null;
@@ -123,7 +135,11 @@ type Entry = {
   consumedDepositTxids: string[];
 };
 
-let entry: Entry | null = null;
+const entries = new Map<string, Entry>();
+
+function entryOf(storeId: string): Entry | null {
+  return entries.get(storeId) ?? null;
+}
 
 function vaultNetwork(): "signet" | "regtest" {
   return process.env.TACHI_NETWORK?.trim() === "regtest" ? "regtest" : "signet";
@@ -152,10 +168,11 @@ function readXOnlyKey(adapter: TachiAdapter, vaultId: string): string {
   }
 }
 
-function merchantView(key: MerchantKeyRecord, previous?: MerchantVault): MerchantVault {
+function merchantView(key: MerchantKeyRecord, storeId: string, previous?: MerchantVault): MerchantVault {
   const now = new Date().toISOString();
   return {
-    merchantId: MERCHANT_ID,
+    merchantId: storeId === LEGACY_STORE_ID ? MERCHANT_ID : storeId,
+    storeId,
     custody: "merchant",
     xOnlyKey: key.xOnlyKey,
     keyAddress: key.keyAddress,
@@ -170,6 +187,7 @@ function merchantView(key: MerchantKeyRecord, previous?: MerchantVault): Merchan
 }
 
 function serverView(input: {
+  storeId: string;
   vaultAddress: string;
   fundingAddress: string | null;
   network: string;
@@ -178,7 +196,8 @@ function serverView(input: {
   updatedAt: string;
 }): MerchantVault {
   return {
-    merchantId: MERCHANT_ID,
+    merchantId: input.storeId === LEGACY_STORE_ID ? MERCHANT_ID : input.storeId,
+    storeId: input.storeId,
     custody: "server",
     xOnlyKey: input.xOnlyKey,
     keyAddress: keyAddressFor(input.xOnlyKey),
@@ -192,9 +211,8 @@ function serverView(input: {
   };
 }
 
-function persist(required: boolean): void {
-  if (!entry) return;
-  const record: PersistedMerchantVault = {
+function recordOf(entry: Entry): PersistedMerchantVault {
+  return {
     version: entry.merchantKey ? 2 : 1,
     active: entry.active,
     vault: entry.vault,
@@ -204,8 +222,39 @@ function persist(required: boolean): void {
     merchantKey: entry.merchantKey,
     demo: entry.demo,
   };
+}
+
+function readVaultFile(): PersistedMerchantVault | null {
+  const file = tachiMerchantVaultFile();
+  if (!existsSync(file)) return null;
+  try {
+    return JSON.parse(readFileSync(file, "utf8")) as PersistedMerchantVault;
+  } catch {
+    return null;
+  }
+}
+
+function persist(required: boolean): void {
   const file = tachiMerchantVaultFile();
   try {
+    // Merge with what is on disk: stores not loaded in this process (not
+    // restored yet, or cleared by a test hook) keep their records, sealed
+    // mnemonics included. Only stores with a live entry are rewritten.
+    const existing = readVaultFile();
+    const stores: Record<string, PersistedMerchantVault> = { ...(existing?.stores ?? {}) };
+    for (const [storeId, entry] of entries) {
+      if (storeId !== LEGACY_STORE_ID) stores[storeId] = recordOf(entry);
+    }
+    const legacyEntry = entries.get(LEGACY_STORE_ID);
+    const legacyRecord: PersistedMerchantVault = legacyEntry
+      ? recordOf(legacyEntry)
+      : existing
+        ? { ...existing, stores: undefined }
+        : { version: 2, vault: undefined as never, mnemonic: null, vaultId: null, consumedDepositTxids: [] };
+    const record: PersistedMerchantVault = {
+      ...legacyRecord,
+      ...(Object.keys(stores).length > 0 ? { stores } : {}),
+    };
     const dir = dirname(file);
     mkdirSync(dir, { recursive: true });
     chmodSync(dir, 0o700);
@@ -220,12 +269,14 @@ function persist(required: boolean): void {
   }
 }
 
-/** Test hook: drop the in-memory vault without touching the persisted file. */
-export function clearMerchantVault(): void {
-  entry = null;
+/** Test hook: drop in-memory vaults without touching the persisted file. */
+export function clearMerchantVault(storeId?: string): void {
+  if (storeId) entries.delete(storeId);
+  else entries.clear();
 }
 
-export function getMerchantVault(): MerchantVault | null {
+export function getMerchantVault(storeId: string = LEGACY_STORE_ID): MerchantVault | null {
+  const entry = entryOf(storeId);
   return entry ? publicMerchantVault(entry.vault) : null;
 }
 
@@ -234,7 +285,8 @@ export function getMerchantVault(): MerchantVault | null {
  * A demo vault falls back to the loaded adapter when the file predates the
  * stored public key.
  */
-export function getMerchantReceivingKey(): { xOnlyKey: string; address: string } | null {
+export function getMerchantReceivingKey(storeId: string = LEGACY_STORE_ID): { xOnlyKey: string; address: string } | null {
+  const entry = entryOf(storeId);
   if (!entry) return null;
   if (entry.active === "merchant" && entry.merchantKey) {
     return { xOnlyKey: entry.merchantKey.xOnlyKey, address: entry.merchantKey.keyAddress };
@@ -251,13 +303,14 @@ export function getMerchantReceivingKey(): { xOnlyKey: string; address: string }
 }
 
 /** Adapter + vault id for the demo vault. Null when the merchant holds the key, or the demo vault was never created. */
-export function getMerchantVaultRuntime(): { adapter: TachiAdapter; vaultId: string } | null {
+export function getMerchantVaultRuntime(storeId: string = LEGACY_STORE_ID): { adapter: TachiAdapter; vaultId: string } | null {
+  const entry = entryOf(storeId);
   if (entry?.active !== "server") return null;
   return entry.runtime ? { adapter: entry.runtime.adapter, vaultId: entry.runtime.vaultId } : null;
 }
 
-export function isDepositConsumed(txid: string): boolean {
-  return entry?.consumedDepositTxids.includes(txid.toLowerCase()) ?? false;
+export function isDepositConsumed(txid: string, storeId: string = LEGACY_STORE_ID): boolean {
+  return entryOf(storeId)?.consumedDepositTxids.includes(txid.toLowerCase()) ?? false;
 }
 
 /**
@@ -265,7 +318,8 @@ export function isDepositConsumed(txid: string): boolean {
  * cannot re-match it. Persisted immediately: the L1 output stays unspent
  * after registration, so this list is the only thing stopping a double credit.
  */
-export function markDepositConsumed(txid: string): void {
+export function markDepositConsumed(txid: string, storeId: string = LEGACY_STORE_ID): void {
+  const entry = entryOf(storeId);
   if (!entry) return;
   const normalized = txid.toLowerCase();
   if (!entry.consumedDepositTxids.includes(normalized)) {
@@ -280,14 +334,11 @@ export function markDepositConsumed(txid: string): void {
  * carry an existing demo mnemonic (plaintext or sealed ciphertext) forward
  * instead of overwriting it. Null when no readable record exists.
  */
-function readPersistedRecord(): PersistedMerchantVault | null {
-  const file = tachiMerchantVaultFile();
-  if (!existsSync(file)) return null;
-  try {
-    return JSON.parse(readFileSync(file, "utf8")) as PersistedMerchantVault;
-  } catch {
-    return null;
-  }
+function readPersistedRecord(storeId: string = LEGACY_STORE_ID): PersistedMerchantVault | null {
+  const file = readVaultFile();
+  if (!file) return null;
+  if (storeId === LEGACY_STORE_ID) return file;
+  return file.stores?.[storeId] ?? null;
 }
 
 /** Splits a stored mnemonic into usable plaintext vs sealed ciphertext. */
@@ -305,7 +356,7 @@ function splitStoredMnemonic(stored: string | null | undefined): { mnemonic: str
  * key. The mnemonic is not accepted. A previously created demo vault stays
  * on disk so it can be selected again.
  */
-export function connectMerchantPublicKey(xOnlyKey: string): MerchantVault {
+export function connectMerchantPublicKey(xOnlyKey: string, storeId: string = LEGACY_STORE_ID): MerchantVault {
   const key = xOnlyKey.trim().toLowerCase();
   if (!/^[0-9a-f]{64}$/.test(key)) {
     throw new Error("Paste the 64-character x-only public key from your Tachi vault.");
@@ -318,6 +369,7 @@ export function connectMerchantPublicKey(xOnlyKey: string): MerchantVault {
     throw new Error(`That is not a Tachi vault public key. ${detail}`);
   }
   const now = new Date().toISOString();
+  let entry = entryOf(storeId);
   const merchantKey: MerchantKeyRecord = {
     xOnlyKey: key,
     keyAddress,
@@ -328,11 +380,11 @@ export function connectMerchantPublicKey(xOnlyKey: string): MerchantVault {
     // No restored entry (e.g. an encrypted demo record without its key
     // restores to null). Carry any on-disk demo mnemonic forward so this
     // persist cannot overwrite sealed ciphertext with null.
-    const existing = readPersistedRecord();
+    const existing = readPersistedRecord(storeId);
     const { mnemonic, sealedMnemonic } = splitStoredMnemonic(existing?.mnemonic);
     entry = {
       active: "merchant",
-      vault: merchantView(merchantKey),
+      vault: merchantView(merchantKey, storeId),
       runtime: null,
       mnemonic,
       sealedMnemonic,
@@ -340,6 +392,7 @@ export function connectMerchantPublicKey(xOnlyKey: string): MerchantVault {
       demo: existing?.demo ?? null,
       consumedDepositTxids: existing?.consumedDepositTxids ?? [],
     };
+    entries.set(storeId, entry);
   } else {
     if (entry.active === "server" && entry.vault.vaultAddress) {
       entry.demo = {
@@ -352,7 +405,7 @@ export function connectMerchantPublicKey(xOnlyKey: string): MerchantVault {
     }
     entry.active = "merchant";
     entry.merchantKey = merchantKey;
-    entry.vault = merchantView(merchantKey, entry.vault);
+    entry.vault = merchantView(merchantKey, storeId, entry.vault);
   }
   persist(true);
   return publicMerchantVault(entry.vault);
@@ -362,10 +415,11 @@ export function connectMerchantPublicKey(xOnlyKey: string): MerchantVault {
  * Creates the demo vault if it does not exist yet, and selects it. The
  * mnemonic must be on disk before the address is ever shown.
  */
-export async function ensureMerchantVault(): Promise<MerchantVault> {
+export async function ensureMerchantVault(storeId: string = LEGACY_STORE_ID): Promise<MerchantVault> {
   // A sealed demo record must never be replaced by a fresh vault: that
   // would overwrite the ciphertext and strand the original vault funds.
-  const sealed = entry?.sealedMnemonic ?? splitStoredMnemonic(readPersistedRecord()?.mnemonic).sealedMnemonic;
+  let entry = entryOf(storeId);
+  const sealed = entry?.sealedMnemonic ?? splitStoredMnemonic(readPersistedRecord(storeId)?.mnemonic).sealedMnemonic;
   if (sealed && !entry?.runtime) {
     throw new Error(
       "The demo vault record is encrypted and SATSLOOM_VAULT_KEY is missing or wrong; restore the correct key and restart instead of creating a replacement vault over it.",
@@ -375,6 +429,7 @@ export async function ensureMerchantVault(): Promise<MerchantVault> {
     entry.active = "server";
     const xOnlyKey = entry.demo.xOnlyKey || readXOnlyKey(entry.runtime.adapter, entry.runtime.vaultId);
     entry.vault = serverView({
+      storeId,
       vaultAddress: entry.demo.vaultAddress,
       fundingAddress: entry.demo.fundingAddress,
       network: entry.runtime.adapter.network || entry.demo.network,
@@ -398,6 +453,7 @@ export async function ensureMerchantVault(): Promise<MerchantVault> {
   const now = new Date().toISOString();
   const xOnlyKey = readXOnlyKey(adapter, vault.id);
   const view = serverView({
+    storeId,
     vaultAddress: vault.address,
     fundingAddress: adapter.getFundingAddress(vault.id),
     network: adapter.network,
@@ -422,6 +478,7 @@ export async function ensureMerchantVault(): Promise<MerchantVault> {
     },
     consumedDepositTxids: previous?.consumedDepositTxids ?? [],
   };
+  entries.set(storeId, entry);
   persist(true);
   return publicMerchantVault(entry.vault);
 }
@@ -433,19 +490,33 @@ function isMerchantVaultShape(value: unknown): value is MerchantVault {
 }
 
 /**
- * Restores the active key after a restart. A demo vault is re-derived from
- * its mnemonic. A merchant-held key is restored from the public key alone.
+ * Restores active keys after a restart: every store in the file, or one
+ * named store. A demo vault is re-derived from its mnemonic. A
+ * merchant-held key is restored from the public key alone. Returns the
+ * legacy vault when present (the pre-accounts meaning), else any restored.
  */
-export async function restoreMerchantVault(): Promise<MerchantVault | null> {
-  const file = tachiMerchantVaultFile();
-  if (!existsSync(file)) return null;
-  let record: PersistedMerchantVault;
-  try {
-    record = JSON.parse(readFileSync(file, "utf8")) as PersistedMerchantVault;
-  } catch (error) {
-    console.error("[tachi-merchant-vault] skipping unreadable merchant vault file:", error instanceof Error ? error.message : String(error));
-    return null;
+export async function restoreMerchantVault(storeId?: string): Promise<MerchantVault | null> {
+  const file = readVaultFile();
+  if (!file) return null;
+  if (storeId) {
+    const record = storeId === LEGACY_STORE_ID ? file : file.stores?.[storeId];
+    return record ? restoreRecord(storeId, structuredClone(record)) : null;
   }
+  const restored = new Map<string, MerchantVault>();
+  const legacy = await restoreRecord(LEGACY_STORE_ID, structuredClone(file));
+  if (legacy) restored.set(LEGACY_STORE_ID, legacy);
+  for (const [id, record] of Object.entries(file.stores ?? {})) {
+    try {
+      const vault = await restoreRecord(id, structuredClone(record));
+      if (vault) restored.set(id, vault);
+    } catch (error) {
+      console.error(`[tachi-merchant-vault] store ${id} vault restore failed:`, error instanceof Error ? error.message : String(error));
+    }
+  }
+  return restored.get(LEGACY_STORE_ID) ?? [...restored.values()][0] ?? null;
+}
+
+async function restoreRecord(storeId: string, record: PersistedMerchantVault): Promise<MerchantVault | null> {
   let sealedMnemonic: string | null = null;
   try {
     record.mnemonic = decryptMnemonic(record.mnemonic);
@@ -465,7 +536,7 @@ export async function restoreMerchantVault(): Promise<MerchantVault | null> {
   const demoAddress = record.demo?.vaultAddress || (record.active === "merchant" ? null : record.vault?.vaultAddress) || record.vault?.vaultAddress;
   if (record.mnemonic && demoAddress) {
     const expected = demoAddress;
-    if (!expected) return merchantKey ? restoreMerchantOnly(record, merchantKey, sealedMnemonic) : null;
+    if (!expected) return merchantKey ? restoreMerchantOnly(storeId, record, merchantKey, sealedMnemonic) : null;
     const adapter = adapterFactory();
     const vault = await adapter.createVault({ mnemonic: record.mnemonic });
     if (vault.address !== expected) {
@@ -474,6 +545,7 @@ export async function restoreMerchantVault(): Promise<MerchantVault | null> {
     runtime = { adapter, vaultId: vault.id, mnemonic: record.mnemonic };
     const xOnlyKey = record.vault.xOnlyKey || readXOnlyKey(adapter, vault.id);
     serverVault = serverView({
+      storeId,
       vaultAddress: vault.address,
       fundingAddress: record.demo?.fundingAddress ?? record.vault.fundingAddress ?? adapter.getFundingAddress(vault.id),
       network: adapter.network || record.demo?.network || record.vault.network,
@@ -486,10 +558,10 @@ export async function restoreMerchantVault(): Promise<MerchantVault | null> {
   if (!serverVault && !merchantKey) return null;
   if (!isMerchantVaultShape(record.vault) && !merchantKey) return null;
   const view = active === "merchant" && merchantKey
-    ? merchantView(merchantKey)
+    ? merchantView(merchantKey, storeId)
     : serverVault;
   if (!view) return null;
-  entry = {
+  const entry: Entry = {
     active,
     vault: view,
     runtime,
@@ -507,13 +579,14 @@ export async function restoreMerchantVault(): Promise<MerchantVault | null> {
       : record.demo ?? null,
     consumedDepositTxids: record.consumedDepositTxids ?? [],
   };
+  entries.set(storeId, entry);
   return publicMerchantVault(entry.vault);
 }
 
-function restoreMerchantOnly(record: PersistedMerchantVault, merchantKey: MerchantKeyRecord, sealedMnemonic: string | null = null): MerchantVault {
-  entry = {
+function restoreMerchantOnly(storeId: string, record: PersistedMerchantVault, merchantKey: MerchantKeyRecord, sealedMnemonic: string | null = null): MerchantVault {
+  const entry: Entry = {
     active: "merchant",
-    vault: merchantView(merchantKey),
+    vault: merchantView(merchantKey, storeId),
     runtime: null,
     mnemonic: null,
     sealedMnemonic,
@@ -521,5 +594,6 @@ function restoreMerchantOnly(record: PersistedMerchantVault, merchantKey: Mercha
     demo: record.demo ?? null,
     consumedDepositTxids: record.consumedDepositTxids ?? [],
   };
+  entries.set(storeId, entry);
   return publicMerchantVault(entry.vault);
 }

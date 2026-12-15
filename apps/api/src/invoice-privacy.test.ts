@@ -18,6 +18,7 @@ process.env.SATSLOOM_DEMO_MODE = "false";
 process.env.NODE_ENV = "production";
 process.env.VERCEL = "1";
 process.env.SATSLOOM_ADMIN_TOKEN = "privacy-test-admin-token";
+process.env.SATSLOOM_ACCOUNTS_FILE = join(mkdtempSync(join(tmpdir(), "satsloom-accounts-")), "accounts.json");
 process.env.SATSLOOM_COMMERCE_FILE = join(mkdtempSync(join(tmpdir(), "satsloom-privacy-commerce-")), "commerce.json");
 
 vi.resetModules();
@@ -32,6 +33,7 @@ async function createInvoiceWithCustomerData() {
   const created = await app.inject({
     method: "POST",
     url: "/api/invoices",
+    headers: { authorization: "Bearer privacy-test-admin-token" },
     payload: {
       amountSats: "5000",
       memo: "privacy test invoice",

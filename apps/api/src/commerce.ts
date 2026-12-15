@@ -4,11 +4,15 @@ import { dirname, join } from "node:path";
 import type { StoreCurrency } from "@satsloom/domain";
 import type { PreparedTransfer } from "./payout-prepare.ts";
 import type { BtcPrices } from "./rates.ts";
+import { LEGACY_STORE_ID } from "./accounts.ts";
 import { satsloomDataDir } from "./data-dir.ts";
 import { scheduleDurableSync } from "./durable-sync.ts";
 
 /**
- * Store settings, API keys, payment links, and merchant payout history.
+ * Store settings, API keys, payment links, and merchant payout history,
+ * scoped by storeId. Records written before merchant accounts have no
+ * storeId and belong to the legacy store; every function defaults to it,
+ * so pre-accounts callers keep their meaning.
  *
  * Kept in its own JSON file (mirrored to Postgres with the rest of the data
  * directory) so the invoice ledger's save shape stays unchanged. Tests keep
@@ -35,6 +39,8 @@ export type StoreSettings = {
 
 export type ApiKeyRecord = {
   id: string;
+  /** Owning store. Absent on pre-accounts records: the legacy store. */
+  storeId?: string;
   label: string;
   prefix: string;
   hash: string;
@@ -46,6 +52,7 @@ export type ApiKeyRecord = {
 
 export type PaymentLink = {
   id: string;
+  storeId?: string;
   title: string;
   kind: "fixed" | "open";
   currency: StoreCurrency;
@@ -67,6 +74,7 @@ export const PAYOUT_SUBMIT_CLAIM_TTL_MS = 5 * 60_000;
 
 export type VtxoReservation = {
   vtxoId: string;
+  storeId?: string;
   /** Opaque owner token; only the holder may release or bind the reservation. */
   token: string;
   purpose: "prepare" | "awaiting-signature" | "submitting" | "server-transfer";
@@ -77,6 +85,7 @@ export type VtxoReservation = {
 
 export type MerchantPayout = {
   id: string;
+  storeId?: string;
   amountSats: string;
   destination: string;
   destinationKind: "x-only" | "signet-address" | "mainnet-address";
@@ -103,13 +112,16 @@ export type MerchantPayout = {
 
 export type SpendableCredit = {
   vtxoId: string;
+  storeId?: string;
   fundingTxid: string;
   fundingVout: number;
   amountSats: string;
 };
 
 type CommerceState = {
+  /** Legacy store settings, mirrored for rollback. settingsByStore wins. */
   settings: StoreSettings;
+  settingsByStore: Record<string, StoreSettings>;
   keys: ApiKeyRecord[];
   links: PaymentLink[];
   payouts: MerchantPayout[];
@@ -124,7 +136,21 @@ type CommerceState = {
 const DEFAULT_SETTINGS: StoreSettings = { currency: "sats", sandbox: false };
 
 function emptyState(): CommerceState {
-  return { settings: { ...DEFAULT_SETTINGS }, keys: [], links: [], payouts: [], credits: [], spentVtxos: [], vtxoReservations: [] };
+  return { settings: { ...DEFAULT_SETTINGS }, settingsByStore: {}, keys: [], links: [], payouts: [], credits: [], spentVtxos: [], vtxoReservations: [] };
+}
+
+/** The store a record belongs to; pre-accounts records are the legacy store's. */
+export function recordStoreId(record: { storeId?: string }): string {
+  return record.storeId || LEGACY_STORE_ID;
+}
+
+function settingsOf(storeId: string): StoreSettings {
+  let settings = state.settingsByStore[storeId];
+  if (!settings) {
+    settings = storeId === LEGACY_STORE_ID ? { ...state.settings } : { ...DEFAULT_SETTINGS };
+    state.settingsByStore[storeId] = settings;
+  }
+  return settings;
 }
 
 let state: CommerceState = emptyState();
@@ -142,6 +168,9 @@ function persist(): void {
   try {
     mkdirSync(dirname(file), { recursive: true });
     chmodSync(dirname(file), 0o700);
+    // Keep the top-level `settings` as the legacy store's, so a rollback to
+    // pre-accounts code still reads the legacy store's settings.
+    state.settings = { ...settingsOf(LEGACY_STORE_ID) };
     const tmp = `${file}.tmp-${process.pid}`;
     writeFileSync(tmp, `${JSON.stringify(state, null, 2)}\n`, "utf8");
     chmodSync(tmp, 0o600);
@@ -157,12 +186,19 @@ export function loadCommerce(): void {
   if (!file || !existsSync(file)) return;
   try {
     const parsed = JSON.parse(readFileSync(file, "utf8")) as Partial<CommerceState>;
+    const cleanSettings = (raw: Partial<StoreSettings> | undefined): StoreSettings => ({
+      currency: raw?.currency === "USD" || raw?.currency === "NGN" ? raw.currency : "sats",
+      sandbox: raw?.sandbox === true,
+      webhookUrl: typeof raw?.webhookUrl === "string" ? raw.webhookUrl : undefined,
+    });
+    const settingsByStore: Record<string, StoreSettings> = {};
+    const rawByStore = (parsed as { settingsByStore?: Record<string, Partial<StoreSettings>> }).settingsByStore;
+    if (rawByStore && typeof rawByStore === "object") {
+      for (const [storeId, raw] of Object.entries(rawByStore)) settingsByStore[storeId] = cleanSettings(raw);
+    }
     state = {
-      settings: {
-        currency: parsed.settings?.currency === "USD" || parsed.settings?.currency === "NGN" ? parsed.settings.currency : "sats",
-        sandbox: parsed.settings?.sandbox === true,
-        webhookUrl: typeof parsed.settings?.webhookUrl === "string" ? parsed.settings.webhookUrl : undefined,
-      },
+      settings: cleanSettings(parsed.settings),
+      settingsByStore,
       keys: Array.isArray(parsed.keys) ? parsed.keys : [],
       links: Array.isArray(parsed.links) ? parsed.links : [],
       payouts: Array.isArray(parsed.payouts) ? parsed.payouts : [],
@@ -184,17 +220,18 @@ export function resetCommerce(): void {
   state = emptyState();
 }
 
-export function getStoreSettings(): StoreSettings {
-  return { ...state.settings };
+export function getStoreSettings(storeId: string = LEGACY_STORE_ID): StoreSettings {
+  return { ...settingsOf(storeId) };
 }
 
-export function updateStoreSettings(next: Partial<StoreSettings>): StoreSettings {
-  if (next.currency === "sats" || next.currency === "USD" || next.currency === "NGN") state.settings.currency = next.currency;
-  if (typeof next.sandbox === "boolean") state.settings.sandbox = next.sandbox;
-  if (next.webhookUrl === "") delete state.settings.webhookUrl;
-  else if (typeof next.webhookUrl === "string") state.settings.webhookUrl = next.webhookUrl;
+export function updateStoreSettings(next: Partial<StoreSettings>, storeId: string = LEGACY_STORE_ID): StoreSettings {
+  const settings = settingsOf(storeId);
+  if (next.currency === "sats" || next.currency === "USD" || next.currency === "NGN") settings.currency = next.currency;
+  if (typeof next.sandbox === "boolean") settings.sandbox = next.sandbox;
+  if (next.webhookUrl === "") delete settings.webhookUrl;
+  else if (typeof next.webhookUrl === "string") settings.webhookUrl = next.webhookUrl;
   persist();
-  return getStoreSettings();
+  return getStoreSettings(storeId);
 }
 
 export function rememberPrices(prices: BtcPrices): void {
@@ -217,6 +254,7 @@ export function isApiScope(value: string): value is ApiScope {
 
 export type PublicApiKey = {
   id: string;
+  storeId: string;
   label: string;
   prefix: string;
   scopes: ApiScope[];
@@ -228,6 +266,7 @@ export type PublicApiKey = {
 export function publicApiKey(key: ApiKeyRecord): PublicApiKey {
   return {
     id: key.id,
+    storeId: recordStoreId(key),
     label: key.label,
     prefix: key.prefix,
     scopes: key.scopes,
@@ -237,12 +276,14 @@ export function publicApiKey(key: ApiKeyRecord): PublicApiKey {
   };
 }
 
-export function createApiKey(input: { label: string; scopes: ApiScope[]; sandbox: boolean }): { key: PublicApiKey; secret: string } {
-  const active = state.keys.filter((key) => !key.revokedAt).length;
+export function createApiKey(input: { label: string; scopes: ApiScope[]; sandbox: boolean; storeId?: string }): { key: PublicApiKey; secret: string } {
+  const storeId = input.storeId || LEGACY_STORE_ID;
+  const active = state.keys.filter((key) => !key.revokedAt && recordStoreId(key) === storeId).length;
   if (active >= 25) throw new Error("This store already has 25 active keys. Revoke one first.");
   const secret = `${input.sandbox ? "sl_test_" : "sl_live_"}${randomBytes(24).toString("base64url")}`;
   const record: ApiKeyRecord = {
     id: `key_${randomBytes(8).toString("hex")}`,
+    storeId,
     label: input.label,
     prefix: secret.slice(0, 14),
     hash: hashKey(secret),
@@ -255,12 +296,12 @@ export function createApiKey(input: { label: string; scopes: ApiScope[]; sandbox
   return { key: publicApiKey(record), secret };
 }
 
-export function listApiKeys(): PublicApiKey[] {
-  return [...state.keys].reverse().map(publicApiKey);
+export function listApiKeys(storeId: string = LEGACY_STORE_ID): PublicApiKey[] {
+  return [...state.keys].reverse().filter((key) => recordStoreId(key) === storeId).map(publicApiKey);
 }
 
-export function revokeApiKey(id: string): PublicApiKey | null {
-  const key = state.keys.find((item) => item.id === id);
+export function revokeApiKey(id: string, storeId: string = LEGACY_STORE_ID): PublicApiKey | null {
+  const key = state.keys.find((item) => item.id === id && recordStoreId(item) === storeId);
   if (!key) return null;
   if (!key.revokedAt) {
     key.revokedAt = new Date().toISOString();
@@ -280,9 +321,10 @@ export function lookupApiKey(secret: string): ApiKeyRecord | null {
   return key ?? null;
 }
 
-export function createPaymentLink(input: { title: string; kind: "fixed" | "open"; currency: StoreCurrency; amount?: string; note?: string }): PaymentLink {
+export function createPaymentLink(input: { title: string; kind: "fixed" | "open"; currency: StoreCurrency; amount?: string; note?: string; storeId?: string }): PaymentLink {
   const link: PaymentLink = {
     id: `pl_${randomBytes(9).toString("base64url")}`,
+    storeId: input.storeId || LEGACY_STORE_ID,
     title: input.title,
     kind: input.kind,
     currency: input.currency,
@@ -296,25 +338,25 @@ export function createPaymentLink(input: { title: string; kind: "fixed" | "open"
   return link;
 }
 
-export function listPaymentLinks(): PaymentLink[] {
-  return [...state.links].reverse();
+export function listPaymentLinks(storeId: string = LEGACY_STORE_ID): PaymentLink[] {
+  return [...state.links].reverse().filter((link) => recordStoreId(link) === storeId);
 }
 
 export function getPaymentLink(id: string): PaymentLink | null {
   return state.links.find((link) => link.id === id) ?? null;
 }
 
-export function disablePaymentLink(id: string): PaymentLink | null {
-  const link = state.links.find((item) => item.id === id);
+export function disablePaymentLink(id: string, storeId: string = LEGACY_STORE_ID): PaymentLink | null {
+  const link = state.links.find((item) => item.id === id && recordStoreId(item) === storeId);
   if (!link) return null;
   link.active = false;
   persist();
   return link;
 }
 
-export function listMerchantPayouts(): MerchantPayout[] {
+export function listMerchantPayouts(storeId: string = LEGACY_STORE_ID): MerchantPayout[] {
   sweepExpiredPayoutReservations();
-  return [...state.payouts].reverse();
+  return [...state.payouts].reverse().filter((payout) => recordStoreId(payout) === storeId);
 }
 
 export function addMerchantPayout(payout: MerchantPayout): MerchantPayout {
@@ -324,9 +366,9 @@ export function addMerchantPayout(payout: MerchantPayout): MerchantPayout {
   return payout;
 }
 
-export function getMerchantPayout(id: string): MerchantPayout | null {
+export function getMerchantPayout(id: string, storeId?: string): MerchantPayout | null {
   sweepExpiredPayoutReservations();
-  return state.payouts.find((payout) => payout.id === id) ?? null;
+  return state.payouts.find((payout) => payout.id === id && (storeId === undefined || recordStoreId(payout) === storeId)) ?? null;
 }
 
 export function updateMerchantPayout(id: string, patch: Partial<MerchantPayout>): MerchantPayout | null {
@@ -423,9 +465,10 @@ export function sweepExpiredPayoutReservations(now = Date.now()): boolean {
 export function claimMerchantPayoutSubmission(
   id: string,
   now = Date.now(),
+  storeId?: string,
 ): { payout: MerchantPayout; prepared: PreparedTransfer } | null {
   sweepExpiredPayoutReservations(now);
-  const payout = state.payouts.find((item) => item.id === id);
+  const payout = state.payouts.find((item) => item.id === id && (storeId === undefined || recordStoreId(item) === storeId));
   if (!payout || payout.status !== "awaiting-signature" || !payout.prepared) return null;
 
   const prepared = structuredClone(payout.prepared);
@@ -443,6 +486,7 @@ export function claimMerchantPayoutSubmission(
   } else if (prepared.inputVtxoId) {
     state.vtxoReservations.push({
       vtxoId: prepared.inputVtxoId,
+      storeId: recordStoreId(payout),
       token: randomBytes(16).toString("hex"),
       purpose: "submitting",
       payoutId: payout.id,
@@ -474,11 +518,14 @@ export function failMerchantPayoutSubmission(id: string): MerchantPayout | null 
 }
 
 /** VTXOs held by an in-flight withdrawal (preparing, awaiting signature, or sending). */
-export function reservedVtxoIds(now = Date.now()): Set<string> {
+export function reservedVtxoIds(now = Date.now(), storeId?: string): Set<string> {
   sweepExpiredPayoutReservations(now);
   const ids = new Set<string>();
-  for (const row of state.vtxoReservations) ids.add(row.vtxoId);
+  for (const row of state.vtxoReservations) {
+    if (storeId === undefined || recordStoreId(row) === storeId) ids.add(row.vtxoId);
+  }
   for (const payout of state.payouts) {
+    if (storeId !== undefined && recordStoreId(payout) !== storeId) continue;
     if ((payout.status === "awaiting-signature" || payout.status === "submitting") && payout.prepared?.inputVtxoId) {
       ids.add(payout.prepared.inputVtxoId);
     }
@@ -498,12 +545,16 @@ export function reserveVtxo(
   purpose: VtxoReservation["purpose"],
   ttlMs: number,
   now = Date.now(),
+  storeId: string = LEGACY_STORE_ID,
 ): string | null {
   if (state.spentVtxos.includes(vtxoId)) return null;
+  // Global check on purpose: one VTXO can never be held twice, whatever
+  // store asks. Credits are store-scoped, so this only fires on a race.
   if (reservedVtxoIds(now).has(vtxoId)) return null;
   const token = randomBytes(16).toString("hex");
   state.vtxoReservations.push({
     vtxoId,
+    storeId,
     token,
     purpose,
     createdAt: new Date(now).toISOString(),
@@ -551,15 +602,17 @@ export function markVtxoSpent(vtxoId: string): void {
   }
 }
 
-export function extraCredits(): SpendableCredit[] {
-  return state.credits.filter((credit) => !state.spentVtxos.includes(credit.vtxoId));
+export function extraCredits(storeId: string = LEGACY_STORE_ID): SpendableCredit[] {
+  return state.credits.filter(
+    (credit) => recordStoreId(credit) === storeId && !state.spentVtxos.includes(credit.vtxoId),
+  );
 }
 
 export function addExtraCredit(credit: SpendableCredit): void {
   // Idempotent by VTXO id: a retried/duplicated submit completion must never
   // record the same change output twice.
   if (state.credits.some((item) => item.vtxoId === credit.vtxoId)) return;
-  state.credits.push(credit);
+  state.credits.push({ ...credit, storeId: credit.storeId || LEGACY_STORE_ID });
   persist();
 }
 

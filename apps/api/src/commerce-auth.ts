@@ -1,10 +1,11 @@
 import type { ApiKeyRecord, ApiScope, PublicApiKey } from "./commerce.ts";
-import { getStoreSettings, lookupApiKey, publicApiKey } from "./commerce.ts";
+import { getStoreSettings, lookupApiKey, publicApiKey, recordStoreId } from "./commerce.ts";
 
 /**
- * Store API keys are optional on routes the console already calls, and required
- * on the pay button. A presented key must be live, unrevoked, in the same
- * mode as the store, and allowed to call that route.
+ * A store API key resolves to its owning store. A presented key must be
+ * live, unrevoked, in the same mode as its store, and allowed to call that
+ * route. Keys never reach account, settings, key-management, or operator
+ * routes: those scopes resolve to "admin" here and are denied.
  */
 
 export type KeyCheck =
@@ -52,7 +53,7 @@ export function checkStoreKey(token: string | undefined, method: string, routePa
   const key: ApiKeyRecord | null = lookupApiKey(token);
   if (!key) return { state: "deny", status: 401, error: "Unknown API key." };
   if (key.revokedAt) return { state: "deny", status: 401, error: "This API key has been revoked." };
-  const sandbox = getStoreSettings().sandbox;
+  const sandbox = getStoreSettings(recordStoreId(key)).sandbox;
   if (key.sandbox !== sandbox) {
     return {
       state: "deny",
@@ -63,7 +64,7 @@ export function checkStoreKey(token: string | undefined, method: string, routePa
     };
   }
   const scope = scopeForRoute(method, routePath);
-  if (scope === "admin") return { state: "deny", status: 403, error: "Store API keys cannot do that. Use the operator token." };
+  if (scope === "admin") return { state: "deny", status: 403, error: "Store API keys cannot do that. Sign in to the console instead." };
   if (scope !== "public" && !key.scopes.includes(scope)) {
     return { state: "deny", status: 403, error: "This API key does not include that permission." };
   }

@@ -100,6 +100,8 @@ export type TachiPayVaultPayment = {
   id: string;
   invoiceId: string;
   merchantId: string;
+  /** Store that owns the invoice (and the demo vault). Absent: legacy. */
+  storeId?: string;
   amountSats: string;
   vaultAddress: string;
   status: "watching" | "paid" | "failed";
@@ -219,7 +221,7 @@ function isCurrent(entry: PaymentEntry): boolean {
 async function runTachiPayVaultPayment(entry: PaymentEntry, resumeStage?: TachiPayVaultStage): Promise<void> {
   const { payment } = entry;
   try {
-    const runtime = getMerchantVaultRuntime();
+    const runtime = getMerchantVaultRuntime(payment.storeId);
     if (!runtime) throw new Error("No merchant vault exists; create one first (POST /api/tachi/merchant-vault)");
     const { adapter, vaultId } = runtime;
 
@@ -235,10 +237,10 @@ async function runTachiPayVaultPayment(entry: PaymentEntry, resumeStage?: TachiP
         if (!isCurrent(entry)) return;
         const deposits = await adapter.listConfirmedVaultDeposits(vaultId);
         const match = deposits.find(
-          (deposit) => deposit.amountSats === BigInt(payment.amountSats) && !isDepositConsumed(deposit.txid),
+          (deposit) => deposit.amountSats === BigInt(payment.amountSats) && !isDepositConsumed(deposit.txid, payment.storeId),
         );
         const offAmount = deposits.filter(
-          (deposit) => deposit.amountSats !== BigInt(payment.amountSats) && !isDepositConsumed(deposit.txid),
+          (deposit) => deposit.amountSats !== BigInt(payment.amountSats) && !isDepositConsumed(deposit.txid, payment.storeId),
         );
         if (offAmount.length) {
           const next = offAmount.map((deposit) => ({
@@ -327,7 +329,7 @@ async function runTachiPayVaultPayment(entry: PaymentEntry, resumeStage?: TachiP
     };
     // The deposit is settled: mark it consumed before anything else, so a
     // restart from here cannot credit the same deposit twice.
-    markDepositConsumed(payment.deposit.txid);
+    markDepositConsumed(payment.deposit.txid, payment.storeId);
     payment.stage = "paid";
     payment.status = "paid";
     touch(payment);
@@ -363,6 +365,7 @@ export function startTachiPayVaultPayment(
   invoiceId: string,
   amountSats: bigint,
   onSettled: TachiPayVaultSettledHandler | null,
+  storeId?: string,
 ): TachiPayVaultPayment {
   // In-flight guard: the invoice stays pending while the watcher waits for
   // the deposit, so without this a second start in that window would run a
@@ -378,7 +381,7 @@ export function startTachiPayVaultPayment(
         "wait for it to settle or fail before starting another",
     );
   }
-  const vault = getMerchantVault();
+  const vault = getMerchantVault(storeId);
   if (!vault) throw new Error("No merchant vault exists; create one first (POST /api/tachi/merchant-vault)");
   if (vault.custody !== "server" || !vault.vaultAddress) throw new Error(PAY_VAULT_REQUIRES_DEMO);
   const now = new Date().toISOString();
@@ -386,6 +389,7 @@ export function startTachiPayVaultPayment(
     id: randomUUID(),
     invoiceId,
     merchantId: vault.merchantId,
+    storeId: vault.storeId,
     amountSats: amountSats.toString(),
     vaultAddress: vault.vaultAddress,
     status: "watching",
