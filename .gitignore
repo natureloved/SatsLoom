@@ -8,3 +8,7 @@ apps/api/data/*.tmp
 apps/api/.data/
 # A liveness receipt is evidence about one machine at one commit; regenerate it.
 docs/liveness-receipt.json
+
+# Playwright
+test-results/
+playwright-report/
