@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: Typecheck, test, build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          # README requires Node.js 22; apps/api engines pin >=22.6.0.
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Typecheck (packages + API + web)
+        run: npm run typecheck
+      - name: Test
+        run: npm test
+      - name: Build (API bundle + web)
+        run: npm run build
+      # Report-only for now: the sats-connect dependency chain carries known
+      # findings that cannot be fixed without breaking wallet connect, and a
+      # red audit on every run would train everyone to ignore CI. The step
+      # still prints the full report on every run; see SECURITY.md for the
+      # triage notes. Drop continue-on-error once the tree audits clean.
+      - name: Dependency audit (report only)
+        continue-on-error: true
+        run: npm audit
