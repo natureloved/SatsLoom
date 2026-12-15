@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import QRCode from "qrcode";
 import { apiFetch, isHeaderSafeCredential, operatorHeaders, operatorToken, setOperatorToken } from "../lib/api";
 import { formatFiat, formatSats, paymentLabel } from "../lib/payment-label";
+import { friendlyActionError } from "../lib/action-error";
 import type { ConsoleSection } from "../lib/routes";
 import { Logo } from "./Logo";
 import { EmptyNote, WeaveMeter } from "./motifs";
@@ -111,6 +112,7 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
   const [redirectUrl, setRedirectUrl] = useState("");
   const [issuedLink, setIssuedLink] = useState("");
   const [tokenDraft, setTokenDraft] = useState(operatorToken());
+  const [tokenMsg, setTokenMsg] = useState<{ kind: "error" | "notice"; text: string } | null>(null);
   const [settings, setSettings] = useState<StoreSettings>({ currency: "sats", sandbox: false });
   const seen = useRef<Map<string, string> | null>(null);
   const [fresh, setFresh] = useState<string[]>([]);
@@ -458,15 +460,17 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
               <label>Operator token
                 <input type="password" value={tokenDraft} autoComplete="off" onChange={(event) => setTokenDraft(event.target.value)} />
               </label>
+              {tokenMsg && <p className={tokenMsg.kind === "error" ? "mc-error" : "mc-notice"} role={tokenMsg.kind === "error" ? "alert" : "status"}>{tokenMsg.text}</p>}
               <button type="button" className="mc-primary" onClick={() => {
                 const token = tokenDraft.trim();
                 if (token && !isHeaderSafeCredential(token)) {
-                  setError("That does not look like an operator token. Paste only the token itself, not a snippet or formatted text.");
+                  setTokenMsg({ kind: "error", text: "That does not look like an operator token. Paste only the token itself, not a snippet or formatted text." });
                   return;
                 }
                 setError("");
                 setOperatorToken(token);
-                load().catch((cause) => setError(cause instanceof Error ? cause.message : String(cause)));
+                setTokenMsg({ kind: "notice", text: token ? "Operator token saved for this tab. Now tap Use this key or Use demo vault above." : "Operator token cleared." });
+                load().catch((cause) => setTokenMsg({ kind: "error", text: `Token saved, but the store did not reload: ${friendlyActionError(cause)}` }));
               }}>Save</button>
             </div>
             <section className="mc-more" aria-label="More">

@@ -1,0 +1,112 @@
+import { expect, test, type Page } from "@playwright/test";
+
+/**
+ * Regression (15 Dec 2026): with the operator token empty, "Use this key"
+ * and "Use demo vault" both failed with a 401 whose error rendered in the
+ * page-top banner — a full screen above the form on a phone — so both taps
+ * looked like silent no-ops. Feedback must appear next to the tapped
+ * button, in the viewport, naming the fix.
+ */
+
+async function openWordsForm(page: Page): Promise<string[]> {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/#settings");
+  await page.getByRole("button", { name: "Create a vault on this device" }).click();
+  const items = page.locator(".mc-words li");
+  await expect(items).toHaveCount(24);
+  const texts = await items.allTextContents();
+  return texts.map((text) => text.replace(/^\d+\s*/, "").trim());
+}
+
+async function fillScreenshotScenario(page: Page, words: string[]) {
+  for (const index of [3, 12, 21]) {
+    await page.getByLabel(`Word ${index}`, { exact: true }).fill(words[index - 1]);
+  }
+  await page.getByLabel("I wrote these words down").check();
+  await page.getByLabel("Save a locked copy in this browser").check();
+  await page.getByLabel("Passphrase").fill("fifteen-chars-x");
+}
+
+test("Use this key with no operator token shows the fix inline, in view", async ({ page }) => {
+  await page.route("**/api/tachi/merchant-vault/connect", (route) =>
+    route.fulfill({
+      status: 401,
+      contentType: "application/json",
+      body: JSON.stringify({ data: null, error: "A valid administrative Bearer token is required" }),
+    }),
+  );
+  const words = await openWordsForm(page);
+  await fillScreenshotScenario(page, words);
+  const button = page.getByRole("button", { name: "Use this key" });
+  await button.scrollIntoViewIfNeeded();
+  await button.click();
+
+  const alert = page.locator(".mc-vault [role=alert]");
+  await expect(alert).toBeVisible();
+  await expect(alert).toContainText("Operator token needed");
+  await expect(alert).toContainText("tap Save");
+  const box = await alert.boundingBox();
+  expect(box).not.toBeNull();
+  expect(box!.y).toBeGreaterThanOrEqual(0);
+  expect(box!.y).toBeLessThan(844);
+});
+
+test("Use demo vault with no operator token shows the fix inline, in view", async ({ page }) => {
+  await page.route("**/api/tachi/merchant-vault", (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    return route.fulfill({
+      status: 401,
+      contentType: "application/json",
+      body: JSON.stringify({ data: null, error: "A valid administrative Bearer token is required" }),
+    });
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/#settings");
+  const button = page.getByRole("button", { name: "Use demo vault" });
+  await button.scrollIntoViewIfNeeded();
+  await button.click();
+
+  const alert = page.locator(".mc-vault [role=alert]");
+  await expect(alert).toBeVisible();
+  await expect(alert).toContainText("Operator token needed");
+  const box = await alert.boundingBox();
+  expect(box).not.toBeNull();
+  expect(box!.y).toBeGreaterThanOrEqual(0);
+  expect(box!.y).toBeLessThan(844);
+});
+
+test("a wrong check word names the word inline", async ({ page }) => {
+  const words = await openWordsForm(page);
+  await fillScreenshotScenario(page, words);
+  await page.getByLabel("Word 3", { exact: true }).fill("not-the-word");
+  const button = page.getByRole("button", { name: "Use this key" });
+  await button.scrollIntoViewIfNeeded();
+  await button.click();
+  await expect(page.locator(".mc-vault [role=alert]")).toContainText("Word 3 does not match");
+});
+
+test("a short passphrase names the problem inline", async ({ page }) => {
+  const words = await openWordsForm(page);
+  await fillScreenshotScenario(page, words);
+  await page.getByLabel("Passphrase").fill("short");
+  const button = page.getByRole("button", { name: "Use this key" });
+  await button.scrollIntoViewIfNeeded();
+  await button.click();
+  await expect(page.locator(".mc-vault [role=alert]")).toContainText("at least 8 characters");
+});
+
+test("valid input proceeds and confirms inline", async ({ page }) => {
+  await page.route("**/api/tachi/merchant-vault/connect", (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ data: { custody: "merchant", custodyLabel: "You hold the key" } }),
+    }),
+  );
+  const words = await openWordsForm(page);
+  await fillScreenshotScenario(page, words);
+  const button = page.getByRole("button", { name: "Use this key" });
+  await button.scrollIntoViewIfNeeded();
+  await button.click();
+  await expect(page.locator(".mc-vault [role=status]")).toContainText("Key connected");
+});

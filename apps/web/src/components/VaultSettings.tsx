@@ -1,5 +1,6 @@
 import React, { useState } from "react";
-import { apiFetch, operatorHeaders } from "../lib/api";
+import { apiFetch, operatorHeaders, operatorToken } from "../lib/api";
+import { friendlyActionError } from "../lib/action-error";
 import { rememberSessionMnemonic, saveLocalKey } from "../lib/merchant-key-store";
 
 type Vault = {
@@ -11,6 +12,11 @@ type Vault = {
 } | null;
 
 const CHECKS = [3, 12, 21];
+
+/* Feedback renders next to the button that was tapped (spot), never only in
+   the page-top banner: on a phone that banner is a full screen above the
+   form, so a failure there reads as the button doing nothing. */
+type Spot = "paste" | "words" | "demo";
 
 export function VaultSettings({
   vault,
@@ -32,10 +38,38 @@ export function VaultSettings({
   const [wrote, setWrote] = useState(false);
   const [passphrase, setPassphrase] = useState("");
   const [saveCopy, setSaveCopy] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [spot, setSpot] = useState<Spot>("paste");
+  const [phase, setPhase] = useState("");
 
-  const connect = async (xOnlyKey: string) => {
-    onBusy(true);
+  const fail = (at: Spot, cause: unknown) => {
+    setSpot(at);
+    setNotice("");
+    setError(friendlyActionError(cause));
     onError("");
+  };
+
+  const succeed = (at: Spot, message: string) => {
+    setSpot(at);
+    setError("");
+    setNotice(message);
+    onError("");
+  };
+
+  const feedback = (at: Spot) => (
+    <>
+      {spot === at && error && <p className="mc-error" role="alert">{error}</p>}
+      {spot === at && notice && <p className="mc-notice" role="status">{notice}</p>}
+    </>
+  );
+
+  const connect = async (xOnlyKey: string, at: Spot) => {
+    setSpot(at);
+    onBusy(true);
+    setPhase("Connecting…");
+    setError("");
+    setNotice("");
     try {
       await apiFetch("/api/tachi/merchant-vault/connect", {
         method: "POST",
@@ -44,16 +78,19 @@ export function VaultSettings({
       });
       setPasted("");
       setWords(null);
+      succeed("paste", "Key connected. Settled invoices now land in this vault.");
       onConnected();
     } catch (cause) {
-      onError(cause instanceof Error ? cause.message : String(cause));
+      fail(at, cause);
     } finally {
+      setPhase("");
       onBusy(false);
     }
   };
 
   const createOnDevice = () => {
-    onError("");
+    setError("");
+    setNotice("");
     void (async () => {
       const { createDeviceKey } = await import("../lib/merchant-signer");
       const created = createDeviceKey();
@@ -64,35 +101,62 @@ export function VaultSettings({
       setPassphrase("");
       setSaveCopy(false);
       rememberSessionMnemonic(created.xOnlyKey, created.mnemonic);
-    })().catch((cause) => onError(cause instanceof Error ? cause.message : String(cause)));
+    })().catch((cause) => fail("paste", cause));
   };
 
   const confirmWords = async (event: React.FormEvent) => {
     event.preventDefault();
     if (!words) return;
-    const mismatch = CHECKS.some((index) => (checks[index] ?? "").trim().toLowerCase() !== words[index - 1]);
-    if (!wrote || mismatch) {
-      onError("Check the words you wrote down, then confirm.");
+    if (!wrote) {
+      fail("words", new Error("Tick “I wrote these words down” first — the written copy is the only backup."));
+      return;
+    }
+    const wrong = CHECKS.filter((index) => (checks[index] ?? "").trim().toLowerCase() !== words[index - 1]);
+    if (wrong.length > 0) {
+      fail("words", new Error(
+        wrong.length === 1
+          ? `Word ${wrong[0]} does not match the list above. Check it and try again.`
+          : `Words ${wrong.join(", ")} do not match the list above. Check them and try again.`,
+      ));
+      return;
+    }
+    if (saveCopy && passphrase.length < 8) {
+      fail("words", new Error("Use a passphrase of at least 8 characters, or untick “Save a locked copy in this browser”."));
       return;
     }
     if (saveCopy) {
+      onBusy(true);
+      setPhase("Saving locked copy…");
       try {
         await saveLocalKey(xOnly, words.join(" "), passphrase);
       } catch (cause) {
-        onError(cause instanceof Error ? cause.message : String(cause));
+        fail("words", cause);
+        setPhase("");
+        onBusy(false);
         return;
       }
+      setPhase("");
+      onBusy(false);
     }
-    await connect(xOnly);
+    await connect(xOnly, "words");
   };
 
   const useDemo = () => {
+    setSpot("demo");
     onBusy(true);
-    onError("");
+    setPhase("Creating demo vault…");
+    setError("");
+    setNotice("");
     apiFetch("/api/tachi/merchant-vault", { method: "POST", headers: operatorHeaders(), body: "{}" })
-      .then(() => onConnected())
-      .catch((cause) => onError(cause instanceof Error ? cause.message : String(cause)))
-      .finally(() => onBusy(false));
+      .then(() => {
+        succeed("demo", "Demo vault ready.");
+        onConnected();
+      })
+      .catch((cause) => fail("demo", cause))
+      .finally(() => {
+        setPhase("");
+        onBusy(false);
+      });
   };
 
   return (
@@ -108,14 +172,18 @@ export function VaultSettings({
         <p className="mc-muted">Vault <code>{vault.vaultAddress}</code></p>
       )}
       {!vault && <p className="mc-muted">No key yet. Paste one, or create it on this device.</p>}
+      {!operatorToken() && (
+        <p className="mc-muted">On the live store, saving a key needs the operator token: paste it in Operator token below and tap Save first.</p>
+      )}
 
       {!words && (
         <>
-          <form className="mc-form" onSubmit={(event) => { event.preventDefault(); void connect(pasted.trim()); }}>
+          <form className="mc-form" onSubmit={(event) => { event.preventDefault(); void connect(pasted.trim(), "paste"); }}>
             <label>Public key
               <input value={pasted} onChange={(event) => setPasted(event.target.value)} placeholder="64 hex characters" autoComplete="off" spellCheck={false} />
             </label>
-            <button type="submit" className="mc-primary" disabled={busy || pasted.trim().length === 0}>Connect key</button>
+            {feedback("paste")}
+            <button type="submit" className="mc-primary" disabled={busy || pasted.trim().length === 0}>{phase && spot === "paste" ? phase : "Connect key"}</button>
           </form>
           <button type="button" className="mc-secondary" disabled={busy} onClick={createOnDevice}>Create a vault on this device</button>
           <p className="mc-muted">The words are made here and are not sent. Write them down. A saved copy stays in this browser, locked with a passphrase, and is gone if you clear site data.</p>
@@ -146,8 +214,9 @@ export function VaultSettings({
               <input type="password" value={passphrase} autoComplete="new-password" onChange={(event) => setPassphrase(event.target.value)} />
             </label>
           )}
+          {feedback("words")}
           <div className="mc-actions">
-            <button type="submit" className="mc-primary" disabled={busy}>Use this key</button>
+            <button type="submit" className="mc-primary" disabled={busy}>{phase || "Use this key"}</button>
             <button type="button" className="mc-text" onClick={() => setWords(null)}>Cancel</button>
           </div>
         </form>
@@ -155,7 +224,8 @@ export function VaultSettings({
 
       <h3>Demo vault</h3>
       <p className="mc-muted">Demo vault (SatsLoom holds keys, signet only). Pay-to-vault uses this, because registering a deposit needs the key.</p>
-      <button type="button" className="mc-secondary" disabled={busy} onClick={useDemo}>Use demo vault</button>
+      {feedback("demo")}
+      <button type="button" className="mc-secondary" disabled={busy} onClick={useDemo}>{phase && spot === "demo" ? phase : "Use demo vault"}</button>
     </div>
   );
 }
