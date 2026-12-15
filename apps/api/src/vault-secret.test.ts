@@ -4,7 +4,9 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   clearMerchantVault,
+  connectMerchantPublicKey,
   ensureMerchantVault,
+  markDepositConsumed,
   restoreMerchantVault,
   setTachiMerchantVaultAdapterFactory,
   tachiMerchantVaultFile,
@@ -165,5 +167,55 @@ describe("vault-secret wired into merchant vault persistence", () => {
     writeFileSync(tachiMerchantVaultFile(), JSON.stringify(legacy));
     clearMerchantVault();
     await restoreMerchantVault(); // stub adapter accepts any mnemonic
+  });
+
+  it("never overwrites sealed ciphertext when a merchant key persists without the vault key", async () => {
+    const X_ONLY = "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
+    process.env.SATSLOOM_VAULT_KEY = KEY;
+    await ensureMerchantVault();
+    connectMerchantPublicKey(X_ONLY); // record now holds merchantKey + enc:v1: demo mnemonic
+    const sealed = (JSON.parse(readFileSync(tachiMerchantVaultFile(), "utf8")) as { mnemonic: string }).mnemonic;
+    expect(sealed).toMatch(/^enc:v1:/);
+
+    // Restart with the key missing: merchant key restores, demo stays sealed.
+    delete process.env.SATSLOOM_VAULT_KEY;
+    clearMerchantVault();
+    const restored = await restoreMerchantVault();
+    expect(restored?.custody).toBe("merchant");
+
+    // Routine persists must write the ciphertext back unchanged, not null.
+    connectMerchantPublicKey(X_ONLY);
+    let record = JSON.parse(readFileSync(tachiMerchantVaultFile(), "utf8")) as { mnemonic: string | null };
+    expect(record.mnemonic).toBe(sealed);
+    markDepositConsumed("d".repeat(64));
+    record = JSON.parse(readFileSync(tachiMerchantVaultFile(), "utf8")) as { mnemonic: string | null };
+    expect(record.mnemonic).toBe(sealed);
+
+    // Creating a replacement demo vault over the sealed record is refused.
+    await expect(ensureMerchantVault()).rejects.toThrow(/SATSLOOM_VAULT_KEY/);
+    record = JSON.parse(readFileSync(tachiMerchantVaultFile(), "utf8")) as { mnemonic: string | null };
+    expect(record.mnemonic).toBe(sealed);
+
+    // Restoring the key recovers the demo vault.
+    process.env.SATSLOOM_VAULT_KEY = KEY;
+    clearMerchantVault();
+    expect((await restoreMerchantVault())?.custody).toBe("merchant");
+    expect((await ensureMerchantVault()).vaultAddress).toBe("tb1p_stub");
+  });
+
+  it("preserves sealed ciphertext when connecting a key with no restored entry", async () => {
+    const X_ONLY = "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
+    process.env.SATSLOOM_VAULT_KEY = KEY;
+    await ensureMerchantVault(); // demo-only record, no merchantKey
+    const sealed = (JSON.parse(readFileSync(tachiMerchantVaultFile(), "utf8")) as { mnemonic: string }).mnemonic;
+    expect(sealed).toMatch(/^enc:v1:/);
+
+    delete process.env.SATSLOOM_VAULT_KEY;
+    clearMerchantVault();
+    expect(await restoreMerchantVault()).toBeNull(); // nothing restores without the key
+
+    connectMerchantPublicKey(X_ONLY);
+    const record = JSON.parse(readFileSync(tachiMerchantVaultFile(), "utf8")) as { mnemonic: string | null };
+    expect(record.mnemonic).toBe(sealed);
   });
 });

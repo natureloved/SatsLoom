@@ -414,7 +414,7 @@ async function runCustomerVaultTopUp(): Promise<void> {
     } catch (error) {
       throw new Error(`Cannot read the top-up source fund job ${tachiCustomerTopUpJobId()}: ${error instanceof Error ? error.message : String(error)}`);
     }
-    const sourceMnemonic = typeof jobRecord.mnemonic === "string" ? jobRecord.mnemonic : "";
+    const sourceMnemonic = decryptMnemonic(typeof jobRecord.mnemonic === "string" ? jobRecord.mnemonic : null) ?? "";
     if (!sourceMnemonic) throw new Error(`Top-up source fund job ${tachiCustomerTopUpJobId()} holds no mnemonic`);
     const sourceVault = await adapter.createVault({ mnemonic: sourceMnemonic });
     const sourceFundingAddress = adapter.getFundingAddress(sourceVault.id);

@@ -111,6 +111,13 @@ type Entry = {
   /** Demo vault signer. Null when the merchant holds the only key. */
   runtime: VaultRuntime | null;
   mnemonic: string | null;
+  /**
+   * Raw enc:v1: ciphertext that could not be decrypted at restore (key
+   * missing or wrong). Carried so persist() writes it back unchanged —
+   * overwriting it with null would irreversibly destroy the demo vault
+   * signing material. Null whenever the mnemonic is usable or absent.
+   */
+  sealedMnemonic: string | null;
   merchantKey: MerchantKeyRecord | null;
   demo: DemoSnapshot | null;
   consumedDepositTxids: string[];
@@ -191,7 +198,7 @@ function persist(required: boolean): void {
     version: entry.merchantKey ? 2 : 1,
     active: entry.active,
     vault: entry.vault,
-    mnemonic: encryptMnemonic(entry.mnemonic),
+    mnemonic: entry.mnemonic ? encryptMnemonic(entry.mnemonic) : entry.sealedMnemonic,
     vaultId: entry.runtime?.vaultId ?? null,
     consumedDepositTxids: entry.consumedDepositTxids,
     merchantKey: entry.merchantKey,
@@ -269,6 +276,31 @@ export function markDepositConsumed(txid: string): void {
 }
 
 /**
+ * Reads the persisted record without restoring it, so a fresh entry can
+ * carry an existing demo mnemonic (plaintext or sealed ciphertext) forward
+ * instead of overwriting it. Null when no readable record exists.
+ */
+function readPersistedRecord(): PersistedMerchantVault | null {
+  const file = tachiMerchantVaultFile();
+  if (!existsSync(file)) return null;
+  try {
+    return JSON.parse(readFileSync(file, "utf8")) as PersistedMerchantVault;
+  } catch {
+    return null;
+  }
+}
+
+/** Splits a stored mnemonic into usable plaintext vs sealed ciphertext. */
+function splitStoredMnemonic(stored: string | null | undefined): { mnemonic: string | null; sealedMnemonic: string | null } {
+  if (!stored) return { mnemonic: null, sealedMnemonic: null };
+  try {
+    return { mnemonic: decryptMnemonic(stored), sealedMnemonic: null };
+  } catch {
+    return { mnemonic: null, sealedMnemonic: stored };
+  }
+}
+
+/**
  * Stores a merchant-supplied x-only key and makes it the active receiving
  * key. The mnemonic is not accepted. A previously created demo vault stays
  * on disk so it can be selected again.
@@ -293,14 +325,20 @@ export function connectMerchantPublicKey(xOnlyKey: string): MerchantVault {
     updatedAt: now,
   };
   if (!entry) {
+    // No restored entry (e.g. an encrypted demo record without its key
+    // restores to null). Carry any on-disk demo mnemonic forward so this
+    // persist cannot overwrite sealed ciphertext with null.
+    const existing = readPersistedRecord();
+    const { mnemonic, sealedMnemonic } = splitStoredMnemonic(existing?.mnemonic);
     entry = {
       active: "merchant",
       vault: merchantView(merchantKey),
       runtime: null,
-      mnemonic: null,
+      mnemonic,
+      sealedMnemonic,
       merchantKey,
-      demo: null,
-      consumedDepositTxids: [],
+      demo: existing?.demo ?? null,
+      consumedDepositTxids: existing?.consumedDepositTxids ?? [],
     };
   } else {
     if (entry.active === "server" && entry.vault.vaultAddress) {
@@ -325,6 +363,14 @@ export function connectMerchantPublicKey(xOnlyKey: string): MerchantVault {
  * mnemonic must be on disk before the address is ever shown.
  */
 export async function ensureMerchantVault(): Promise<MerchantVault> {
+  // A sealed demo record must never be replaced by a fresh vault: that
+  // would overwrite the ciphertext and strand the original vault funds.
+  const sealed = entry?.sealedMnemonic ?? splitStoredMnemonic(readPersistedRecord()?.mnemonic).sealedMnemonic;
+  if (sealed && !entry?.runtime) {
+    throw new Error(
+      "The demo vault record is encrypted and SATSLOOM_VAULT_KEY is missing or wrong; restore the correct key and restart instead of creating a replacement vault over it.",
+    );
+  }
   if (entry?.runtime && entry.mnemonic && entry.demo) {
     entry.active = "server";
     const xOnlyKey = entry.demo.xOnlyKey || readXOnlyKey(entry.runtime.adapter, entry.runtime.vaultId);
@@ -365,6 +411,7 @@ export async function ensureMerchantVault(): Promise<MerchantVault> {
     vault: view,
     runtime: { adapter, vaultId: vault.id, mnemonic },
     mnemonic,
+    sealedMnemonic: null,
     merchantKey: previous?.merchantKey ?? null,
     demo: {
       vaultAddress: view.vaultAddress!,
@@ -399,13 +446,17 @@ export async function restoreMerchantVault(): Promise<MerchantVault | null> {
     console.error("[tachi-merchant-vault] skipping unreadable merchant vault file:", error instanceof Error ? error.message : String(error));
     return null;
   }
+  let sealedMnemonic: string | null = null;
   try {
     record.mnemonic = decryptMnemonic(record.mnemonic);
   } catch (error) {
     // Encrypted record without its key: the demo vault stays unavailable
     // (and its record untouched) until the key is restored; a merchant-held
-    // key in the same record still restores below.
+    // key in the same record still restores below. The raw ciphertext is
+    // carried on the entry so any later persist writes it back unchanged
+    // instead of overwriting it with null.
     console.error("[tachi-merchant-vault] demo vault unavailable:", error instanceof Error ? error.message : String(error));
+    sealedMnemonic = record.mnemonic;
     record.mnemonic = null;
   }
   const merchantKey = record.merchantKey?.xOnlyKey ? record.merchantKey : null;
@@ -414,7 +465,7 @@ export async function restoreMerchantVault(): Promise<MerchantVault | null> {
   const demoAddress = record.demo?.vaultAddress || (record.active === "merchant" ? null : record.vault?.vaultAddress) || record.vault?.vaultAddress;
   if (record.mnemonic && demoAddress) {
     const expected = demoAddress;
-    if (!expected) return merchantKey ? restoreMerchantOnly(record, merchantKey) : null;
+    if (!expected) return merchantKey ? restoreMerchantOnly(record, merchantKey, sealedMnemonic) : null;
     const adapter = adapterFactory();
     const vault = await adapter.createVault({ mnemonic: record.mnemonic });
     if (vault.address !== expected) {
@@ -443,6 +494,7 @@ export async function restoreMerchantVault(): Promise<MerchantVault | null> {
     vault: view,
     runtime,
     mnemonic: record.mnemonic,
+    sealedMnemonic,
     merchantKey,
     demo: serverVault?.vaultAddress
       ? {
@@ -458,14 +510,15 @@ export async function restoreMerchantVault(): Promise<MerchantVault | null> {
   return publicMerchantVault(entry.vault);
 }
 
-function restoreMerchantOnly(record: PersistedMerchantVault, merchantKey: MerchantKeyRecord): MerchantVault {
+function restoreMerchantOnly(record: PersistedMerchantVault, merchantKey: MerchantKeyRecord, sealedMnemonic: string | null = null): MerchantVault {
   entry = {
     active: "merchant",
     vault: merchantView(merchantKey),
     runtime: null,
     mnemonic: null,
+    sealedMnemonic,
     merchantKey,
-    demo: null,
+    demo: record.demo ?? null,
     consumedDepositTxids: record.consumedDepositTxids ?? [],
   };
   return publicMerchantVault(entry.vault);

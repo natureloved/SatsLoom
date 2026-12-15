@@ -16,6 +16,7 @@ import {
   startCustomerVaultTopUp,
 } from "./tachi-customer-vault";
 import type { TachiAdapter } from "./tachi-adapter-interface";
+import { encryptMnemonic } from "./vault-secret";
 
 /**
  * The customer vault holds the demo payment funds, so its persistence rules
@@ -238,5 +239,19 @@ describe("startCustomerVaultTopUp", () => {
     expect(() => startCustomerVaultTopUp()).toThrow(/already running/i);
     // Let the first top-up finish before the temp dir is torn down.
     await waitForTopUp();
+  });
+
+  it("decrypts an encrypted fund-job mnemonic before topping up", async () => {
+    process.env.SATSLOOM_VAULT_KEY = "test-vault-key-with-plenty-of-entropy-0123456789";
+    writeFileSync(
+      join(fundJobsDir, "8cf6303e-1acf-47df-9652-25f8a0b05c01.json"),
+      JSON.stringify({ mnemonic: encryptMnemonic("source mnemonic") }),
+      { mode: 0o600 },
+    );
+    setTachiCustomerVaultAdapterFactory(() => stubAdapter());
+    await importCustomerVault("test customer mnemonic");
+    startCustomerVaultTopUp();
+    await waitForTopUp();
+    expect(getCustomerTopUp()?.status).toBe("complete");
   });
 });
