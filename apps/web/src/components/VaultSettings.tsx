@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { apiFetch, operatorHeaders, operatorToken } from "../lib/api";
 import { friendlyActionError } from "../lib/action-error";
 import { rememberSessionMnemonic, saveLocalKey } from "../lib/merchant-key-store";
+import { detectWallets, pickMerchantXverseKey, switchXverseToTachiSignet, walletErrorMessage, WALLET_INSTALL_URLS } from "../lib/wallet";
 import { xOnlyKeyProblem } from "../lib/xonly-key";
 
 type Vault = {
@@ -24,7 +25,9 @@ const SLOW_HINT_AFTER_MS = 8_000;
 /* Feedback renders next to the button that was tapped (spot), never only in
    the page-top banner: on a phone that banner is a full screen above the
    form, so a failure there reads as the button doing nothing. */
-type Spot = "paste" | "words" | "demo";
+type Spot = "paste" | "words" | "demo" | "xverse";
+
+export type VaultSection = "xverse" | "key" | "demo";
 
 export function VaultSettings({
   vault,
@@ -32,12 +35,18 @@ export function VaultSettings({
   onBusy,
   onError,
   onConnected,
+  sections = ["xverse", "key", "demo"],
+  hideTokenHint = false,
 }: {
   vault: Vault;
   busy: boolean;
   onBusy: (busy: boolean) => void;
   onError: (message: string) => void;
   onConnected: () => void;
+  /** Entry choice renders one path at a time; Settings shows all three. */
+  sections?: VaultSection[];
+  /** Entry surface explains the operator token itself, above the panel. */
+  hideTokenHint?: boolean;
 }) {
   const [pasted, setPasted] = useState("");
   const [words, setWords] = useState<string[] | null>(null);
@@ -93,7 +102,7 @@ export function VaultSettings({
     </>
   );
 
-  const connect = async (xOnlyKey: string, at: Spot) => {
+  const connect = async (xOnlyKey: string, at: Spot, doneMessage = "Key connected. Settled invoices now land in this vault.") => {
     const problem = xOnlyKeyProblem(xOnlyKey);
     if (problem) {
       fail(at, new Error(problem));
@@ -114,7 +123,9 @@ export function VaultSettings({
       setPasted("");
       setWords(null);
       setShowOwnKey(false);
-      succeed("paste", "Key connected. Settled invoices now land in this vault.");
+      /* The words form unmounts on success, so its notice lands on the
+         paste spot, which is what remains on screen. */
+      succeed(at === "words" ? "paste" : at, doneMessage);
       onConnected();
     } catch (cause) {
       fail(at, cause);
@@ -177,6 +188,47 @@ export function VaultSettings({
     await connect(xOnly, "words");
   };
 
+  /* Merchant wallet entry: Xverse is asked to add/switch to Tachi signet
+     first (refusal aborts — nothing registers on the wrong chain), then
+     its Taproot account key registers as the merchant receiving key
+     through the same connect path as a pasted vault key. Keys never
+     leave the wallet; only the public key is sent. */
+  const connectXverse = async () => {
+    setSpot("xverse");
+    setError("");
+    setNotice("");
+    if (!detectWallets(window).xverse) {
+      fail("xverse", new Error("Xverse was not detected in this browser. Install Xverse, or open this page in the Xverse app browser, then try again."));
+      return;
+    }
+    onBusy(true);
+    setPhase("Opening Xverse…");
+    try {
+      const satsConnect = await import("sats-connect");
+      await switchXverseToTachiSignet((method, params) =>
+        satsConnect.request(method, { ...params, type: satsConnect.BitcoinNetworkType.Signet }),
+      );
+      setPhase("Waiting for Xverse…");
+      const response = await satsConnect.request("getAccounts", {
+        purposes: [satsConnect.AddressPurpose.Ordinals, satsConnect.AddressPurpose.Payment],
+        message: "SatsLoom wants your Tachi signet Taproot key so settled invoices land in your wallet.",
+      });
+      if (response.status === "error") throw new Error(response.error.message);
+      const picked = pickMerchantXverseKey(response.result);
+      if (!picked) {
+        throw new Error("Xverse did not return a Tachi signet Taproot key (expected a tb1p… account). Check the wallet is on Tachi signet and reconnect.");
+      }
+      setPhase("");
+      onBusy(false);
+      await connect(picked.xOnlyKey, "xverse", "Xverse connected. Settled invoices now land in your wallet key.");
+    } catch (cause) {
+      fail("xverse", new Error(walletErrorMessage(cause)));
+    } finally {
+      setPhase("");
+      onBusy(false);
+    }
+  };
+
   const useDemo = () => {
     setSpot("demo");
     onBusy(true);
@@ -202,9 +254,14 @@ export function VaultSettings({
       });
   };
 
+  const showXverse = sections.includes("xverse");
+  const showKey = sections.includes("key");
+  const showDemo = sections.includes("demo");
+  const single = sections.length === 1;
+
   return (
     <div className="mc-vault">
-      <h3>Your key</h3>
+      {!single && <h3>Your key</h3>}
       {vault?.custodyLabel && (
         <p><span className={vault.custody === "merchant" ? "mc-pill mc-pill-hold" : "mc-pill mc-pill-demo"}>{vault.custodyLabel}</span></p>
       )}
@@ -218,23 +275,41 @@ export function VaultSettings({
           <button type="button" className="inv-copy" onClick={() => navigator.clipboard.writeText(vault.vaultAddress!)}>Copy</button>
         </p>
       )}
-      {!vault && <p className="mc-muted">No key yet. Paste one, or create it on this device.</p>}
+      {!vault && !single && <p className="mc-muted">No key yet. Connect Xverse, paste a vault key, or create one on this device.</p>}
       {demoActive && (
         <p className="mc-muted">Demo vault connected — settled invoices land in this vault. Nothing else to connect; using your own key instead is optional.</p>
       )}
       {connected && !demoActive && (
         <p className="mc-muted">Your key is connected — settled invoices land in this vault. Connecting a different key is optional.</p>
       )}
-      {connected && !words && (
+      {connected && !words && !single && (
         <button type="button" className="mc-text" disabled={busy} onClick={() => setShowOwnKey(!showOwnKey)}>
           {showOwnKey ? "Hide key options" : demoActive ? "Connect your own key instead (optional)" : "Connect a different key (optional)"}
         </button>
       )}
-      {!operatorToken() && (
-        <p className="mc-muted">On the live store, saving a key needs the operator token: paste it in Operator token below and tap Save first.</p>
+      {!hideTokenHint && !operatorToken() && (
+        <p className="mc-muted">On the live store, saving a key needs the operator token: paste it in the Operator token field and tap Save first.</p>
       )}
 
-      {!words && ownKeyFormOpen && (
+      {showXverse && (single || !connected || showOwnKey) && (
+        <div className="mc-xverse">
+          {!single && <h4>Connect Xverse wallet</h4>}
+          <p className="mc-muted">
+            Xverse will be asked to add and switch to Tachi signet. Settled invoices then land in
+            your wallet key — keys never leave the wallet, only the public key is registered.
+          </p>
+          {feedback("xverse")}
+          <button type="button" className="mc-primary" disabled={busy} onClick={() => void connectXverse()}>
+            {phase && spot === "xverse" ? phase : "Connect Xverse"}
+          </button>
+          <p className="mc-muted">
+            No Xverse yet? <a href={WALLET_INSTALL_URLS.xverse} target="_blank" rel="noreferrer">Get Xverse</a>,
+            or open this page in the Xverse app browser.
+          </p>
+        </div>
+      )}
+
+      {showKey && !words && (ownKeyFormOpen || single) && (
         <>
           <form className="mc-form" onSubmit={(event) => { event.preventDefault(); void connect(pasted.trim(), "paste"); }}>
             <label>Public key
@@ -248,7 +323,7 @@ export function VaultSettings({
         </>
       )}
 
-      {words && (
+      {showKey && words && (
         <form className="mc-form" onSubmit={(event) => { void confirmWords(event); }}>
           <p className="mc-muted">Write these words down. They are shown once.</p>
           <ol className="mc-words">
@@ -280,10 +355,14 @@ export function VaultSettings({
         </form>
       )}
 
-      <h3>Demo vault</h3>
-      <p className="mc-muted">Demo vault (SatsLoom holds keys, signet only). Pay-to-vault uses this, because registering a deposit needs the key.</p>
-      {feedback("demo")}
-      <button type="button" className="mc-secondary" disabled={busy || demoActive} onClick={useDemo}>{phase && spot === "demo" ? phase : demoActive ? "Demo vault active" : "Use demo vault"}</button>
+      {showDemo && (
+        <>
+          {!single && <h3>Demo vault</h3>}
+          <p className="mc-muted">Demo vault (SatsLoom holds keys, signet only). Pay-to-vault uses this, because registering a deposit needs the key.</p>
+          {feedback("demo")}
+          <button type="button" className="mc-secondary" disabled={busy || demoActive} onClick={useDemo}>{phase && spot === "demo" ? phase : demoActive ? "Demo vault active" : "Use demo vault"}</button>
+        </>
+      )}
     </div>
   );
 }

@@ -305,7 +305,7 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
                   <span>Paid</span>
                   <strong>{formatSats(overview?.revenueSats ?? overview?.settledSats)}</strong>
                   <small>sats settled</small>
-                  <a className="mc-vault-empty" href="#settings">Connect your vault in Settings</a>
+                  <a className="mc-vault-empty" href="#start">Connect wallet or vault key</a>
                 </>
               )}
             </div>

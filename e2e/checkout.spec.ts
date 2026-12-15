@@ -1,9 +1,9 @@
 import { expect, test } from "@playwright/test";
 
-test("landing renders the hero and the demo store entry", async ({ page }) => {
+test("landing renders the hero and the merchant entry", async ({ page }) => {
   await page.goto("/");
   await expect(page.getByRole("heading", { name: /woven live/i })).toBeVisible();
-  await expect(page.getByRole("link", { name: /demo store/i }).first()).toBeVisible();
+  await expect(page.getByRole("link", { name: /start as merchant/i }).first()).toBeVisible();
   await expect(page.getByText(/instant settlement/i).first()).toBeVisible();
 });
 

@@ -7,6 +7,7 @@ import { DeveloperLab } from "./components/DeveloperLab";
 import { Landing } from "./components/Landing";
 import { MerchantCheckout } from "./components/MerchantCheckout";
 import { MerchantConsole } from "./components/MerchantConsole";
+import { MerchantEntry } from "./components/MerchantEntry";
 import { PayLinkPage } from "./components/PayLinkPage";
 import { PointOfSale } from "./components/PointOfSale";
 import { consoleSection, viewFromHash } from "./lib/routes";
@@ -26,6 +27,7 @@ export function App() {
   if (view === "paylink") return <PayLinkPage />;
   if (view === "pos") return <PointOfSale />;
   if (view === "lab") return <DeveloperLab />;
+  if (view === "entry") return <MerchantEntry />;
   if (view === "console") return <MerchantConsole section={consoleSection(hash)} />;
   return <Landing />;
 }

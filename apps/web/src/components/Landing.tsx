@@ -192,9 +192,9 @@ export function Landing() {
           <span className="lp-dot" aria-hidden="true" />
           Signet · no mainnet funds
         </span>
-        <a className="lp-nav-demo" href="#dashboard">
-          <span className="lp-cta-full">Open demo store</span>
-          <span className="lp-cta-short">Demo store</span>
+        <a className="lp-nav-demo" href="#start">
+          <span className="lp-cta-full">Start as merchant</span>
+          <span className="lp-cta-short">Start</span>
           <span className="lp-nav-demo-arrow" aria-hidden="true">→</span>
         </a>
         <ThemeToggle theme={theme} onToggle={toggle} />
@@ -248,7 +248,7 @@ export function Landing() {
             </p>
             <div className="lp-actions">
               <a className="lp-cta" href="/example-store.html">Pay it for real →</a>
-              <a className="lp-secondary" href="#dashboard">Create invoice</a>
+              <a className="lp-secondary" href="#start">Connect wallet or key</a>
             </div>
             <div className="lp-proof" aria-label="Proof from the demo payment">
               <span>

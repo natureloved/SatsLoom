@@ -147,6 +147,44 @@ export function pickPaymentAddress(
   return anySignet?.address ?? null;
 }
 
+export type XverseAccount = {
+  address: string;
+  publicKey: string;
+  purpose: string;
+  addressType?: string;
+};
+
+/**
+ * Merchant receiving key from a connected Xverse wallet: the ordinals
+ * (Taproot) account's x-only public key. Settled invoices pay this key on
+ * the Tachi ledger, exactly like a pasted vault key, so it registers
+ * through the same merchant-vault/connect path. Accepts a 64-hex x-only
+ * key or a 66-hex compressed key (prefix stripped). Returns null when no
+ * signet Taproot account with a usable key is present — the caller must
+ * fail loudly rather than register a payment (P2WPKH) key, whose x-only
+ * form is not a vault receiving key.
+ */
+export function pickMerchantXverseKey(
+  accounts: XverseAccount[],
+): { xOnlyKey: string; address: string } | null {
+  const taproot = accounts.filter(
+    (account) =>
+      account.purpose === "ordinals" &&
+      /^tb1p[0-9a-z]{38,62}$/.test(account.address.trim()) &&
+      (account.addressType === undefined || account.addressType === "p2tr"),
+  );
+  for (const account of taproot) {
+    const publicKey = account.publicKey.trim().toLowerCase();
+    if (/^[0-9a-f]{64}$/.test(publicKey)) {
+      return { xOnlyKey: publicKey, address: account.address.trim() };
+    }
+    if (/^0[23][0-9a-f]{64}$/.test(publicKey)) {
+      return { xOnlyKey: publicKey.slice(2), address: account.address.trim() };
+    }
+  }
+  return null;
+}
+
 /**
  * Ask Xverse (via sats-connect) to add Tachi signet and switch to it.
  * Throws with a plain-language message when the wallet refuses or does
