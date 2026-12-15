@@ -12,17 +12,21 @@ transitive tree under them. The web app's `latest` dependency ranges
 (react, react-dom, vite, @vitejs/plugin-react) are now pinned to caret
 ranges so a fresh install cannot silently jump a major.
 
+**axios resolved by override (15 Dec 2026, later same day):** no newer
+stable sats-connect relaxes the pin — 4.2.1 is still latest stable, and
+even the prerelease core pins axios exactly (1.20.0, itself flagged). The
+root `package.json` now carries `"overrides": { "axios": "1.22.0" }`,
+forcing the patched release everywhere in the tree (`npm ls axios` shows
+`axios@1.22.0 overridden` under `@sats-connect/core`; the built bundle
+contains 1.22.0 and no 1.12.0). Typecheck, 232/232 tests, web build, and
+the Playwright checkout smoke all pass with the override in place.
+Remaining verification: wallet connect cannot be exercised in CI, so a
+manual Xverse/UniSat connect-and-sign test on signet checkout is the last
+step. **Removal condition:** drop the override once sats-connect ships a
+release whose own axios is patched.
+
 **Remaining, deliberately not forced:**
 
-- **axios 1.12.0**, pinned exactly by `@sats-connect/core` (inside
-  sats-connect 4.2.1, the latest release). The current axios is 1.22.x.
-  Forcing it with an npm `overrides` entry is possible, but wallet connect
-  (Xverse via sats-connect) cannot be exercised in CI or in the dev
-  environment, so the override is not applied blind. Revisit when
-  sats-connect ships a release with a newer axios, or after a manual
-  Xverse connect test with the override in place. Exposure is limited:
-  axios runs in the visitor's browser as part of the wallet-connect flow,
-  not on the API server, and SatsLoom is signet-only.
 - **@noble/curves pinned to ~2.4.0** in packages/bolt11: 2.5.0 dropped the
   extensionless `./secp256k1` export that a bundled CommonJS dependency
   requires, which broke API startup (caught by the fresh-clone dev smoke
