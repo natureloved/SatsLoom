@@ -12,6 +12,7 @@ import {
 import {
   clearTachiPayVaultPayments,
   getTachiPayVaultPayment,
+  listTachiPayVaultPayments,
   restoreTachiPayVaultPayments,
   retryTachiPayVaultPayment,
   startTachiPayVaultPayment,
@@ -127,6 +128,35 @@ describe("pay-to-vault merchant settlement", () => {
 
   it("refuses to start when no merchant vault exists", () => {
     expect(() => startTachiPayVaultPayment("invoice-1", 10_000n, null)).toThrow(/No merchant vault exists/);
+  });
+
+  it("rejects a second start for the same invoice while the first watcher is in flight", async () => {
+    const { stub } = stubAdapter({ deposits: [] });
+    setTachiMerchantVaultAdapterFactory(() => stub);
+    await ensureMerchantVault();
+    const payment = startTachiPayVaultPayment("invoice-inflight", 10_000n, null);
+    expect(payment.status).toBe("watching");
+    expect(() => startTachiPayVaultPayment("invoice-inflight", 10_000n, null)).toThrow(/already in flight/);
+    expect(listTachiPayVaultPayments().filter((p) => p.invoiceId === "invoice-inflight")).toHaveLength(1);
+  });
+
+  it("answers concurrent pay-vault POSTs with one 202 and one 409, and blocks the instant rail meanwhile", async () => {
+    const { stub } = stubAdapter({ deposits: [] });
+    setTachiMerchantVaultAdapterFactory(() => stub);
+    await ensureMerchantVault();
+    const invoiceId = await createInvoice(10_000);
+    const [first, second] = await Promise.all([
+      app.inject({ method: "POST", url: `/api/tachi/invoices/${invoiceId}/pay-vault`, payload: {} }),
+      app.inject({ method: "POST", url: `/api/tachi/invoices/${invoiceId}/pay-vault`, payload: {} }),
+    ]);
+    expect([first.statusCode, second.statusCode].sort()).toEqual([202, 409]);
+    const rejected = first.statusCode === 409 ? first : second;
+    expect(rejected.json().error).toMatch(/already in flight/);
+    expect(listTachiPayVaultPayments().filter((p) => p.invoiceId === invoiceId)).toHaveLength(1);
+    // Cross-rail: the instant rail must not race the watching vault payment.
+    const instant = await app.inject({ method: "POST", url: `/api/tachi/invoices/${invoiceId}/pay-instant`, payload: {} });
+    expect(instant.statusCode).toBe(409);
+    expect(instant.json().error).toMatch(/already in flight/);
   });
 
   it("fails verbatim when no deposit arrives within the deadline", async () => {

@@ -364,6 +364,20 @@ export function startTachiPayVaultPayment(
   amountSats: bigint,
   onSettled: TachiPayVaultSettledHandler | null,
 ): TachiPayVaultPayment {
+  // In-flight guard: the invoice stays pending while the watcher waits for
+  // the deposit, so without this a second start in that window would run a
+  // second watcher for the same invoice and could settle it twice. The check
+  // and the payments.set below are in the same synchronous run, so concurrent
+  // callers cannot both pass. The server maps the throw to 409.
+  const inFlight = [...payments.values()].find(
+    (entry) => entry.payment.invoiceId === invoiceId && entry.payment.status === "watching",
+  );
+  if (inFlight) {
+    throw new Error(
+      `A pay-to-vault payment for invoice ${invoiceId} is already in flight (payment ${inFlight.payment.id}); ` +
+        "wait for it to settle or fail before starting another",
+    );
+  }
   const vault = getMerchantVault();
   if (!vault) throw new Error("No merchant vault exists; create one first (POST /api/tachi/merchant-vault)");
   if (vault.custody !== "server" || !vault.vaultAddress) throw new Error(PAY_VAULT_REQUIRES_DEMO);
@@ -408,6 +422,21 @@ export function retryTachiPayVaultPayment(id: string, onSettled: TachiPayVaultSe
   if (!entry) return null;
   if (entry.payment.status !== "failed") {
     throw new Error(`Payment ${id} is ${entry.payment.status} (stage ${entry.payment.stage}); only a failed payment can be retried`);
+  }
+  // Same in-flight guard as start: a newer payment for this invoice may
+  // already be watching (started after this one failed); retrying this one
+  // alongside it could settle the invoice twice.
+  const inFlight = [...payments.values()].find(
+    (candidate) =>
+      candidate.payment.id !== id &&
+      candidate.payment.invoiceId === entry.payment.invoiceId &&
+      candidate.payment.status === "watching",
+  );
+  if (inFlight) {
+    throw new Error(
+      `A pay-to-vault payment for invoice ${entry.payment.invoiceId} is already in flight (payment ${inFlight.payment.id}); ` +
+        "wait for it to settle or fail before retrying this one",
+    );
   }
   entry.payment.error = null;
   if (onSettled) entry.onSettled = onSettled;

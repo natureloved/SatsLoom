@@ -14,6 +14,7 @@ import { clearMerchantVault, ensureMerchantVault, setTachiMerchantVaultAdapterFa
 import {
   clearTachiPayInstantPayments,
   getTachiPayInstantPayment,
+  listTachiPayInstantPayments,
   restoreTachiPayInstantPayments,
   startTachiPayInstantPayment,
 } from "./tachi-pay-instant";
@@ -170,6 +171,43 @@ describe("startTachiPayInstantPayment", () => {
       vtxoId: "f".repeat(64),
       amountSats: "44999",
     });
+  });
+
+  it("rejects a second start for the same invoice while the first transfer is in flight", async () => {
+    await setupVaults();
+    let releaseTransfer: () => void = () => {};
+    const transferGate = new Promise<void>((resolve) => { releaseTransfer = resolve; });
+    let transferCalls = 0;
+    setTachiCustomerVaultAdapterFactory(() =>
+      customerStub({
+        transferToMerchantVault: async () => {
+          transferCalls += 1;
+          await transferGate;
+          return {
+            transferHash: "c".repeat(64),
+            merchantVtxoId: "d".repeat(64),
+            changeVtxoId: "f".repeat(64),
+            changeVout: 1,
+            epoch: 1976781,
+            feeSats: 1n,
+            inputVtxoId: FUNDING_VTXO,
+          };
+        },
+      }),
+    );
+    clearCustomerVault();
+    await restoreCustomerVault();
+    const payment = startTachiPayInstantPayment("inv-instant-inflight", 5000n, null);
+    expect(payment.status).toBe("paying");
+    // The invoice is still pending and the transfer has not settled: a second
+    // start must be refused, not launch a second transfer on the same VTXO.
+    expect(() => startTachiPayInstantPayment("inv-instant-inflight", 5000n, null)).toThrow(/already in flight/);
+    expect(listTachiPayInstantPayments().filter((p) => p.invoiceId === "inv-instant-inflight")).toHaveLength(1);
+    expect(readdirSync(paymentsDir).filter((name) => name.endsWith(".json"))).toHaveLength(1);
+    releaseTransfer();
+    await waitForPayment(payment.id);
+    expect(getTachiPayInstantPayment(payment.id)?.status).toBe("paid");
+    expect(transferCalls).toBe(1);
   });
 
   it("clears the funding mapping when a payment leaves no change", async () => {

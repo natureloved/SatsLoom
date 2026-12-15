@@ -249,6 +249,20 @@ export function startTachiPayInstantPayment(
   amountSats: bigint,
   onSettled: TachiPayInstantSettledHandler | null,
 ): TachiPayInstantPayment {
+  // In-flight guard: the invoice stays pending while the background transfer
+  // settles, so without this a second start in that window would launch a
+  // second transfer against the same funding VTXO and pay the invoice twice.
+  // The check and the payments.set below are in the same synchronous run, so
+  // concurrent callers cannot both pass. The server maps the throw to 409.
+  const inFlight = [...payments.values()].find(
+    (entry) => entry.payment.invoiceId === invoiceId && entry.payment.status === "paying",
+  );
+  if (inFlight) {
+    throw new Error(
+      `An instant payment for invoice ${invoiceId} is already in flight (payment ${inFlight.payment.id}); ` +
+        "wait for it to settle or fail before starting another",
+    );
+  }
   const merchantVault = getMerchantVault();
   if (!merchantVault) throw new Error("No merchant vault exists; create one first (POST /api/tachi/merchant-vault)");
   const receiving = getMerchantReceivingKey();

@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { app } from "./server.js";
 import { CUSTOMER_VAULT_ADDRESS, clearCustomerVault, restoreCustomerVault, setTachiCustomerVaultAdapterFactory } from "./tachi-customer-vault.ts";
 import { clearMerchantVault, ensureMerchantVault, setTachiMerchantVaultAdapterFactory, type TachiAdapter } from "./tachi-merchant-vault.ts";
-import { clearTachiPayInstantPayments, getTachiPayInstantPayment } from "./tachi-pay-instant.ts";
+import { clearTachiPayInstantPayments, getTachiPayInstantPayment, listTachiPayInstantPayments } from "./tachi-pay-instant.ts";
 import { clearTachiPayVaultPayments, getTachiPayVaultPayment } from "./tachi-pay-vault.ts";
 
 let tmpDir = "";
@@ -264,5 +264,52 @@ describe("merchant invoices", () => {
     expect(refund.json().error).toMatch(/still Settled/);
     const invoice = await app.inject({ method: "GET", url: `/api/invoices/${invoiceId}` });
     expect(invoice.json().data.merchantStatus).toBe("Settled");
+  });
+
+  it("answers concurrent pay-instant POSTs with one 202 and one 409 and exactly one payment", async () => {
+    setTachiMerchantVaultAdapterFactory(() => merchantAdapter());
+    await ensureMerchantVault();
+    await importCustomerVault();
+    // Hold the transfer open so the first payment is still in flight (invoice
+    // still pending) when the second POST arrives.
+    let releaseTransfer: () => void = () => {};
+    const transferGate = new Promise<void>((resolve) => { releaseTransfer = resolve; });
+    let transferCalls = 0;
+    setTachiCustomerVaultAdapterFactory(() => ({
+      ...customerAdapter(),
+      transferToMerchantVault: async () => {
+        transferCalls += 1;
+        await transferGate;
+        return {
+          transferHash: "c".repeat(64),
+          merchantVtxoId: "d".repeat(64),
+          changeVtxoId: "f".repeat(64),
+          changeVout: 1,
+          epoch: 1976781,
+          feeSats: 1n,
+          inputVtxoId: "b".repeat(64),
+        };
+      },
+    }) as unknown as TachiAdapter);
+    clearCustomerVault();
+    await restoreCustomerVault();
+    const created = await createInvoice({ amountSats: "5000", orderId: "1046" });
+    const invoiceId = created.data.id as string;
+    const [first, second] = await Promise.all([
+      app.inject({ method: "POST", url: `/api/tachi/invoices/${invoiceId}/pay-instant`, payload: {} }),
+      app.inject({ method: "POST", url: `/api/tachi/invoices/${invoiceId}/pay-instant`, payload: {} }),
+    ]);
+    expect([first.statusCode, second.statusCode].sort()).toEqual([202, 409]);
+    const rejected = first.statusCode === 409 ? first : second;
+    expect(rejected.json().error).toMatch(/already in flight/);
+    const payments = listTachiPayInstantPayments().filter((p) => p.invoiceId === invoiceId);
+    expect(payments).toHaveLength(1);
+    releaseTransfer();
+    for (let i = 0; i < 100; i++) {
+      if (getTachiPayInstantPayment(payments[0].id)?.status === "paid") break;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    expect(getTachiPayInstantPayment(payments[0].id)?.status).toBe("paid");
+    expect(transferCalls).toBe(1);
   });
 });

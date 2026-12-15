@@ -687,6 +687,25 @@ function invoiceHasPartial(invoiceId: string): boolean {
   );
 }
 
+/**
+ * The non-terminal Tachi payment already running for an invoice, on either
+ * rail. The invoice stays pending while a payment settles in the background,
+ * so the pay routes check this (and each start function checks its own rail)
+ * before launching another transfer or watcher against the same invoice —
+ * otherwise two payments could both settle it.
+ */
+function inFlightTachiPayment(invoiceId: string): { rail: string; id: string } | null {
+  const instant = listTachiPayInstantPayments().find(
+    (payment) => payment.invoiceId === invoiceId && payment.status === "paying",
+  );
+  if (instant) return { rail: "tachi-pay-instant", id: instant.id };
+  const vault = listTachiPayVaultPayments().find(
+    (payment) => payment.invoiceId === invoiceId && payment.status === "watching",
+  );
+  if (vault) return { rail: "tachi-pay-vault", id: vault.id };
+  return null;
+}
+
 function invoiceView(aggregate: InvoiceAggregate, detail = false) {
   const payments = detail ? invoicePayments(aggregate.invoice.id) : undefined;
   const merchantStatus = merchantInvoiceStatus(aggregate, Date.now(), { partial: invoiceHasPartial(aggregate.invoice.id) });
@@ -1128,6 +1147,10 @@ app.post("/api/tachi/invoices/:id/pay-vault", async (request: any, reply) => {
   if (Date.parse(aggregate.invoice.expiresAt) <= Date.now()) {
     return reply.code(409).send(envelope(request.id, null, { error: "Invoice expired before a payment was started. Issue a new invoice." }));
   }
+  const inFlight = inFlightTachiPayment(aggregate.invoice.id);
+  if (inFlight) {
+    return reply.code(409).send(envelope(request.id, null, { error: `A ${inFlight.rail} payment for this invoice is already in flight (payment ${inFlight.id}); wait for it to settle or fail before starting another` }));
+  }
   const merchantVault = getMerchantVault();
   if (!merchantVault) {
     return reply.code(409).send(envelope(request.id, null, { error: "No merchant vault exists yet; create one first (POST /api/tachi/merchant-vault)" }));
@@ -1162,6 +1185,15 @@ app.post("/api/tachi/invoices/:id/pay-vault/:paymentId/retry", async (request: a
   if (!isTachiFundEnabled()) {
     return reply.code(503).send(envelope(request.id, null, { error: "Tachi merchant settlement is not enabled: set SATSLOOM_TACHI_FUND_ENABLED=true to opt in." }));
   }
+  // Cross-rail in-flight guard: an instant payment settling for this invoice
+  // must not race a retried vault watcher to settle it a second time. (The
+  // retry function itself guards against a second vault watcher.)
+  const instantInFlight = listTachiPayInstantPayments().find(
+    (payment) => payment.invoiceId === request.params.id && payment.status === "paying",
+  );
+  if (instantInFlight) {
+    return reply.code(409).send(envelope(request.id, null, { error: `A tachi-pay-instant payment for this invoice is already in flight (payment ${instantInFlight.id}); wait for it to settle or fail before retrying this one` }));
+  }
   let payment;
   try {
     payment = retryTachiPayVaultPayment(request.params.paymentId, onTachiPayVaultSettled);
@@ -1178,7 +1210,9 @@ app.post("/api/tachi/invoices/:id/pay-vault/:paymentId/retry", async (request: a
  * Instant merchant settlement (Tachi team feedback, 2026-11-28).
  *
  * The demo customer vault pays the invoice with an owner-signed Tachi
- * transfer straight into the merchant's vault P2TR — no L1 transaction, no
+ * transfer to the merchant's x-only key — never to the merchant vault's
+ * P2TR address, whose Taproot output key is held by nobody, so VTXOs paid
+ * there are stranded. No L1 transaction, no
  * block confirmation on the payment leg. The transfer commits on the Tachi
  * ledger in seconds; the API waits for the commit and marks the invoice
  * paid, with the transfer hash, merchant VTXO id, epoch, and Tachi
@@ -1207,6 +1241,10 @@ app.post("/api/tachi/invoices/:id/pay-instant", async (request: any, reply) => {
   }
   if (Date.parse(aggregate.invoice.expiresAt) <= Date.now()) {
     return reply.code(409).send(envelope(request.id, null, { error: "Invoice expired before a payment was started. Issue a new invoice." }));
+  }
+  const inFlight = inFlightTachiPayment(aggregate.invoice.id);
+  if (inFlight) {
+    return reply.code(409).send(envelope(request.id, null, { error: `A ${inFlight.rail} payment for this invoice is already in flight (payment ${inFlight.id}); wait for it to settle or fail before starting another` }));
   }
   if (!getMerchantVault()) {
     return reply.code(409).send(envelope(request.id, null, { error: "No merchant vault exists yet; create one first (POST /api/tachi/merchant-vault)" }));
