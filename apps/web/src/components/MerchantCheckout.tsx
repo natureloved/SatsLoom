@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import QRCode from "qrcode";
 import { apiBase, apiFetch, parseCheckoutHash } from "../lib/api";
 import { formatFiat, formatSats, paymentLabel } from "../lib/payment-label";
+import { TEST_PAYMENT_NOTE } from "../lib/mode-copy";
 import { Logo } from "./Logo";
 import { CountdownRing, SettledKnot } from "./motifs";
 import {
@@ -245,7 +246,7 @@ export function MerchantCheckout() {
               <Logo size={28} />
               <p className="co-store">{invoice.storeName || "SatsLoom"}</p>
             </div>
-            {invoice.sandbox && <p className="co-test">Test payment. No bitcoin moves.</p>}
+            {invoice.sandbox && <p className="co-test">{TEST_PAYMENT_NOTE}</p>}
             {invoice.pricing && invoice.pricing.currency !== "sats" && (
               <p className="co-amount">{formatFiat(invoice.pricing.currency, invoice.pricing.amount)}</p>
             )}

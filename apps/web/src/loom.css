@@ -606,6 +606,11 @@ html[data-theme="dark"] .loom-rail {
   font-weight: 600;
 }
 
+/* Live-signet status label: sage/ok, never amber (amber is live money). */
+.mc-banner-live {
+  color: var(--ok);
+}
+
 .mc-error,
 .co-error {
   color: var(--danger);

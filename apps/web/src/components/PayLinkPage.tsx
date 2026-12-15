@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { apiFetch } from "../lib/api";
 import { formatFiat, formatSats } from "../lib/payment-label";
+import { TEST_PAYMENT_NOTE } from "../lib/mode-copy";
 import { payLinkId } from "../lib/routes";
 import { Logo } from "./Logo";
 
@@ -85,7 +86,7 @@ export function PayLinkPage() {
               <Logo size={28} />
               <p className="co-store">{link.storeName || "SatsLoom"}</p>
             </div>
-            {link.sandbox && <p className="co-test">Test payment. No bitcoin moves.</p>}
+            {link.sandbox && <p className="co-test">{TEST_PAYMENT_NOTE}</p>}
             <h1 className="co-title">{link.title}</h1>
             {link.note && <p className="co-memo">{link.note}</p>}
             {!link.active && <p>This link is no longer accepting payments.</p>}

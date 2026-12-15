@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import QRCode from "qrcode";
 import { apiFetch, operatorHeaders } from "../lib/api";
 import { formatFiat, formatSats } from "../lib/payment-label";
+import { LIVE_MODE_BANNER, TEST_MODE_BANNER } from "../lib/mode-copy";
 import { Logo } from "./Logo";
 import { ThemeToggle, useTheme } from "./ThemeProvider";
 
@@ -96,7 +97,8 @@ export function PointOfSale() {
         <strong className="mc-store">{settings.name || "Point of sale"}</strong>
         <ThemeToggle theme={theme} onToggle={toggle} />
       </header>
-      {settings.sandbox && <p className="mc-banner pos-banner">Test mode. No bitcoin moves.</p>}
+      {settings.sandbox === true && <p className="mc-banner pos-banner">{TEST_MODE_BANNER}</p>}
+      {settings.sandbox === false && <p className="mc-banner mc-banner-live pos-banner">{LIVE_MODE_BANNER}</p>}
       <main className="pos-main">
         {link ? (
           <section className="pos-result">

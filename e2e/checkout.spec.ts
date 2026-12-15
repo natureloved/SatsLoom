@@ -24,7 +24,7 @@ test("checkout settles a test-mode invoice end to end", async ({ page }) => {
   await page.goto(body.data.checkoutUrl);
   await expect(page.getByText("5,000")).toBeVisible();
   await expect(page.getByText("E2E checkout invoice")).toBeVisible();
-  await expect(page.getByText("Test payment. No bitcoin moves.")).toBeVisible();
+  await expect(page.getByText("Test payment — practice only. Nothing settles on Tachi signet.")).toBeVisible();
   await expect(page.getByText("Waiting for payment")).toBeVisible();
 
   await page.getByRole("button", { name: "Mark as paid (test)" }).click();
@@ -50,4 +50,19 @@ test("settled invoice shows as Paid in the merchant console", async ({ page }) =
   await page.goto("/#invoices");
   await expect(page.getByText("E2E console invoice")).toBeVisible();
   await expect(page.getByText("Paid", { exact: true }).filter({ visible: true }).first()).toBeVisible();
+});
+
+test("console banner names the mode truthfully in both positions", async ({ page }) => {
+  const off = await page.request.post("/api/store/settings", { data: { sandbox: false } });
+  expect(off.ok()).toBeTruthy();
+  await page.goto("/#dashboard");
+  await expect(
+    page.getByText("Tachi signet — live settlement, test coins."),
+  ).toBeVisible();
+
+  const on = await page.request.post("/api/store/settings", { data: { sandbox: true } });
+  expect(on.ok()).toBeTruthy();
+  await page.reload();
+  await expect(page.getByText(/Test mode is on — practice payments only/)).toBeVisible();
+  await expect(page.getByText(/Nothing settles on Tachi signet/)).toBeVisible();
 });

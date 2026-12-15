@@ -3,6 +3,7 @@ import QRCode from "qrcode";
 import { apiFetch, isHeaderSafeCredential, operatorHeaders, operatorToken, setOperatorToken } from "../lib/api";
 import { formatFiat, formatSats, paymentLabel } from "../lib/payment-label";
 import { friendlyActionError } from "../lib/action-error";
+import { LIVE_MODE_BANNER, TEST_MODE_BANNER, TEST_MODE_SETTING_HELP } from "../lib/mode-copy";
 import type { ConsoleSection } from "../lib/routes";
 import { Logo } from "./Logo";
 import { EmptyNote, WeaveMeter } from "./motifs";
@@ -114,6 +115,7 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
   const [tokenDraft, setTokenDraft] = useState(operatorToken());
   const [tokenMsg, setTokenMsg] = useState<{ kind: "error" | "notice"; text: string } | null>(null);
   const [settings, setSettings] = useState<StoreSettings>({ currency: "sats", sandbox: false });
+  const [settingsKnown, setSettingsKnown] = useState(false);
   const seen = useRef<Map<string, string> | null>(null);
   const [fresh, setFresh] = useState<string[]>([]);
 
@@ -134,6 +136,7 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
     }
     try {
       setSettings((await apiFetch<StoreSettings>("/api/store/settings", { headers })).data);
+      setSettingsKnown(true);
     } catch {
       // Settings stay at the last values. The store still lists invoices.
     }
@@ -243,6 +246,7 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
         body: JSON.stringify({ currency: next.currency, sandbox: next.sandbox }),
       });
       setSettings(saved.data);
+      setSettingsKnown(true);
       await load();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -282,7 +286,9 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
           <ThemeToggle theme={theme} onToggle={toggle} className="mc-top-toggle" />
         </span>
       </header>
-      {settings.sandbox && <p className="mc-banner">Test mode. No bitcoin moves.</p>}
+      {settingsKnown && (settings.sandbox
+        ? <p className="mc-banner">{TEST_MODE_BANNER}</p>
+        : <p className="mc-banner mc-banner-live">{LIVE_MODE_BANNER}</p>)}
 
       {error && section !== "links" && section !== "payouts" && section !== "developer" && <p className="mc-error" role="alert">{error}</p>}
       {notice && <p className="mc-notice" role="status">{notice}</p>}
@@ -447,7 +453,7 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
                 <input type="checkbox" checked={settings.sandbox === true} onChange={(event) => saveSettings({ ...settings, sandbox: event.target.checked })} />
                 <span>Test mode</span>
               </label>
-              <p className="mc-muted">Test payments are practice. No bitcoin moves. The store name is set on the API.</p>
+              <p className="mc-muted">{TEST_MODE_SETTING_HELP}</p>
             </div>
             <VaultSettings
               vault={vault}
