@@ -798,6 +798,49 @@ function invoiceView(aggregate: InvoiceAggregate, detail = false) {
   };
 }
 
+/**
+ * Checkout-safe public view of an invoice. The invoice id travels in the
+ * checkout URL, so anyone holding the link can read this — it must never
+ * carry customer or order data (buyerEmail, orderId, redirectUrl), payment
+ * records, or the event log. Detailed reads need the invoice checkout
+ * token, a store key with invoices:read, or the operator token.
+ */
+function publicInvoiceView(aggregate: InvoiceAggregate) {
+  const invoice = aggregate.invoice;
+  return {
+    id: invoice.id,
+    amountSats: invoice.amountSats,
+    memo: invoice.memo,
+    status: invoice.status,
+    createdAt: invoice.createdAt,
+    expiresAt: invoice.expiresAt,
+    amountReceivedSats: (aggregate.amountReceivedSats ?? 0n).toString(),
+    storeName: merchant.name,
+    simulation: demoMode,
+    lifecycle: aggregate.lifecycle,
+    merchantStatus: merchantInvoiceStatus(aggregate, Date.now(), { partial: invoiceHasPartial(aggregate.invoice.id) }),
+    settlement: aggregate.settlement,
+    pricing: aggregate.pricing,
+    sandbox: aggregate.sandbox === true,
+    paymentLinkId: aggregate.paymentLinkId,
+  };
+}
+
+/**
+ * Who may read the full invoice detail (customer/order fields, payments,
+ * events): the holder of that invoice checkout token, a store key with
+ * invoices:read, or the operator token. Demo mode is local simulated data
+ * and keeps the console working without tokens, matching the pay routes;
+ * production always enforces this.
+ */
+function invoiceReadAuthorized(request: any, aggregate: InvoiceAggregate): boolean {
+  if (demoMode) return true;
+  const authorization = typeof request.headers.authorization === "string" ? request.headers.authorization : undefined;
+  if (checkoutTokenMatches(aggregate.checkoutTokenHash, presentedCheckoutToken(authorization))) return true;
+  if (adminToken && isValidAdminToken(bearerToken(request))) return true;
+  return checkStoreKey(bearerToken(request), "GET", "/api/invoices", false).state === "ok";
+}
+
 function createDemoQuote(invoice: Invoice): RouteQuote {
   const now = new Date();
   const expiry = new Date(now.getTime() + 10 * 60_000).toISOString();
@@ -1738,7 +1781,13 @@ app.get("/api/invoices", async (request: any, reply) => {
 
 app.get("/api/invoices/:id", async (request: any, reply) => {
   const aggregate = aggregates.get(request.params.id);
-  return aggregate ? envelope(request.id, invoiceView(aggregate, true)) : reply.code(404).send(envelope(request.id, null, { error: "invoice not found" }));
+  if (!aggregate) return reply.code(404).send(envelope(request.id, null, { error: "invoice not found" }));
+  // The id alone (it travels in the checkout URL) only earns the
+  // checkout-safe view; customer/order detail needs a capability.
+  const view = invoiceReadAuthorized(request, aggregate)
+    ? invoiceView(aggregate, true)
+    : publicInvoiceView(aggregate);
+  return envelope(request.id, view);
 });
 
 app.post("/api/invoices/:id/test-pay", async (request: any, reply) => {
@@ -1798,6 +1847,14 @@ app.post("/api/invoices/:id/simulate-payment", async (request: any, reply) => {
 app.get("/api/invoices/:id/events", async (request: any, reply: any) => {
   const aggregate = aggregates.get(request.params.id);
   if (!aggregate) return reply.code(404).send(envelope(request.id, null, { error: "invoice not found" }));
+  // The stream carries full invoice detail (snapshot + settlement events),
+  // so it needs the same capability as a detailed read. Clients without a
+  // token poll the checkout-safe public view instead.
+  if (!invoiceReadAuthorized(request, aggregate)) {
+    return reply.code(401).header("www-authenticate", "Checkout").send(envelope(request.id, null, {
+      error: "A checkout token for this invoice is required (Authorization: Checkout <token>).",
+    }));
+  }
   reply.hijack();
   const response = reply.raw;
   const headers: Record<string, string> = {

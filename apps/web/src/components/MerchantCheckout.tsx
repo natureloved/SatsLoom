@@ -48,7 +48,10 @@ export function MerchantCheckout() {
 
   const load = async () => {
     if (!route) return;
-    const body = await apiFetch<InvoiceView>(`/api/invoices/${route.invoiceId}`);
+    // Present the checkout token so the read returns full detail (order,
+    // redirect); without it the API answers the checkout-safe public view.
+    const headers: Record<string, string> = token ? { authorization: `Checkout ${token}` } : {};
+    const body = await apiFetch<InvoiceView>(`/api/invoices/${route.invoiceId}`, { headers });
     setInvoice(body.data);
     setError("");
   };
@@ -65,13 +68,43 @@ export function MerchantCheckout() {
       return;
     }
     load().catch((cause) => setError(cause instanceof Error ? cause.message : String(cause)));
-    const events = new EventSource(`${apiBase()}/api/invoices/${route.invoiceId}/events`);
     const refresh = () => { load().catch(() => {}); };
-    events.addEventListener("invoice.settled", refresh);
-    events.addEventListener("invoice.refunded", refresh);
+    // The event stream carries full invoice detail, so the API requires the
+    // checkout token. EventSource cannot set headers, so stream via fetch
+    // and keep the token out of the URL. Without a token, polling the
+    // checkout-safe public view is the fallback.
+    const controller = new AbortController();
+    if (token) {
+      void (async () => {
+        try {
+          const response = await fetch(`${apiBase()}/api/invoices/${route.invoiceId}/events`, {
+            headers: { authorization: `Checkout ${token}` },
+            signal: controller.signal,
+          });
+          if (!response.ok || !response.body) return;
+          const reader = response.body.getReader();
+          const decoder = new TextDecoder();
+          let buffer = "";
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            let boundary = buffer.indexOf("\n\n");
+            while (boundary >= 0) {
+              const frame = buffer.slice(0, boundary);
+              buffer = buffer.slice(boundary + 2);
+              if (/^event: (invoice\.settled|invoice\.refunded)$/m.test(frame)) refresh();
+              boundary = buffer.indexOf("\n\n");
+            }
+          }
+        } catch {
+          // Stream dropped or aborted; the poll below keeps the page current.
+        }
+      })();
+    }
     const poll = window.setInterval(refresh, 4000);
     return () => {
-      events.close();
+      controller.abort();
       window.clearInterval(poll);
     };
   }, [route?.invoiceId]);
