@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { apiFetch, operatorHeaders, operatorToken } from "../lib/api";
 import { friendlyActionError } from "../lib/action-error";
 import { rememberSessionMnemonic, saveLocalKey } from "../lib/merchant-key-store";
+import { xOnlyKeyProblem } from "../lib/xonly-key";
 
 type Vault = {
   custody?: string;
@@ -57,6 +58,14 @@ export function VaultSettings({
     const timer = setTimeout(() => setSlow(true), SLOW_HINT_AFTER_MS);
     return () => clearTimeout(timer);
   }, [phase]);
+  const [showOwnKey, setShowOwnKey] = useState(false);
+
+  /* Once a vault is connected (demo or own key), the paste form is an
+     optional switch, not a required next step: collapse it so the state
+     reads as done. */
+  const connected = Boolean(vault?.custody);
+  const demoActive = vault?.custody === "server";
+  const ownKeyFormOpen = !connected || showOwnKey || Boolean(words);
 
   const fail = (at: Spot, cause: unknown) => {
     setSpot(at);
@@ -85,6 +94,11 @@ export function VaultSettings({
   );
 
   const connect = async (xOnlyKey: string, at: Spot) => {
+    const problem = xOnlyKeyProblem(xOnlyKey);
+    if (problem) {
+      fail(at, new Error(problem));
+      return;
+    }
     setSpot(at);
     onBusy(true);
     setPhase("Connecting…");
@@ -99,6 +113,7 @@ export function VaultSettings({
       });
       setPasted("");
       setWords(null);
+      setShowOwnKey(false);
       succeed("paste", "Key connected. Settled invoices now land in this vault.");
       onConnected();
     } catch (cause) {
@@ -175,7 +190,9 @@ export function VaultSettings({
       timeoutMs: VAULT_ACTION_TIMEOUT_MS,
     })
       .then(() => {
-        succeed("demo", "Demo vault ready.");
+        setPasted("");
+        setShowOwnKey(false);
+        succeed("demo", "Demo vault ready. Nothing else to connect.");
         onConnected();
       })
       .catch((cause) => fail("demo", cause))
@@ -198,11 +215,22 @@ export function VaultSettings({
         <p className="mc-muted">Vault <code>{vault.vaultAddress}</code></p>
       )}
       {!vault && <p className="mc-muted">No key yet. Paste one, or create it on this device.</p>}
+      {demoActive && (
+        <p className="mc-muted">Demo vault connected — settled invoices land in this vault. Nothing else to connect; using your own key instead is optional.</p>
+      )}
+      {connected && !demoActive && (
+        <p className="mc-muted">Your key is connected — settled invoices land in this vault. Connecting a different key is optional.</p>
+      )}
+      {connected && !words && (
+        <button type="button" className="mc-text" disabled={busy} onClick={() => setShowOwnKey(!showOwnKey)}>
+          {showOwnKey ? "Hide key options" : demoActive ? "Connect your own key instead (optional)" : "Connect a different key (optional)"}
+        </button>
+      )}
       {!operatorToken() && (
         <p className="mc-muted">On the live store, saving a key needs the operator token: paste it in Operator token below and tap Save first.</p>
       )}
 
-      {!words && (
+      {!words && ownKeyFormOpen && (
         <>
           <form className="mc-form" onSubmit={(event) => { event.preventDefault(); void connect(pasted.trim(), "paste"); }}>
             <label>Public key
@@ -251,7 +279,7 @@ export function VaultSettings({
       <h3>Demo vault</h3>
       <p className="mc-muted">Demo vault (SatsLoom holds keys, signet only). Pay-to-vault uses this, because registering a deposit needs the key.</p>
       {feedback("demo")}
-      <button type="button" className="mc-secondary" disabled={busy} onClick={useDemo}>{phase && spot === "demo" ? phase : "Use demo vault"}</button>
+      <button type="button" className="mc-secondary" disabled={busy || demoActive} onClick={useDemo}>{phase && spot === "demo" ? phase : demoActive ? "Demo vault active" : "Use demo vault"}</button>
     </div>
   );
 }

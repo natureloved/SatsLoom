@@ -135,3 +135,49 @@ test("a slow demo vault explains the wait instead of spinning silently", async (
   await expect(page.locator(".mc-vault")).toContainText("waking it can take about a minute");
   await expect(page.locator(".mc-vault [role=status]")).toContainText("Demo vault ready.", { timeout: 15_000 });
 });
+
+/**
+ * Regression (15 Dec 2026): after "Demo vault created" the Connect key form
+ * still read as a required next step, so the vault address shown above it
+ * was pasted into the Public key field and met a generic format error.
+ * The connected state must read as done, the own-key form is optional and
+ * collapsed, and a pasted address is named specifically without an API call.
+ */
+test("demo vault active reads as connected; pasted address is named, no API call", async ({ page }) => {
+  let connectCalls = 0;
+  await page.route("**/api/tachi/merchant-vault/connect", (route) => {
+    connectCalls += 1;
+    return route.continue();
+  });
+  await page.route("**/api/tachi/merchant-vault", (route) => {
+    if (route.request().method() !== "GET") return route.continue();
+    return route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        data: {
+          custody: "server",
+          custodyLabel: "Demo vault (SatsLoom holds keys, signet only)",
+          vaultAddress: "tb1pvntu00a2n4450mttxygd2n82hrwjxpnej4s3uwgealmp130hfsqqxrxtxf",
+          xOnlyKey: "d581fae4" + "ab".repeat(28),
+        },
+      }),
+    });
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/#settings");
+
+  await expect(page.locator(".mc-vault")).toContainText("Demo vault connected");
+  await expect(page.locator(".mc-vault")).toContainText("Nothing else to connect");
+  await expect(page.getByLabel("Public key")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Demo vault active" })).toBeDisabled();
+
+  await page.getByRole("button", { name: "Connect your own key instead (optional)" }).click();
+  await page.getByLabel("Public key").fill("tb1pvntu00a2n4450mttxygd2n82hrwjxpnej4s3uwgealmp130hfsqqxrxtxf");
+  await page.getByRole("button", { name: "Connect key" }).click();
+
+  await expect(page.locator(".mc-vault [role=alert]")).toContainText(
+    "That is a vault address. Paste the 64-character x-only public key instead.",
+  );
+  expect(connectCalls).toBe(0);
+});
