@@ -15,6 +15,7 @@ import {
   WALLET_INSTALL_URLS,
 } from "../lib/wallet";
 import { useXverseRoute } from "../lib/use-xverse-route";
+import { checkoutQrPayload, closedCheckoutCopy, isPayableCheckout } from "../lib/checkout-qr";
 
 type InvoiceView = {
   id: string;
@@ -29,11 +30,6 @@ type InvoiceView = {
   pricing?: { currency: string; amount: string; fallback?: boolean; note?: string } | null;
   settlement?: { txid?: string; explorerUrl?: string; bitcoinExplorerUrl?: string; vtxoId?: string } | null;
 };
-
-function btcAmount(sats: string): string {
-  const n = Number(sats);
-  return Number.isFinite(n) ? (n / 100_000_000).toFixed(8) : "0";
-}
 
 export function MerchantCheckout() {
   const { theme, toggle } = useTheme();
@@ -163,7 +159,7 @@ export function MerchantCheckout() {
   }, [invoice?.merchantStatus, invoice?.redirectUrl]);
 
   const pay = async () => {
-    if (!invoice) return;
+    if (!invoice || !isPayableCheckout(invoice.merchantStatus, invoice.expiresAt)) return;
     setBusy(true);
     setPayError("");
     const headers: Record<string, string> = token ? { authorization: `Checkout ${token}` } : {};
@@ -201,7 +197,7 @@ export function MerchantCheckout() {
   };
 
   const testPay = async () => {
-    if (!invoice) return;
+    if (!invoice || !isPayableCheckout(invoice.merchantStatus, invoice.expiresAt)) return;
     setBusy(true);
     setPayError("");
     const headers: Record<string, string> = token ? { authorization: `Checkout ${token}` } : {};
@@ -216,7 +212,7 @@ export function MerchantCheckout() {
   };
 
   const payInstant = async () => {
-    if (!invoice) return;
+    if (!invoice || !isPayableCheckout(invoice.merchantStatus, invoice.expiresAt)) return;
     setBusy(true);
     setPayError("");
     const headers: Record<string, string> = token ? { authorization: `Checkout ${token}` } : {};
@@ -244,10 +240,16 @@ export function MerchantCheckout() {
   const spanRef = useRef(0);
   if (remaining > spanRef.current) spanRef.current = remaining;
   const clockLabel = remaining > 0 ? `Expires in ${clock}` : "Expired";
+  const payable = invoice ? isPayableCheckout(invoice.merchantStatus, invoice.expiresAt) : false;
+  const closed = invoice && !done && !payable ? closedCheckoutCopy(invoice.merchantStatus) : null;
   const qrPayload = invoice
-    ? address
-      ? `bitcoin:${address}?amount=${btcAmount(invoice.amountSats)}`
-      : `${typeof window !== "undefined" ? window.location.origin : ""}/#checkout/${invoice.id}`
+    ? checkoutQrPayload({
+        origin: typeof window !== "undefined" ? window.location.origin : "",
+        invoiceId: invoice.id,
+        token,
+        address,
+        amountSats: invoice.amountSats,
+      })
     : "";
   const statusChips = (
     <>
@@ -363,7 +365,7 @@ export function MerchantCheckout() {
             </div>
             {invoice.sandbox
               ? <p className="co-test">{TEST_PAYMENT_NOTE}</p>
-              : !done && <p className="co-live-pill"><i aria-hidden="true" />Live · Tachi signet</p>}
+              : payable && <p className="co-live-pill"><i aria-hidden="true" />Live · Tachi signet</p>}
             {!done && renderAmountBlock(false)}
             {done ? (
               <section className="co-receipt">
@@ -385,6 +387,11 @@ export function MerchantCheckout() {
                     </a>
                   </>
                 )}
+              </section>
+            ) : closed ? (
+              <section className="co-closed" aria-label={closed.heading}>
+                <h2>{closed.heading}</h2>
+                <p>{closed.body}</p>
               </section>
             ) : invoice.sandbox ? (
               <>

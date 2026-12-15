@@ -5,6 +5,7 @@ import { rememberSessionMnemonic, saveLocalKey } from "../lib/merchant-key-store
 import { detectWallets, pickMerchantXverseKey, switchXverseToTachiSignet, walletErrorMessage, WALLET_INSTALL_URLS } from "../lib/wallet";
 import { useXverseRoute } from "../lib/use-xverse-route";
 import { xOnlyKeyProblem } from "../lib/xonly-key";
+import { XVERSE_RECEIVE_ONLY_NOTE } from "../lib/custody-copy";
 
 type Vault = {
   custody?: string;
@@ -304,6 +305,7 @@ export function VaultSettings({
             Xverse will be asked to add and switch to Tachi signet. Settled invoices then land in
             your wallet key — keys never leave the wallet, only the public key is registered.
           </p>
+          <p className="mc-muted">{XVERSE_RECEIVE_ONLY_NOTE}</p>
           {feedback("xverse")}
           {xverseRoute.route === "app" ? (
             <>

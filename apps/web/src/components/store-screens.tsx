@@ -3,6 +3,7 @@ import { apiFetch, operatorHeaders } from "../lib/api";
 import { hasLocalKey, loadLocalKey, sessionMnemonicFor } from "../lib/merchant-key-store";
 import type { PreparedTransfer } from "../lib/merchant-signer";
 import { formatFiat, formatSats } from "../lib/payment-label";
+import { VAULT_WORDS_WARNING } from "../lib/custody-copy";
 import { EmptyNote } from "./motifs";
 
 type Currency = "sats" | "USD" | "NGN";
@@ -272,6 +273,7 @@ export function PayoutsScreen() {
               <label>Vault words
                 <input value={words} onChange={(event) => setWords(event.target.value)} autoComplete="off" spellCheck={false} placeholder="Words, if needed" />
               </label>
+              <p className="mc-muted">{VAULT_WORDS_WARNING}</p>
               {hasLocalKey(xOnlyKey) && (
                 <label>Passphrase for the saved copy
                   <input type="password" value={passphrase} onChange={(event) => setPassphrase(event.target.value)} autoComplete="current-password" />

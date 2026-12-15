@@ -4,6 +4,7 @@ import { friendlyActionError } from "../lib/action-error";
 import { Logo } from "./Logo";
 import { ThemeToggle, useTheme } from "./ThemeProvider";
 import { VaultSettings, type VaultSection } from "./VaultSettings";
+import { XVERSE_RECEIVE_ONLY_NOTE } from "../lib/custody-copy";
 
 type Vault = {
   custody?: string;
@@ -29,8 +30,8 @@ const CHOICES: Array<{
   {
     id: "xverse",
     title: "Connect Xverse wallet",
-    body: "Your wallet holds the key. Xverse switches to Tachi signet and settled invoices land in your wallet.",
-    tag: "Your wallet",
+    body: "Your wallet holds the key and settled invoices land in it. " + XVERSE_RECEIVE_ONLY_NOTE,
+    tag: "Receive-only",
   },
   {
     id: "demo",

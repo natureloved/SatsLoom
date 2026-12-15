@@ -16,12 +16,12 @@ import { ThemeToggle, useTheme } from "./ThemeProvider";
  * deployment — no LND node configured). Signet only; nothing here can
  * move mainnet funds.
  *
- * The demo checkout card shows the real 5,000-sat demo invoice (example
- * café, $2.50, 15-minute expiry, fee 1 sat, explorer epoch 1977461).
- * The preimage chip is a truncated sample label, not a real hash.
- * "Connect Xverse" opens the real example-store checkout, where the
- * wallet handlers live — this card takes no payment. Xverse is the only
- * connected wallet offered; UniSat cannot be switched to Tachi signet.
+ * The checkout card is a labelled preview, not a live invoice: no fake
+ * QR and no hard-coded expiry (must-fix, 15 Dec 2026). The main CTA
+ * lands on #start, where a first-time merchant picks a receiving key —
+ * not the example store, whose first field demands a store key.
+ * Xverse is the only connected wallet offered; UniSat cannot be
+ * switched to Tachi signet.
  */
 const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
 const easeInOutCubic = (value: number) =>
@@ -247,8 +247,8 @@ export function Landing() {
               x-only key, no block confirmation, no quorum cosign.
             </p>
             <div className="lp-actions">
-              <a className="lp-cta" href="/example-store.html">Pay it for real →</a>
-              <a className="lp-secondary" href="#start">Connect key or wallet</a>
+              <a className="lp-cta" href="#start">Start as merchant →</a>
+              <a className="lp-secondary" href="#pos">See point of sale</a>
             </div>
             <div className="lp-proof" aria-label="Proof from the demo payment">
               <span>
@@ -265,48 +265,24 @@ export function Landing() {
               </span>
             </div>
           </div>
-          <section className="lp-demo" aria-label="Demo checkout">
+          <section className="lp-demo" aria-label="Checkout preview">
             <div className="lp-demo-head">
-              <h2>Pay it for real — 5,000 sats</h2>
-              <span className="lp-demo-tag">Tachi signet</span>
+              <h2>What your customer sees</h2>
+              <span className="lp-demo-tag">Preview · Tachi signet</span>
             </div>
             <p>
-              Example café · $2.50 · expires in 14:32 · send <b>exactly</b> 5,000 sats
+              Example café · $2.50 · send <b>exactly</b> 5,000 sats
             </p>
-            <svg className="lp-demo-qr" viewBox="0 0 100 100" aria-hidden="true">
-              <g fill="#2B2118">
-                <rect x="6" y="6" width="24" height="24" />
-                <rect x="10" y="10" width="16" height="16" fill="#FFFFFF" />
-                <rect x="14" y="14" width="8" height="8" />
-                <rect x="70" y="6" width="24" height="24" />
-                <rect x="74" y="10" width="16" height="16" fill="#FFFFFF" />
-                <rect x="78" y="14" width="8" height="8" />
-                <rect x="6" y="70" width="24" height="24" />
-                <rect x="10" y="74" width="16" height="16" fill="#FFFFFF" />
-                <rect x="14" y="78" width="8" height="8" />
-                <rect x="38" y="6" width="8" height="8" />
-                <rect x="54" y="14" width="8" height="8" />
-                <rect x="38" y="22" width="8" height="8" />
-                <rect x="46" y="38" width="8" height="8" />
-                <rect x="62" y="38" width="8" height="8" />
-                <rect x="38" y="54" width="8" height="8" />
-                <rect x="54" y="62" width="8" height="8" />
-                <rect x="70" y="54" width="8" height="8" />
-                <rect x="86" y="70" width="8" height="8" />
-                <rect x="46" y="78" width="8" height="8" />
-                <rect x="62" y="86" width="8" height="8" />
-              </g>
-            </svg>
             <p className="lp-demo-amount">
               5,000 <small>sats</small>
             </p>
             <p>
-              Pay from a wallet on <b>Tachi signet</b> — Xverse will be asked to switch; public
-              signet looks the same but will not credit. Or use the manual address. Off-amount
-              deposits are not credited.
+              This is a preview, not a live invoice. Create an invoice and your customer gets a
+              real checkout link and QR — they pay instantly with Tachi, or from Xverse on
+              <b> Tachi signet</b> (public signet looks the same but will not credit).
             </p>
             <div className="lp-demo-actions">
-              <a className="lp-cta" href="/example-store.html">Connect Xverse</a>
+              <a className="lp-cta" href="#start">Create your first invoice →</a>
             </div>
           </section>
         </div>

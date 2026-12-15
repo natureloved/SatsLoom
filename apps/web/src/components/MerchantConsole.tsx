@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { apiFetch, isHeaderSafeCredential, operatorHeaders, operatorToken, setOperatorToken } from "../lib/api";
 import { formatFiat, formatSats, paymentLabel } from "../lib/payment-label";
 import { friendlyActionError } from "../lib/action-error";
+import { dashboardVaultCopy } from "../lib/custody-copy";
 import { LIVE_MODE_BANNER, TEST_MODE_BANNER, TEST_MODE_SETTING_HELP } from "../lib/mode-copy";
 import type { ConsoleSection } from "../lib/routes";
 import { Logo } from "./Logo";
@@ -326,7 +327,7 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
                   {formatSats(vault.spendableSats)} <small>sats · signet</small>
                 </p>
               )}
-              <p>Settled invoices land here. Exit any time — the vault key is yours.</p>
+              <p>{dashboardVaultCopy(vault?.custody)}</p>
               {vault?.xOnlyKey && (
                 <div className="mc-vault-row">
                   <span>vault key</span>

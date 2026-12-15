@@ -68,10 +68,10 @@ test("console banner names the mode truthfully in both positions", async ({ page
 });
 
 test("Xverse is the only connected wallet offered", async ({ page }) => {
-  // Landing demo card: Connect Xverse, and no UniSat anywhere — UniSat
-  // cannot be switched to Tachi signet, so it is not offered at all.
+  // Landing preview card is honest (no fake QR); no UniSat anywhere —
+  // UniSat cannot be switched to Tachi signet, so it is not offered.
   await page.goto("/");
-  await expect(page.getByRole("link", { name: "Connect Xverse" })).toBeVisible();
+  await expect(page.getByText(/preview, not a live invoice/i)).toBeVisible();
   await expect(page.getByText(/unisat/i)).toHaveCount(0);
 
   // Live checkout: Pay with Xverse is the wallet path; no UniSat copy.
@@ -105,4 +105,41 @@ test("Xverse is the only connected wallet offered", async ({ page }) => {
   expect(instantBox).not.toBeNull();
   expect(xverseBox).not.toBeNull();
   expect(instantBox!.y).toBeLessThan(xverseBox!.y);
+});
+
+test("landing main CTA lands on merchant entry, not the example store", async ({ page }) => {
+  await page.goto("/");
+  const cta = page.getByRole("link", { name: /start as merchant/i }).last();
+  await expect(cta).toHaveAttribute("href", "#start");
+  await expect(page.locator('a[href="/example-store.html"]')).toHaveCount(0);
+  await expect(page.locator(".lp-demo-qr")).toHaveCount(0);
+  await cta.click();
+  await expect(page.getByRole("heading", { name: /where should settled sats land/i })).toBeVisible();
+  // Merchant Xverse is labelled receive-only at the choice point.
+  await expect(page.getByText(/receive-only/i).first()).toBeVisible();
+});
+
+test("expired checkout offers no payment actions", async ({ page }) => {
+  const invoice = {
+    id: "fd529cba-5f98-4a81-94ae-cd52b78f1c61",
+    amountSats: "5000",
+    memo: "Expired sale",
+    storeName: "SatsLoom",
+    expiresAt: "2020-01-01T00:00:00.000Z",
+    merchantStatus: "Expired",
+    sandbox: false,
+  };
+  await page.route("**/api/tachi/merchant-vault", (route) =>
+    route.fulfill({ json: { data: { custody: "server" } } }),
+  );
+  await page.route(`**/api/invoices/${invoice.id}`, (route) =>
+    route.fulfill({ json: { data: invoice } }),
+  );
+  await page.goto(`/#checkout/${invoice.id}/checkoutTokenValue0123456789abcdefgh`);
+  await expect(page.getByRole("heading", { name: "Expired" })).toBeVisible();
+  await expect(page.getByText(/can no longer be paid/)).toBeVisible();
+  await expect(page.getByRole("button", { name: /pay instantly/i })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /pay with xverse/i })).toHaveCount(0);
+  await expect(page.getByRole("link", { name: /open in xverse/i })).toHaveCount(0);
+  await expect(page.locator("#pay-qr")).toHaveCount(0);
 });
