@@ -1,132 +1,60 @@
----
-name: SatsLoom
-description: Payments are threads. Indigo cloth, paper, and a Bitcoin-orange action.
-colors:
-  paper: "#F3EEE4"
-  paper-raised: "#FBF7F0"
-  ink: "#16121C"
-  ink-soft: "#3C3452"
-  indigo: "#2B1F6B"
-  indigo-deep: "#1A1340"
-  orange: "#F7931A"
-  orange-hover: "#FFB03A"
-  orange-ink: "#6E3B00"
-  on-orange: "#1A1208"
-  cream: "#F6F1E7"
-  line: "#D5CBBC"
-  danger: "#8C1F18"
-  ok: "#0D5A38"
-  dark-canvas: "#0E0A18"
-  dark-raised: "#181228"
-  dark-ink: "#F6F1E7"
-  dark-soft: "#D2C8E4"
-  status-new-bg: "#E4DFF6"
-  status-new-fg: "#2B1F6B"
-  status-processing-bg: "#FDE4C4"
-  status-processing-fg: "#7A3E00"
-  status-settled-bg: "#D5F0E2"
-  status-settled-fg: "#0E5C3A"
-  status-expired-bg: "#E7E2DA"
-  status-expired-fg: "#3F3A34"
-  status-refunded-bg: "#F6D9EA"
-  status-refunded-fg: "#7A2458"
-  status-invalid-bg: "#F8D6D2"
-  status-invalid-fg: "#8E1E16"
-typography:
-  display:
-    fontFamily: "Bricolage Grotesque, sans-serif"
-    fontSize: "clamp(2.7rem, 5.4vw, 4.75rem)"
-    fontWeight: 700
-    lineHeight: 0.94
-    letterSpacing: "-0.04em"
-  amount:
-    fontFamily: "Bricolage Grotesque, sans-serif"
-    fontSize: "clamp(3rem, 6vw, 4.4rem)"
-    fontWeight: 700
-    lineHeight: 0.92
-    letterSpacing: "-0.045em"
-  body:
-    fontFamily: "Source Sans 3, sans-serif"
-    fontSize: "1.0625rem"
-    fontWeight: 400
-    lineHeight: 1.5
-    letterSpacing: "0"
-  ui:
-    fontFamily: "Source Sans 3, sans-serif"
-    fontSize: "1rem"
-    fontWeight: 600
-    lineHeight: 1.2
-    letterSpacing: "0"
-rounded:
-  control: "12px"
-  key: "18px"
-  panel: "20px"
-  checkout: "28px"
-  pill: "999px"
-  mark: "14px"
-spacing:
-  xs: "8px"
-  sm: "12px"
-  md: "16px"
-  lg: "28px"
-  xl: "48px"
-  page: "72px"
-components:
-  button-primary:
-    backgroundColor: "{colors.orange}"
-    textColor: "{colors.on-orange}"
-    typography: "{typography.ui}"
-    rounded: "{rounded.control}"
-    padding: "12px 18px"
-    height: "48px"
-  button-primary-hover:
-    backgroundColor: "{colors.orange-hover}"
-    textColor: "{colors.on-orange}"
-    rounded: "{rounded.control}"
-  button-secondary:
-    backgroundColor: "{colors.paper-raised}"
-    textColor: "{colors.ink}"
-    typography: "{typography.ui}"
-    rounded: "{rounded.control}"
-    padding: "12px 18px"
-    height: "48px"
-  status-pill:
-    typography: "{typography.ui}"
-    rounded: "{rounded.pill}"
-    padding: "2px 10px"
-    height: "26px"
----
+# SatsLoom design — Warm
 
-## Overview
+Short summary of the current design system. **The source of truth is
+`apps/web/src/loom.css`** — tokens, layout, and motion live there; this file
+only records the intent so future changes do not drift. (The previous
+indigo-orange loom restyle this file used to describe was superseded on
+10 Dec 2026 and is gone.)
 
-SatsLoom’s interface is a loom. Indigo cloth carries the landing and the merchant rail. The working surface is warm paper with near-black ink. Bitcoin orange is only the primary action. Threads are drawn as SVG, not as gradients. The customer checkout is a phone card; the point of sale is a keypad; the console is a tool with one signature, a woven meter.
+## Idea
 
-## Colors
+Payments are threads. Cream paper, one sat as a bead on a woven thread, and
+colour with exactly one job each — everywhere, no exceptions:
 
-Light is the paper world: `#F3EEE4` ground, `#FBF7F0` raised panels, `#16121C` ink, `#3C3452` secondary text. Indigo `#2B1F6B` is cloth: the landing hero, the close band, and the console rail. Orange `#F7931A` with `#1A1208` text is the button. Links on paper are indigo. On dark mode the canvas is indigo-black `#0E0A18`, text is `#F6F1E7`, and the rail is `#1A1340`.
+| Colour | Token | Job |
+|---|---|---|
+| Cream paper | `--paper #FBF6EF` (dark `#17120A`) | Page background; white/`--paper-raised` cards on top |
+| Terracotta | `--terra #B9531F` | Actions only — buttons, the raised POS tab, the "live." accent |
+| Sage | `--sage #5B8A72`, `--ok` | Settled / Paid / vault states |
+| Bitcoin amber | `--orange #F7931A` | Live money only — the thread, moving sats |
+| Ink | `--ink #2B2118` (dark `#EFE7D3`) | Text |
 
-Status pills keep separate pairs: New indigo, Processing amber, Settled green, Expired stone, Refunded rose, Invalid red. Each pair clears 4.5:1. Customer-facing words still come from `paymentLabel` (Paid, Waiting for payment). The pill color follows the API status.
+If a new element needs colour, it takes the colour of its job. Terracotta
+never decorates; amber never marks a button.
 
-## Typography
+## Type
 
-Display and amounts use self-hosted Bricolage Grotesque (600–800), with tabular lining figures on amounts. UI and body use self-hosted Source Sans 3 (400–700). Naira uses the latin-ext subset. Code and keys use the system monospace. Headings use `text-wrap: balance`. Tracking on display type stays around `-0.04em`.
+Fraunces for headlines (landing "Sats, woven live." at 84px desktop / 56px
+mobile, "live." highlighted terracotta), DM Sans for body and UI, DM Mono
+for figures, epochs, and hashes.
+
+## Mark
+
+The One-bead: a single sat held by the vault — terracotta tile, amber
+thread, sage ring, cream bead, terracotta dot. No ₿ anywhere. Used in the
+nav and favicon.
 
 ## Layout
 
-Landing: a full-bleed indigo hero, the loom drawing across the top, the headline and two actions under it, then at most three short bands (the three beats on one thread, two tool links, an indigo close). Console: a 240px indigo rail at desktop; on a phone the same links wrap under the mark. Content column maxes at 1040px. Checkout and payment links are a single card, `min(420px, 100%)`, centered. POS is a 440px column, amount then keypad then charge, centered in the viewport.
+- Landing is uncrowded: quiet-bar nav (logo + wordmark left, plain
+  "Demo store →" link and circled theme toggle right) over a 3px woven
+  thread hairline, hero + pay-it-for-real checkout, two ways to pay, how it
+  works, POS / payment links, footer. Console, vault, invoices, and the lab
+  live behind the demo store, not on the landing.
+- Mobile (≤760px): console rail becomes a bottom tab bar — Dashboard,
+  Invoices, raised terracotta Point of sale, Payouts, Settings. Desktop
+  keeps the horizontal rail.
+- Merchant vault card is dark in both themes.
+- Light is the default; dark follows the OS until the visitor chooses, is
+  set before first paint (no flash), and persists in `localStorage`.
+- Overflow-free from 320px up. Contrast on the Warm tokens meets WCAG AA
+  (light body 14.6:1, terracotta actions 4.5:1, dark body 15.1:1).
 
-## Elevation & Depth
+## Motion
 
-One shadow: `0 18px 40px rgba(28, 20, 72, 0.1)` on paper panels and the checkout card. Dark mode deepens it. No glow, no hard offset. The checkout edge is a 3px woven mask, not a drop shadow doing the motif’s job.
-
-## Shapes
-
-Controls 12px, keypad keys 18px, panels 20px, the checkout card 28px, pills fully round, the mark a rounded square. The woven border and the meter use 2px threads on a 7–8px pitch.
-
-## Components
-
-The mark lives in `Logo.tsx` and `public/favicon.svg`. Swap that component when the final file arrives. Primary buttons are orange. The wallet pay button is primary; “Pay instantly with Tachi” is the outline secondary. Status is a pill. Empty lists use the loose-thread drawing, not a sentence alone. The settled state is two interlaced strokes forming a check. The countdown is a 40px ring plus tabular time. QR codes stay black on white, inside a woven mat.
-
-## Do's and Don'ts
-
-Do keep copy at the length already on the page. Do animate settlement, a new settled row, the hero threads, and the keypad press, each between 150ms and 400ms, and honor `prefers-reduced-motion`. Do not put orange on body text. Do not add a gradient, a glass panel, or a second illustration style. Do not turn the console into a poster: the rail, table, and forms stay ordinary controls. The paper ground is the pinned cloth color, not a generic cream theme.
+One entrance, then rest: "the thread settles" — headline words rise, a
+woven thread draws itself under the headline, the bead travels it and lands
+with a soft squash and sage ring pulse, the "live." highlight sweeps in.
+Idle is only a breathing bead glow and the live-dot pulse, paused
+off-screen. `prefers-reduced-motion` gets the settled still immediately.
+Transform/opacity only; no layout shift; final state is the static design.

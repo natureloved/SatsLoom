@@ -10,7 +10,7 @@ Instant settlement pays the merchant's x-only key: the merchant VTXO a transfer 
 
 ## What is verified
 
-**The public API is down right now (10 Dec 2026).** `GET https://satsloom.vercel.app/api/health` returns Vercel's 404: commit `4c85025` emptied `apps/web/vercel.json` to just the schema line, so the rewrite that proxied `/api` to the API is gone. The machine still runs the old API build (main `c371371`, deployed 6 Dec); the code on main since then — merchant checkout, Postgres, payouts, the Warm design (v2–v5, dark-mode sync) — has never been deployed anywhere. The rows below describe what the code does when the API runs, proven by the runs and tests named in the right column — not what the public site does today.
+**The public site is live (verified 15 Dec 2026).** The web app serves from Vercel at [satsloom.vercel.app](https://satsloom.vercel.app); `apps/web/vercel.json` rewrites `/api/*` to the API on Render ([satsloom-api.onrender.com](https://satsloom-api.onrender.com)), which persists to Neon Postgres. `GET https://satsloom.vercel.app/api/health` returns 200 with `"mode": "live"`, `"demo": false`, `"storage": "postgres"` — real invoices, `simulation: false`, settled on Tachi signet. The seeded merchant/customer vaults from November are the live vaults. Render Auto-Deploy is off, so API changes go live only on a deliberate manual deploy; the web app redeploys on every push. The rows below describe what the code does, proven by the runs and tests named in the right column.
 
 | Capability | Status | How it is verified |
 |---|---|---|
@@ -79,19 +79,20 @@ npm ci
 npm test          # fixture rail pinned in vitest.config.ts
 npm run typecheck
 npm run build
-npm run dev       # API :3001, web :5174
+npm run dev       # API :3001, web :5174 (builds the API bundle first)
 npm run smoke:api
+npm run test:e2e  # Playwright browser smoke tests (first run: npx playwright install chromium)
 ```
 
-Tests: **209 passing, 25 files** (verified 10 Dec 2026 on main `a4c05a1`).
+Tests: **220 passing, 26 files**, plus 3 Playwright browser tests (landing, checkout settle, console) — verified 15 Dec 2026. CI runs typecheck, tests, builds, the browser suite, and a report-only `npm audit` on every push and pull request.
 
 ## UI
 
-The interface is Warm v5 (10 Dec 2026): cream paper `#FBF6EF`, white cards, terracotta `#B9531F` for actions only, sage `#5B8A72` for Paid and vault states, Bitcoin amber `#F7931A` only where money is live. Fraunces headlines, DM Sans body. Light is the default; a dark theme is one toggle away (dark paper `#17120A`, text `#EFE7D3`, settled sage `#B8E069`, lighter terracotta `#E07840` for text). The mark is the One-bead: a single sat as a bead on a thread — terracotta tile, amber thread, sage ring, cream bead, terracotta dot; no ₿. The landing headline is "Sats, woven live." (84px desktop / 56px mobile), with a proof strip from the demo payment (preimage sample, explorer epoch 1977461, fee 1 sat, settled ~6 sec). The landing is uncrowded: nav with the One-bead logo and a thin 10px thread divider under it, hero + pay-it-for-real checkout, two ways to pay, how it works, point of sale / payment links, and a footer. The merchant console rail, vault + payouts, recent invoices and the lab live in the console, not on the landing page. The merchant vault card is dark.
+The interface is Warm v5 (10 Dec 2026): cream paper `#FBF6EF`, white cards, terracotta `#B9531F` for actions only, sage `#5B8A72` for Paid and vault states, Bitcoin amber `#F7931A` only where money is live. Fraunces headlines, DM Sans body. Light is the default; a dark theme is one toggle away (dark paper `#17120A`, text `#EFE7D3`, settled sage `#B8E069`, lighter terracotta `#E07840` for text). The mark is the One-bead: a single sat as a bead on a thread — terracotta tile, amber thread, sage ring, cream bead, terracotta dot; no ₿. The landing headline is "Sats, woven live." (84px desktop / 56px mobile), with a proof strip from the demo payment (preimage sample, explorer epoch 1977461, fee 1 sat, settled ~6 sec). The landing is uncrowded: a quiet-bar nav (One-bead logo and wordmark, plain Demo store link, circled theme toggle) over a thin 3px woven thread hairline, hero + pay-it-for-real checkout, two ways to pay, how it works, point of sale / payment links, and a footer. The hero entrance is "the thread settles": headline words rise, a woven thread draws itself under the headline, the bead travels it and lands, and the "live." highlight sweeps in — once, then it rests. Reduced-motion visitors get the settled still. The merchant console rail, vault + payouts, recent invoices and the lab live in the console, not on the landing page. The merchant vault card is dark.
 
 Contrast, measured on the Warm tokens: light body text 14.6:1, terracotta actions 4.5:1, dark body text 15.1:1 — all at or above WCAG AA. The layout is mobile-first. The theme choice is set before first paint (no flash), follows the OS until you choose explicitly, and persists in `localStorage`.
 
-`apps/web/DESIGN.md` still describes the superseded indigo-orange loom restyle and is stale — the tokens in `apps/web/src/loom.css` are the source of truth.
+`apps/web/DESIGN.md` is a short summary of the Warm system; the tokens in `apps/web/src/loom.css` remain the source of truth.
 
 ### Wallet connect
 
@@ -137,9 +138,9 @@ Lightning and the route lab stay available at `#lab` and `#product`. They are no
 
 ## Deployment
 
-### Current status (10 Dec 2026)
+### Current status (15 Dec 2026)
 
-The public site's API is down: `GET /api/health` returns Vercel 404 because `apps/web/vercel.json` lost its rewrite (commit `4c85025`). The web app itself serves fine from Vercel; the API it calls is not reachable from the public site. The machine still runs the API build from 6 Dec (main `c371371`). The Render path below is documented and ready but has not been run — no Render deployment is recorded in the repo. The API is being fixed separately.
+This is the live deployment, not a plan: web on Vercel (satsloom.vercel.app), API on Render free (satsloom-api.onrender.com, Frankfurt), state in Neon Postgres (Frankfurt). It went live 14 Dec 2026; the November vault state was seeded into Neon on 15 Dec and verified end to end through the public site, including a real test invoice (`simulation: false`). `apps/web/vercel.json` rewrites `/api/*` to the Render host, so the site calls same-origin `/api` and `VITE_API_BASE_URL` stays empty. Render Auto-Deploy is **off**: pushing to main redeploys the web app only; the API deploys when someone clicks Manual Deploy, which keeps API changes deliberate. The steps below are how it was set up and how to reproduce it.
 
 The web app stays on Vercel. The API does not: it has to stay a process so pay-to-vault watchers can run. Render's free web service has no card check and no disk that survives sleep, so the API stores its JSON files in hosted Postgres (Neon or Supabase, both free, no card) and reloads them on every boot. `GET /api/health` is public, does not touch the database, and is what an uptime monitor hits so the free instance does not stay asleep.
 
@@ -154,7 +155,7 @@ Create a free database and copy its **pooled** connection string (TLS on).
 - Neon: New project, then Connect, pooled connection. The host looks like `ep-….neon.tech` and the URL includes `sslmode=require`.
 - Supabase: Project Settings, Database, Connection string, URI, **Transaction pooler** (port 6543). Append `?sslmode=require` if it is missing.
 
-That URL is `DATABASE_URL`. It will hold invoice state and, if you use the demo vault, that vault’s signet mnemonic. A merchant-held key is not stored there — only the public key. Treat the database as a secret. Do not commit the URL.
+That URL is `DATABASE_URL`. It will hold invoice state and, if you use the demo vault, that vault’s signet mnemonic — encrypted at rest if `SATSLOOM_VAULT_KEY` is set (see below), plaintext otherwise. A merchant-held key is not stored there — only the public key. Treat the database as a secret either way. Do not commit the URL.
 
 On startup the API runs `CREATE TABLE IF NOT EXISTS satsloom_documents` itself. There is no migration command.
 
@@ -191,13 +192,28 @@ In UptimeRobot (free): new monitor, type HTTP(s), URL `https://<your-service>.on
 
 ### 4. Point the Vercel web app at Render
 
-Vercel project, Settings, Environment Variables:
+The live setup uses a rewrite, committed in `apps/web/vercel.json` (that folder is the Vercel project's Root Directory; a `vercel.json` at the repo root is never read):
 
-- `VITE_API_BASE_URL` = `https://<your-service>.onrender.com`
+```json
+{ "rewrites": [{ "source": "/api/:path*", "destination": "https://satsloom-api.onrender.com/api/:path*" }] }
+```
 
-No `/api` suffix and no trailing slash. Vite reads it at **build** time, so redeploy the web project after saving it. The API's `WEB_ORIGIN` must be that Vercel site's origin (`https://<project>.vercel.app`) or the browser will block the checkout.
+The site then calls same-origin `/api`, `VITE_API_BASE_URL` stays empty, and no CORS origin needs to match. Change the destination host if your Render service has a different name.
+
+The alternative is `VITE_API_BASE_URL` = `https://<your-service>.onrender.com` in the Vercel project's environment variables (no `/api` suffix, no trailing slash; Vite reads it at build time, so redeploy after saving). That route also needs the API's `WEB_ORIGIN` set to the Vercel origin or the browser blocks checkout.
 
 Locally, leave `VITE_API_BASE_URL` empty. The dev server proxies `/api` to port 3001.
+
+### 5. Optional: encrypt vault mnemonics at rest
+
+By default the demo/customer/fund vault mnemonics persist as plaintext JSON, mirrored into Postgres — database access alone yields signing material (signet only, but still). To encrypt them with a key kept outside the database:
+
+1. Generate a key: `openssl rand -base64 32`. Back it up like a mnemonic — losing it loses the vaults it encrypts.
+2. Set `SATSLOOM_VAULT_KEY` to that value in the Render service's environment (dashboard only, never in the repo or the database).
+3. Manual Deploy. Existing plaintext records keep loading and upgrade to AES-256-GCM ciphertext (`enc:v1:...`) on their next write; no migration step.
+4. Verify: `GET /api/tachi/merchant-vault` still returns the vault, and a new payment still settles.
+
+If the key is later removed or changed, encrypted records refuse to load (the vault reports unavailable and the ciphertext is left untouched) until the correct key is restored and the service restarted.
 
 ### Variable names
 
@@ -215,6 +231,7 @@ Locally, leave `VITE_API_BASE_URL` empty. The dev server proxies `/api` to port 
 | `SATSLOOM_WEBHOOK_ALLOWED_ORIGINS` | API | Comma-separated https origins. Both this and the secret are required before a webhook is accepted. |
 | `SATSLOOM_WEBHOOK_SECRET` | API | HMAC secret for webhook bodies. |
 | `TACHI_NETWORK` | API | `signet` for the public daemon. |
+| `SATSLOOM_VAULT_KEY` | API | Optional. Encrypts persisted vault mnemonics at rest (AES-256-GCM). Unset keeps plaintext records. |
 | `VITE_API_BASE_URL` | Web build | API origin. Empty uses same-origin `/api`. |
 
 Fiat prices need no key. The API asks CoinGecko, then mempool.space, and otherwise locks a labelled stand-in rate on the invoice.
@@ -247,6 +264,7 @@ scripts/liveness-audit.ts       Per-capability verification report (npm run audi
 - Non-public API routes require `SATSLOOM_ADMIN_TOKEN` when demo mode is disabled. The two exceptions are creating an invoice (`POST /api/invoices`) and opening a checkout session (`POST /api/checkout/session`): they move no money, they are rate-limited, and the public site issues invoices from the browser, where no admin token exists.
 - The merchant holds their key by default. The API stores the x-only public key. The demo vault is the only path that keeps a mnemonic, and only for signet. Withdrawals of a merchant-held balance are signed in the browser.
 - Secrets are never written into `.git/config`, the remote URL, or commit history. Pass a GitHub token inline (`git -c http.extraHeader='Authorization: Basic …'`) if you contribute commits.
+- Dependency audit triage and the remaining known findings are documented in [SECURITY.md](SECURITY.md); CI prints the audit report on every run.
 
 ## License
 

@@ -43,9 +43,9 @@ Signet coins have no value. Every surface that reports a rail as live says so.
 
 ## Deployment (live)
 
-The API is deployed on the Instabox machine (host `rastadev`, behind its tunnel): a long-lived Node process on port 3101, with the JSON store and all Tachi records (merchant/customer vaults, fund jobs, payment records — see `apps/api/src/data-dir.ts`) on the machine's disk. The web bundle stays on Vercel; `apps/web/vercel.json` rewrites `/api/(.*)` to the API's public tunnel URL so the site keeps calling same-origin `/api/...`. (The rewrite must live in `apps/web` — that is the Vercel project's Root Directory, and a `vercel.json` at the repo root is never read.)
+The web app serves from Vercel ([satsloom.vercel.app](https://satsloom.vercel.app)); the API runs on Render free ([satsloom-api.onrender.com](https://satsloom-api.onrender.com), Frankfurt) with all state — JSON store, merchant/customer vaults, fund jobs, payment records — mirrored into Neon Postgres and reloaded on every boot. `apps/web/vercel.json` rewrites `/api/:path*` to the Render host so the site keeps calling same-origin `/api/...`. (The rewrite must live in `apps/web` — that is the Vercel project's Root Directory, and a `vercel.json` at the repo root is never read.) Went live 14 Dec 2026; the November vault state was seeded into Neon and verified through the public site on 15 Dec (`simulation: false` test invoice). Render Auto-Deploy is off, so API deploys are deliberate manual deploys; the web app redeploys on push. `fly.toml` is kept in the repo as an unused alternative.
 
-**Availability — the machine sleeps.** The machine suspends after 30 minutes idle (and at most 8 hours per run), so while it sleeps the public API is unreachable and the site reports no rail configured. Nothing is lost — all state is on the machine's disk, so resuming the machine and restarting the API brings it back. A permanently-on host (Oracle Cloud Always Free, Fly.io) would remove the downtime. `fly.toml` is kept in the repo as the Fly.io alternative, currently unused.
+**Availability — the free instance sleeps.** Render free spins down after about 15 minutes without traffic; the next request wakes it (roughly a minute) and it reloads state from Postgres and resumes watchers. Nothing is lost in a sleep: Neon is the durable store, the instance filesystem is a cache.
 
 Live settlement on the deployment is the Tachi flows only (instant transfer + pay-to-vault on Bitcoin signet). The Lightning rows in the table below are the capability when an LND node is configured, proven by the two-node proof — the deployed API runs the fixture rail and has no node. `GET /api/health` reports `paymentExecution: "tachi-signet"`.
 
@@ -55,7 +55,7 @@ Live settlement on the deployment is the Tachi flows only (instant transfer + pa
 | **Instant Settlement (Tachi)** | ✅ Live | `POST /api/tachi/invoices/:id/pay-instant` → owner-signed transfer committed in seconds; merchant VTXO owned by the merchant's x-only key |
 | **Customer Wallet Connect** | ✅ Live | PayVaultCheckout: Xverse (sats-connect) + UniSat pay the exact deposit from the visitor's own signet wallet; keys never leave the wallet; no mnemonic handling |
 | **Live Mode (demo split)** | ✅ Live | `SATSLOOM_DEMO_MODE=false` + `NODE_ENV=production`: real invoices (`simulation: false`), simulation-only routes 503; see `apps/api/src/live-mode.test.ts` |
-| **API Deployment (Instabox machine)** | ✅ Live | Long-lived Node process on port 3101, state on the machine's disk; health check on `/api/health` |
+| **API Deployment (Render + Neon)** | ✅ Live | Render free web service, state in Neon Postgres; `GET https://satsloom.vercel.app/api/health` 200, live mode, verified 15 Dec 2026 |
 | **BOLT11 Codec** | ✅ Live | Spec vectors reproduced byte-for-byte in `packages/bolt11/src/index.test.ts` |
 | **Signet Lightning Invoices** | Implemented — needs a node | `POST /api/live/invoices` → `lntbs…` when `SATSLOOM_RAIL=lnd` is configured; the deployed API runs the fixture rail |
 | **Payment Detection & Proof** | ✅ Live | `verifyPayment()`: `sha256(preimage) == paymentHash` |
@@ -63,19 +63,20 @@ Live settlement on the deployment is the Tachi flows only (instant transfer + pa
 | **Live L402 Paywall** | Implemented — needs a node | HTTP 402 → BOLT11 → Preimage proof → 200 OK when the Lightning rail is configured |
 | **Lightning Payouts** | Implemented — needs a node | `POST /api/live/payouts` via LND REST when the rail is configured |
 | **Tachi Vault Funding** | ✅ Live on signet | Deposit tx confirmed on Bitcoin; matching ledger VTXO (`docs/signet-support-plan.md`) |
-| **Tachi Cooperative Transfer** | ⚠️ Partial | User-signed and verified; needs 5-of-7 validator cosignatures, which the spike does not obtain |
+| **Tachi Ledger Transfer** | ✅ Live | Owner-signed TxTransfer to the recipient x-only key; no quorum needed for ledger transfers (Tachi team, 30 Nov 2026). Quorum cosign applies only to moving vault BTC back on-chain |
 | **Route Scoring** | Hybrid | Scored from active rail liquidity; single route |
 | **Simulated Lifecycle** | Demo-gated | Simulation-only routes 503 in production; available in demo mode |
-| **Production Persistence** | Live on the Instabox machine | JSON store + Tachi records on the machine's disk; single-process local JSON (no Postgres yet) |
+| **Production Persistence** | ✅ Live | JSON documents mirrored into Neon Postgres (`satsloom_documents`), reloaded on boot; optional AES-256-GCM encryption of vault mnemonics via `SATSLOOM_VAULT_KEY` |
 | **Multi-tenant Auth / KMS** | Future Roadmap | Planned for production scale (see `docs/live-product-plan.md`) |
 
 ## Local Run
 
 ```sh
 npm ci
-npm test              # 179 tests, 18 suites passing hermetically
+npm test              # 220 tests, 26 files passing hermetically
+npm run test:e2e      # Playwright browser smoke tests (landing, checkout settle, console)
 npm run audit:liveness # Capability verification audit
-npm run dev           # API on :3001, Web on :5174
+npm run dev           # API on :3001, Web on :5174 (builds the API bundle first)
 ```
 
 To run against a live Signet node:

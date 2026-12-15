@@ -1,7 +1,5 @@
 /**
- * Bundle the API into one file Vercel can boot.
- *
- * Vercel runs the service as plain Node. The workspace packages resolve fine under
+ * Bundle the API into one file plain Node can boot (Render runs it via Dockerfile.api). The workspace packages resolve fine under
  * Vitest and tsx, but they import each other with `.js` specifiers that point at `.ts`
  * sources, which Node's type-stripping does not rewrite - so the raw entrypoint fails
  * to boot even though it builds. esbuild resolves those specifiers and inlines the
