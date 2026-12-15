@@ -23,7 +23,7 @@ Permissions:
 | `invoices:read` | `GET /api/invoices` |
 | `links:write` | `GET/POST /api/payment-links`, `POST /api/payment-links/:id/disable` |
 | `payouts:read` | `GET /api/merchant/balance`, `GET /api/merchant/payouts` |
-| `payouts:write` | `POST /api/merchant/payouts` |
+| `payouts:write` | `POST /api/merchant/payouts`, `POST /api/merchant/payouts/:id/submit`, `POST /api/merchant/payouts/:id/cancel` |
 | `webhooks:manage` | `GET /api/webhooks`, `POST /api/webhooks/:id/redeliver` |
 
 `POST /api/pay/button` is the cross-origin route for `pay.js`. The response allows the browser’s `Origin`. Other routes stay on `WEB_ORIGIN`.
@@ -64,7 +64,7 @@ Instant pay (`POST /api/tachi/invoices/:id/pay-instant`) pays whichever key is a
 
 `POST /api/merchant/payouts` with `{ "amountSats": "1000", "destination": "<64 hex chars>" }` spends an instant-payment outpoint. The daemon fee comes out of that output, so the whole output cannot be withdrawn.
 
-When the merchant holds the key, the response status is `awaiting-signature` and `prepared` is the unsigned Tachi transfer. `POST /api/merchant/payouts/:id/submit` with `{ "signedTxHex": "<hex>" }` broadcasts that signature. Status becomes `sent` or the error is returned and nothing is marked sent. The demo vault still signs on the server, because this process holds that key.
+When the merchant holds the key, the response status is `awaiting-signature` and `prepared` is the unsigned Tachi transfer. `POST /api/merchant/payouts/:id/submit` with `{ "signedTxHex": "<hex>" }` broadcasts that signature. Status becomes `sent` or the error is returned and nothing is marked sent. The selected VTXO input is reserved before preparation begins, so concurrent withdrawals cannot prepare against the same input; the reservation is persisted, holds for 30 minutes while awaiting a signature, and is released on cancel (`POST /api/merchant/payouts/:id/cancel`), on preparation failure, or on expiry (status `expired`). The demo vault still signs on the server, because this process holds that key.
 
 A `tb1…` address, or a mainnet address, is stored as `not-sent` with `executed: false`. Nothing is broadcast. A Tachi balance is not a Bitcoin output. The SDK can unilaterally exit a vault deposit after 1,008 blocks, and that spends the deposit, not this balance. This route does not broadcast that exit.
 

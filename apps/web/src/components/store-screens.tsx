@@ -21,7 +21,7 @@ type PayoutRow = {
   id: string;
   amountSats: string;
   destination: string;
-  status: "sent" | "not-sent" | "failed" | "awaiting-signature";
+  status: "sent" | "not-sent" | "failed" | "awaiting-signature" | "cancelled" | "expired";
   note: string;
   explorerUrl?: string;
   createdAt?: string;
@@ -66,6 +66,8 @@ function payoutLabel(status: string): string {
   if (status === "sent") return "Sent";
   if (status === "failed") return "Failed";
   if (status === "awaiting-signature") return "Needs your signature";
+  if (status === "cancelled") return "Cancelled";
+  if (status === "expired") return "Expired";
   return "Not sent";
 }
 

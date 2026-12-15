@@ -5,8 +5,13 @@ import { canonicalFiat, currentPrices, fiatToSats, priceForCurrency, seedRateCac
 import {
   addExtraCredit,
   addMerchantPayout,
+  bindVtxoReservation,
   getMerchantPayout,
+  PAYOUT_PREPARE_TTL_MS,
+  releaseVtxoReservation,
+  reserveVtxo,
   reservedVtxoIds,
+  spentVtxoIds,
   updateMerchantPayout,
   createApiKey,
   createPaymentLink,
@@ -33,6 +38,7 @@ import {
   ONCHAIN_PAYOUT_NOTE,
   classifyDestination,
   merchantPayoutExecutor,
+  pickCredit,
   readVaultBalances,
   transferPayout,
 } from "./merchant-payout.ts";
@@ -334,17 +340,37 @@ export function registerCommerceRoutes(app: FastifyInstance, deps: CommerceDeps)
         return reply.code(409).send(deps.envelope(request.id, null, { error: "Connect your public key in Settings before withdrawing." }));
       }
       const reserved = reservedVtxoIds();
+      const spent = spentVtxoIds();
       const credits = [...deps.instantCredits(), ...extraCredits().map((credit) => ({
         rail: "tachi-pay-instant" as const,
         ...credit,
-      }))].filter((credit) => !reserved.has(credit.vtxoId));
+      }))].filter((credit) => !reserved.has(credit.vtxoId) && !spent.has(credit.vtxoId));
+      // Reserve the selected input synchronously, before any await, so a
+      // concurrent preparation cannot select the same VTXO. The reservation
+      // is persisted, so the hold survives a restart until it expires.
+      const candidate = pickCredit(credits, amountSats);
+      const reservationToken = candidate ? reserveVtxo(candidate.vtxoId, "prepare", PAYOUT_PREPARE_TTL_MS) : null;
+      if (candidate && !reservationToken) {
+        const payout = addMerchantPayout(newPayout({
+          amountSats: amountSats.toString(),
+          destination: destination.toLowerCase(),
+          destinationKind: "x-only",
+          status: "failed",
+          executed: false,
+          note: "That balance is already reserved by another withdrawal in progress. Try again shortly.",
+        }));
+        return reply.code(409).send(deps.envelope(request.id, payout, { error: payout.note, simulation: false, executed: false }));
+      }
       try {
         const prepared = await prepareClientTransfer({
           amountSats,
           destinationXOnly: destination.toLowerCase(),
           merchantXOnlyKey: vault.xOnlyKey,
-          credits,
+          credits: candidate ? [candidate] : credits,
         });
+        if (candidate && prepared.inputVtxoId !== candidate.vtxoId) {
+          throw new Error("Prepared transfer does not spend the reserved input.");
+        }
         const payout = addMerchantPayout(newPayout({
           amountSats: amountSats.toString(),
           destination: destination.toLowerCase(),
@@ -355,8 +381,13 @@ export function registerCommerceRoutes(app: FastifyInstance, deps: CommerceDeps)
           prepared,
           feeSats: prepared.feeSats,
         }));
-        return deps.envelope(request.id, payout, { simulation: false, executed: false });
+        if (reservationToken) {
+          const expiresAt = bindVtxoReservation(reservationToken, payout.id);
+          if (expiresAt) updateMerchantPayout(payout.id, { reservationExpiresAt: expiresAt });
+        }
+        return deps.envelope(request.id, getMerchantPayout(payout.id) ?? payout, { simulation: false, executed: false });
       } catch (error) {
+        if (reservationToken) releaseVtxoReservation(reservationToken);
         const message = error instanceof Error ? error.message : String(error);
         const payout = addMerchantPayout(newPayout({
           amountSats: amountSats.toString(),
@@ -400,13 +431,30 @@ export function registerCommerceRoutes(app: FastifyInstance, deps: CommerceDeps)
       }
     }
 
+    const reserved = reservedVtxoIds();
+    const spent = spentVtxoIds();
     const credits = [...deps.instantCredits(), ...extraCredits().map((credit) => ({
       rail: "tachi-pay-instant" as const,
       ...credit,
-    }))];
+    }))].filter((credit) => !reserved.has(credit.vtxoId) && !spent.has(credit.vtxoId));
+    // Same reserve-before-await rule for the server-signed path.
+    const candidate = pickCredit(credits, amountSats);
+    const reservationToken = candidate ? reserveVtxo(candidate.vtxoId, "server-transfer", PAYOUT_PREPARE_TTL_MS) : null;
+    if (candidate && !reservationToken) {
+      const payout = addMerchantPayout(newPayout({
+        amountSats: amountSats.toString(),
+        destination: destination.toLowerCase(),
+        destinationKind: "x-only",
+        status: "failed",
+        executed: false,
+        note: "That balance is already reserved by another withdrawal in progress. Try again shortly.",
+      }));
+      return reply.code(409).send(deps.envelope(request.id, payout, { error: payout.note, simulation: false, executed: false }));
+    }
     try {
-      const result = await transferPayout({ amountSats, destination, credits });
+      const result = await transferPayout({ amountSats, destination, credits: candidate ? [candidate] : credits });
       markVtxoSpent(result.spentVtxoId);
+      if (reservationToken) releaseVtxoReservation(reservationToken);
       if (result.change) addExtraCredit(result.change);
       const payout = addMerchantPayout(newPayout({
         amountSats: amountSats.toString(),
@@ -421,6 +469,9 @@ export function registerCommerceRoutes(app: FastifyInstance, deps: CommerceDeps)
       }));
       return deps.envelope(request.id, payout, { simulation: false, executed: true });
     } catch (error) {
+      // Keep the reservation until expiry: a server-signed transfer failure
+      // may be ambiguous (the transfer could have committed), so the input
+      // must not be immediately reusable. The hold is bounded by the TTL.
       const message = error instanceof Error ? error.message : String(error);
       const payout = addMerchantPayout(newPayout({
         amountSats: amountSats.toString(),
@@ -432,6 +483,24 @@ export function registerCommerceRoutes(app: FastifyInstance, deps: CommerceDeps)
       }));
       return reply.code(409).send(deps.envelope(request.id, payout, { error: message, simulation: false, executed: false }));
     }
+  });
+
+  app.post("/api/merchant/payouts/:id/cancel", async (request: any, reply) => {
+    if (!guard(request, reply, "/api/merchant/payouts/:id/cancel", false)) return;
+    const payout = getMerchantPayout(request.params.id);
+    if (!payout) return reply.code(404).send(deps.envelope(request.id, null, { error: "Withdrawal not found." }));
+    if (payout.status !== "awaiting-signature") {
+      return reply.code(409).send(deps.envelope(request.id, payout, { error: "This withdrawal is not waiting for your signature, so it cannot be cancelled." }));
+    }
+    releaseVtxoReservation(payout.id);
+    const updated = updateMerchantPayout(payout.id, {
+      status: "cancelled",
+      executed: false,
+      note: "Cancelled before signing. Nothing was broadcast and the balance is available again.",
+      prepared: undefined,
+      reservationExpiresAt: undefined,
+    });
+    return deps.envelope(request.id, updated, { simulation: false, executed: false });
   });
 
   app.post("/api/merchant/payouts/:id/submit", async (request: any, reply) => {
@@ -449,6 +518,7 @@ export function registerCommerceRoutes(app: FastifyInstance, deps: CommerceDeps)
     try {
       const result = await submitClientTransfer(signedTxHex, payout.prepared);
       if (payout.prepared.inputVtxoId) markVtxoSpent(payout.prepared.inputVtxoId);
+      releaseVtxoReservation(payout.id);
       if (result.change) addExtraCredit(result.change);
       const updated = updateMerchantPayout(payout.id, {
         status: "sent",
@@ -458,9 +528,13 @@ export function registerCommerceRoutes(app: FastifyInstance, deps: CommerceDeps)
         explorerUrl: result.explorerUrl,
         feeSats: result.feeSats,
         prepared: undefined,
+        reservationExpiresAt: undefined,
       });
       return deps.envelope(request.id, updated, { simulation: false, executed: true });
     } catch (error) {
+      // Keep the reservation: a submit failure may be ambiguous (the transfer
+      // could have committed), so the input stays held until expiry or a
+      // successful retry marks it spent.
       const message = error instanceof Error ? error.message : String(error);
       return reply.code(409).send(deps.envelope(request.id, payout, { error: message, simulation: false, executed: false }));
     }

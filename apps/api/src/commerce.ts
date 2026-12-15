@@ -5,6 +5,7 @@ import type { StoreCurrency } from "@satsloom/domain";
 import type { PreparedTransfer } from "./payout-prepare.ts";
 import type { BtcPrices } from "./rates.ts";
 import { satsloomDataDir } from "./data-dir.ts";
+import { scheduleDurableSync } from "./durable-sync.ts";
 
 /**
  * Store settings, API keys, payment links, and merchant payout history.
@@ -55,7 +56,22 @@ export type PaymentLink = {
   createdAt: string;
 };
 
-export type MerchantPayoutStatus = "sent" | "not-sent" | "failed" | "awaiting-signature";
+export type MerchantPayoutStatus = "sent" | "not-sent" | "failed" | "awaiting-signature" | "cancelled" | "expired";
+
+/** How long a prepared withdrawal holds its input while awaiting a signature. */
+export const PAYOUT_RESERVATION_TTL_MS = 30 * 60_000;
+/** How long the input is held while the unsigned transfer is being built. */
+export const PAYOUT_PREPARE_TTL_MS = 5 * 60_000;
+
+export type VtxoReservation = {
+  vtxoId: string;
+  /** Opaque owner token; only the holder may release or bind the reservation. */
+  token: string;
+  purpose: "prepare" | "awaiting-signature" | "server-transfer";
+  payoutId?: string;
+  createdAt: string;
+  expiresAt: string;
+};
 
 export type MerchantPayout = {
   id: string;
@@ -71,6 +87,8 @@ export type MerchantPayout = {
   feeSats?: string;
   /** Unsigned transfer, present until the merchant signs it. No private key. */
   prepared?: PreparedTransfer;
+  /** When the input reservation lapses; after this the VTXO may be reused. */
+  reservationExpiresAt?: string;
   createdAt: string;
 };
 
@@ -89,13 +107,15 @@ type CommerceState = {
   /** Change outputs from a real withdrawal, spendable on the next one. */
   credits: SpendableCredit[];
   spentVtxos: string[];
+  /** Inputs held by an in-flight withdrawal; persisted so a restart keeps the hold. */
+  vtxoReservations: VtxoReservation[];
   lastPrices?: BtcPrices;
 };
 
 const DEFAULT_SETTINGS: StoreSettings = { currency: "sats", sandbox: false };
 
 function emptyState(): CommerceState {
-  return { settings: { ...DEFAULT_SETTINGS }, keys: [], links: [], payouts: [], credits: [], spentVtxos: [] };
+  return { settings: { ...DEFAULT_SETTINGS }, keys: [], links: [], payouts: [], credits: [], spentVtxos: [], vtxoReservations: [] };
 }
 
 let state: CommerceState = emptyState();
@@ -117,6 +137,7 @@ function persist(): void {
     writeFileSync(tmp, `${JSON.stringify(state, null, 2)}\n`, "utf8");
     chmodSync(tmp, 0o600);
     renameSync(tmp, file);
+    scheduleDurableSync();
   } catch (error) {
     console.error("[commerce] failed to persist store settings:", error instanceof Error ? error.message : String(error));
   }
@@ -138,6 +159,10 @@ export function loadCommerce(): void {
       payouts: Array.isArray(parsed.payouts) ? parsed.payouts : [],
       credits: Array.isArray(parsed.credits) ? parsed.credits : [],
       spentVtxos: Array.isArray(parsed.spentVtxos) ? parsed.spentVtxos : [],
+      vtxoReservations: Array.isArray(parsed.vtxoReservations)
+        ? parsed.vtxoReservations.filter((row): row is VtxoReservation =>
+            Boolean(row) && typeof row.vtxoId === "string" && typeof row.token === "string" && typeof row.expiresAt === "string")
+        : [],
       lastPrices: parsed.lastPrices,
     };
   } catch (error) {
@@ -279,6 +304,7 @@ export function disablePaymentLink(id: string): PaymentLink | null {
 }
 
 export function listMerchantPayouts(): MerchantPayout[] {
+  sweepExpiredPayoutReservations();
   return [...state.payouts].reverse();
 }
 
@@ -290,6 +316,7 @@ export function addMerchantPayout(payout: MerchantPayout): MerchantPayout {
 }
 
 export function getMerchantPayout(id: string): MerchantPayout | null {
+  sweepExpiredPayoutReservations();
   return state.payouts.find((payout) => payout.id === id) ?? null;
 }
 
@@ -301,12 +328,105 @@ export function updateMerchantPayout(id: string, patch: Partial<MerchantPayout>)
   return payout;
 }
 
-/** VTXOs reserved by a withdrawal that is waiting for the merchant's signature. */
-export function reservedVtxoIds(): Set<string> {
-  const ids = state.payouts
-    .filter((payout) => payout.status === "awaiting-signature" && payout.prepared?.inputVtxoId)
-    .map((payout) => payout.prepared!.inputVtxoId);
-  return new Set(ids);
+function payoutReservationExpiry(payout: MerchantPayout): number {
+  const explicit = payout.reservationExpiresAt ? Date.parse(payout.reservationExpiresAt) : NaN;
+  if (Number.isFinite(explicit)) return explicit;
+  // Records written before reservations existed: bound the hold from creation.
+  const created = Date.parse(payout.createdAt);
+  return Number.isFinite(created) ? created + PAYOUT_RESERVATION_TTL_MS : 0;
+}
+
+/**
+ * Drop lapsed reservations and expire withdrawals whose signature window has
+ * closed. An expired withdrawal can no longer be submitted through this API;
+ * its input returns to the spendable pool. Returns true when state changed.
+ */
+export function sweepExpiredPayoutReservations(now = Date.now()): boolean {
+  let changed = false;
+  const before = state.vtxoReservations.length;
+  state.vtxoReservations = state.vtxoReservations.filter((row) => Date.parse(row.expiresAt) > now);
+  if (state.vtxoReservations.length !== before) changed = true;
+  const expiredPayoutIds = new Set<string>();
+  for (const payout of state.payouts) {
+    if (payout.status === "awaiting-signature" && payoutReservationExpiry(payout) <= now) {
+      payout.status = "expired";
+      payout.executed = false;
+      payout.note = "This withdrawal expired before it was signed. Nothing was broadcast; start a new withdrawal.";
+      payout.prepared = undefined;
+      expiredPayoutIds.add(payout.id);
+      changed = true;
+    }
+  }
+  if (expiredPayoutIds.size > 0) {
+    state.vtxoReservations = state.vtxoReservations.filter((row) => !row.payoutId || !expiredPayoutIds.has(row.payoutId));
+  }
+  if (changed) persist();
+  return changed;
+}
+
+/** VTXOs held by an in-flight withdrawal (preparing, awaiting signature, or sending). */
+export function reservedVtxoIds(now = Date.now()): Set<string> {
+  sweepExpiredPayoutReservations(now);
+  const ids = new Set<string>();
+  for (const row of state.vtxoReservations) ids.add(row.vtxoId);
+  for (const payout of state.payouts) {
+    if (payout.status === "awaiting-signature" && payout.prepared?.inputVtxoId) ids.add(payout.prepared.inputVtxoId);
+  }
+  return ids;
+}
+
+/**
+ * Reserve one VTXO input synchronously, before any await. The check and the
+ * insert happen in the same synchronous run, so two concurrent preparations
+ * cannot both hold the same input. The reservation is persisted (and mirrored
+ * to Postgres by durable-sync), so it survives a restart until it expires.
+ * Returns the owner token, or null when the input is spent or already held.
+ */
+export function reserveVtxo(
+  vtxoId: string,
+  purpose: VtxoReservation["purpose"],
+  ttlMs: number,
+  now = Date.now(),
+): string | null {
+  if (state.spentVtxos.includes(vtxoId)) return null;
+  if (reservedVtxoIds(now).has(vtxoId)) return null;
+  const token = randomBytes(16).toString("hex");
+  state.vtxoReservations.push({
+    vtxoId,
+    token,
+    purpose,
+    createdAt: new Date(now).toISOString(),
+    expiresAt: new Date(now + ttlMs).toISOString(),
+  });
+  persist();
+  return token;
+}
+
+/** Bind a prepare-stage reservation to its payout and extend it to the signature window. */
+export function bindVtxoReservation(token: string, payoutId: string, ttlMs = PAYOUT_RESERVATION_TTL_MS, now = Date.now()): string | null {
+  const row = state.vtxoReservations.find((item) => item.token === token);
+  if (!row) return null;
+  row.purpose = "awaiting-signature";
+  row.payoutId = payoutId;
+  row.expiresAt = new Date(now + ttlMs).toISOString();
+  persist();
+  return row.expiresAt;
+}
+
+/** Release a reservation by owner token, or every reservation bound to a payout. */
+export function releaseVtxoReservation(tokenOrPayoutId: string): boolean {
+  const before = state.vtxoReservations.length;
+  state.vtxoReservations = state.vtxoReservations.filter(
+    (row) => row.token !== tokenOrPayoutId && row.payoutId !== tokenOrPayoutId,
+  );
+  if (state.vtxoReservations.length === before) return false;
+  persist();
+  return true;
+}
+
+export function listVtxoReservations(): VtxoReservation[] {
+  sweepExpiredPayoutReservations();
+  return [...state.vtxoReservations];
 }
 
 export function spentVtxoIds(): Set<string> {

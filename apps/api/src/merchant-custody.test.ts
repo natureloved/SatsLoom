@@ -5,7 +5,7 @@ import { randomBytes } from "node:crypto";
 import * as ecc from "@bitcoinerlab/secp256k1";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { app } from "./server.js";
-import { resetCommerce } from "./commerce.ts";
+import { addExtraCredit, resetCommerce } from "./commerce.ts";
 import {
   clearMerchantVault,
   connectMerchantPublicKey,
@@ -160,6 +160,7 @@ describe("client-signed payout", () => {
       valueSats: 5000n,
       vtxoId: randomBytes(32).toString("hex"),
     };
+    addExtraCredit({ vtxoId: funding.vtxoId, fundingTxid: funding.txid, fundingVout: funding.vout, amountSats: funding.valueSats.toString() });
     setTransferPreparer(async () => buildUnsignedTransfer({
       merchantXOnlyKey: device.xOnlyKey,
       destinationXOnly: destination.xOnlyKey,
