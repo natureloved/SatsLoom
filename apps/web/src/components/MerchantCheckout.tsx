@@ -1,9 +1,9 @@
 import React, { useEffect, useRef, useState } from "react";
-import QRCode from "qrcode";
 import { apiBase, apiFetch, parseCheckoutHash } from "../lib/api";
 import { formatFiat, formatSats, paymentLabel } from "../lib/payment-label";
 import { TEST_PAYMENT_NOTE } from "../lib/mode-copy";
 import { Logo } from "./Logo";
+import { QrCard } from "./QrCard";
 import { CountdownRing, SettledKnot } from "./motifs";
 import {
   buildDepositRecipients,
@@ -137,15 +137,6 @@ export function MerchantCheckout() {
     return () => window.clearInterval(id);
   }, [invoice?.merchantStatus, invoice?.redirectUrl]);
 
-  useEffect(() => {
-    const canvas = document.getElementById("pay-qr") as HTMLCanvasElement | null;
-    if (!canvas || !invoice) return;
-    const payload = address
-      ? `bitcoin:${address}?amount=${btcAmount(invoice.amountSats)}`
-      : `${window.location.origin}/#checkout/${invoice.id}`;
-    QRCode.toCanvas(canvas, payload, { width: 220, margin: 1, color: { dark: "#16121C", light: "#FFFFFF" } }).catch(() => {});
-  }, [address, invoice?.id, invoice?.amountSats]);
-
   const pay = async () => {
     if (!invoice) return;
     setBusy(true);
@@ -234,7 +225,20 @@ export function MerchantCheckout() {
   if (remaining > spanRef.current) spanRef.current = remaining;
   const pendingSeen = useRef(false);
   if (invoice && !done) pendingSeen.current = true;
-  const clockLabel = remaining > 0 ? `${clock} remaining` : "Expired";
+  const clockLabel = remaining > 0 ? `Expires in ${clock}` : "Expired";
+  const qrPayload = invoice
+    ? address
+      ? `bitcoin:${address}?amount=${btcAmount(invoice.amountSats)}`
+      : `${typeof window !== "undefined" ? window.location.origin : ""}/#checkout/${invoice.id}`
+    : "";
+  const statusChips = (
+    <>
+      <span className="qr-chip">{label}</span>
+      <span className="qr-chip">
+        <CountdownRing remaining={remaining} total={Math.max(spanRef.current, remaining, 1)} label={clockLabel} />
+      </span>
+    </>
+  );
 
   return (
     <div className="loom co-page">
@@ -246,7 +250,9 @@ export function MerchantCheckout() {
               <Logo size={28} />
               <p className="co-store">{invoice.storeName || "SatsLoom"}</p>
             </div>
-            {invoice.sandbox && <p className="co-test">{TEST_PAYMENT_NOTE}</p>}
+            {invoice.sandbox
+              ? <p className="co-test">{TEST_PAYMENT_NOTE}</p>
+              : !done && <p className="co-live-pill"><i aria-hidden="true" />Live · Tachi signet</p>}
             {invoice.pricing && invoice.pricing.currency !== "sats" && (
               <p className="co-amount">{formatFiat(invoice.pricing.currency, invoice.pricing.amount)}</p>
             )}
@@ -257,10 +263,6 @@ export function MerchantCheckout() {
               <p className="co-memo">{invoice.pricing.fallback ? (invoice.pricing.note || "Price feed was down. This stand-in rate is locked.") : "Rate locked for this payment."}</p>
             )}
             {invoice.memo && <p className="co-memo">{invoice.memo}</p>}
-            <p className="co-status-line">
-              <span className={`pay-label pay-${(invoice.merchantStatus || "new").toLowerCase()}`}>{label}</span>
-              {!done && <CountdownRing remaining={remaining} total={Math.max(spanRef.current, remaining, 1)} label={clockLabel} />}
-            </p>
             {done ? (
               <section className={pendingSeen.current ? "co-receipt is-on" : "co-receipt"}>
                 <SettledKnot />
@@ -269,12 +271,30 @@ export function MerchantCheckout() {
               </section>
             ) : invoice.sandbox ? (
               <>
-                <div className="qr-loom"><canvas id="pay-qr" aria-label="Payment QR" /></div>
+                <QrCard
+                  payload={qrPayload}
+                  label="Payment QR"
+                  canvasId="pay-qr"
+                  caption="Scan to pay"
+                  copyValue={address || undefined}
+                  copyLabel="Copy payment address"
+                >
+                  {statusChips}
+                </QrCard>
                 <button type="button" className="co-primary" disabled={busy} onClick={testPay}>{busy ? "Marking…" : "Mark as paid (test)"}</button>
               </>
             ) : (
               <>
-                <div className="qr-loom"><canvas id="pay-qr" aria-label="Payment QR" /></div>
+                <QrCard
+                  payload={qrPayload}
+                  label="Payment QR"
+                  canvasId="pay-qr"
+                  caption="Scan to pay"
+                  copyValue={address || undefined}
+                  copyLabel="Copy payment address"
+                >
+                  {statusChips}
+                </QrCard>
                 {custody === "server" && (
                   <div className="co-choice">
                     <button type="button" className="co-primary" disabled={busy} onClick={pay}>{busy ? "Paying…" : "Pay from my wallet"}</button>

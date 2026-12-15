@@ -121,8 +121,6 @@ html[data-theme="dark"] .loom textarea {
 
 .num,
 .stat-lead strong,
-.co-amount,
-.pos-amount,
 .mc-stats {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -829,6 +827,18 @@ html[data-theme="dark"] .loom-main a {
   margin: 8px 0 18px;
 }
 
+/* Console issued link: the QR card centres and grows to hero size; the
+   full link stays readable in the copy row instead of truncating. */
+.mc-issued .qr-card {
+  justify-self: center;
+}
+
+.mc-issued .qr-copy-row code {
+  white-space: normal;
+  word-break: break-all;
+  text-align: left;
+}
+
 #issue-qr,
 #pay-qr,
 #pos-qr {
@@ -1196,10 +1206,12 @@ label.mc-check,
 
 .co-amount {
   margin: 0;
-  font-size: clamp(3.2rem, 12vw, 4.4rem);
-  font-weight: 700;
-  letter-spacing: -0.045em;
-  line-height: 0.92;
+  font-family: "Fraunces", Georgia, serif;
+  font-size: clamp(2.7rem, 12vw, 3.6rem);
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1;
+  font-variant-numeric: tabular-nums lining-nums;
 }
 
 .co-amount span,
@@ -1227,9 +1239,20 @@ label.mc-check,
 }
 
 .co-test {
-  color: var(--orange-ink);
+  color: #935000;
+  background: #FDF3E2;
+  border: 1px solid #F3D9AE;
+  border-radius: 999px;
+  padding: 5px 14px;
   font-weight: 600;
-  font-size: 0.95rem;
+  font-size: 0.82rem;
+  text-align: center;
+}
+
+html[data-theme="dark"] .co-test {
+  background: #3D2C16;
+  border-color: #6B4A1E;
+  color: #FFD7A8;
 }
 
 .co-status-line {
@@ -1263,13 +1286,180 @@ label.mc-check,
   transition: stroke-dashoffset 300ms linear;
 }
 
+/* QR Option A — woven-frame hero (15 Dec 2026). The woven pattern is a
+   ~12px frame only, sized to the QR (fit-content, centred) instead of
+   stretching across the container behind empty space. The QR sits on a
+   plain white tile with a full quiet zone; the pattern never runs behind
+   the modules. The One-bead mark straddles the top edge of the frame. */
+.qr-card {
+  width: min(420px, 100%);
+  min-width: 0;
+  margin-inline: auto;
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+  text-align: center;
+}
+
 .qr-loom {
+  position: relative;
+  width: min(312px, 100%);
+  margin: 10px auto 0;
   padding: 12px;
-  border-radius: 18px;
+  border-radius: 24px;
   background:
-    repeating-linear-gradient(90deg, #2B1F6B 0 2px, transparent 2px 7px),
+    repeating-linear-gradient(90deg, #B9531F 0 2px, transparent 2px 7px),
     repeating-linear-gradient(#F7931A 0 2px, transparent 2px 8px),
-    #F4EFE6;
+    #FDF3E2;
+}
+
+.qr-tile {
+  background: #FFFFFF;
+  border-radius: 14px;
+  padding: 6px;
+}
+
+.qr-tile canvas {
+  display: block;
+  /* The qrcode lib pins an inline 576px size for retina sharpness; the
+     tile decides the displayed size so the frame never overflows. */
+  width: 100% !important;
+  height: auto !important;
+  border-radius: 8px;
+  background: #FFFFFF;
+}
+
+.qr-bead {
+  position: absolute;
+  top: -22px;
+  left: 50%;
+  transform: translateX(-50%);
+  filter: drop-shadow(0 2px 4px rgba(80, 50, 20, 0.25));
+  pointer-events: none;
+}
+
+.qr-caption {
+  margin: 2px 0 0;
+  font-weight: 600;
+}
+
+.qr-copy-row {
+  width: 100%;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 10px 12px;
+}
+
+.qr-copy-row code {
+  font-family: "DM Mono", ui-monospace, monospace;
+  font-size: 0.8rem;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.qr-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  border: 1.5px solid var(--indigo);
+  color: var(--indigo);
+  background: transparent;
+  border-radius: 999px;
+  padding: 6px 13px;
+  font: 600 0.85rem/1.2 "DM Sans", system-ui, sans-serif;
+  cursor: pointer;
+}
+
+.qr-copy:hover {
+  background: rgba(185, 83, 31, 0.08);
+}
+
+.qr-meta {
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.qr-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.8rem;
+  color: var(--ink-soft);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 4px 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.qr-chip b,
+.qr-chip strong {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.qr-chip .co-clock {
+  gap: 6px;
+  font-weight: 600;
+  color: var(--ink-soft);
+}
+
+.qr-chip .co-clock svg {
+  width: 18px;
+  height: 18px;
+}
+
+/* Live pill on checkout: amber dot = live money, nothing else amber. */
+.co-live-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 12px;
+  border: 1px solid #F3D9AE;
+  background: #FDF3E2;
+  color: #935000;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  margin: 0;
+}
+
+.co-live-pill i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #F7931A;
+  display: block;
+  flex: none;
+}
+
+html[data-theme="dark"] .co-live-pill {
+  background: #3D2C16;
+  border-color: #6B4A1E;
+  color: #FFD7A8;
+}
+
+html[data-theme="dark"] .qr-copy-row {
+  background: #241C12;
+}
+
+html[data-theme="dark"] .qr-copy {
+  border-color: #E07840;
+}
+
+html[data-theme="dark"] .qr-copy:hover {
+  background: rgba(224, 120, 64, 0.12);
 }
 
 .co-choice {
@@ -1388,10 +1578,13 @@ html[data-theme="dark"] .knot-tail { stroke: #F6F1E7; }
 .pos-amount {
   margin: 12px 0 0;
   text-align: center;
-  font-size: clamp(3rem, 12vw, 4.6rem);
-  font-weight: 700;
-  letter-spacing: -0.045em;
-  line-height: 0.95;
+  font-family: "Fraunces", Georgia, serif;
+  font-size: clamp(2.6rem, 11vw, 3.8rem);
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.05;
+  font-variant-numeric: tabular-nums lining-nums;
+  overflow-wrap: anywhere;
 }
 
 .pos-main {
@@ -1791,13 +1984,13 @@ html[data-theme="light"] .qr-loom {
   background:
     repeating-linear-gradient(90deg, #B9531F 0 2px, transparent 2px 7px),
     repeating-linear-gradient(#F7931A 0 2px, transparent 2px 8px),
-    #FFFFFF;
+    #FDF3E2;
 }
 html[data-theme="dark"] .qr-loom {
   background:
     repeating-linear-gradient(90deg, #E07840 0 2px, transparent 2px 7px),
     repeating-linear-gradient(#F7931A 0 2px, transparent 2px 8px),
-    #FFFFFF;
+    #2E2113;
 }
 html[data-theme="light"] .co-secondary:hover { border-color: #B9531F; }
 html[data-theme="light"] .knot-a,

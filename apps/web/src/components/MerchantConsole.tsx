@@ -1,11 +1,11 @@
 import React, { useEffect, useRef, useState } from "react";
-import QRCode from "qrcode";
 import { apiFetch, isHeaderSafeCredential, operatorHeaders, operatorToken, setOperatorToken } from "../lib/api";
 import { formatFiat, formatSats, paymentLabel } from "../lib/payment-label";
 import { friendlyActionError } from "../lib/action-error";
 import { LIVE_MODE_BANNER, TEST_MODE_BANNER, TEST_MODE_SETTING_HELP } from "../lib/mode-copy";
 import type { ConsoleSection } from "../lib/routes";
 import { Logo } from "./Logo";
+import { QrCard } from "./QrCard";
 import { EmptyNote, WeaveMeter } from "./motifs";
 import { DeveloperScreen, PaymentLinksScreen, PayoutsScreen } from "./store-screens";
 import { VaultSettings } from "./VaultSettings";
@@ -168,12 +168,6 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
     }, 150);
     return () => window.clearTimeout(handle);
   }, [section, status, query]);
-
-  useEffect(() => {
-    const canvas = document.getElementById("issue-qr") as HTMLCanvasElement | null;
-    if (!canvas || !issuedLink) return;
-    QRCode.toCanvas(canvas, issuedLink, { width: 160, margin: 1, color: { dark: "#16121C", light: "#FFFFFF" } }).catch(() => {});
-  }, [issuedLink]);
 
   const openDetail = async (id: string) => {
     setError("");
@@ -386,9 +380,15 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
               {issuedLink && (
                 <div className="mc-issued">
                   <p>Checkout link</p>
-                  <code>{issuedLink}</code>
-                  <button type="button" onClick={() => navigator.clipboard.writeText(issuedLink)}>Copy</button>
-                  <div className="qr-loom"><canvas id="issue-qr" aria-label="Checkout QR" /></div>
+                  <QrCard
+                    payload={issuedLink}
+                    label="Checkout QR"
+                    canvasId="issue-qr"
+                    caption="Customer scans to pay"
+                    copyValue={issuedLink}
+                    copyDisplay={issuedLink}
+                    copyLabel="Copy checkout link"
+                  />
                 </div>
               )}
               <div className="mc-filters">

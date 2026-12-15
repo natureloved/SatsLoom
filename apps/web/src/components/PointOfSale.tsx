@@ -1,9 +1,9 @@
 import React, { useEffect, useState } from "react";
-import QRCode from "qrcode";
 import { apiFetch, operatorHeaders } from "../lib/api";
 import { formatFiat, formatSats } from "../lib/payment-label";
 import { LIVE_MODE_BANNER, TEST_MODE_BANNER } from "../lib/mode-copy";
 import { Logo } from "./Logo";
+import { QrCard } from "./QrCard";
 import { ThemeToggle, useTheme } from "./ThemeProvider";
 
 type Settings = { currency?: "sats" | "USD" | "NGN"; sandbox?: boolean; name?: string };
@@ -25,12 +25,6 @@ export function PointOfSale() {
   useEffect(() => {
     apiFetch<Settings>("/api/merchant").then((body) => setSettings(body.data)).catch(() => {});
   }, []);
-
-  useEffect(() => {
-    const canvas = document.getElementById("pos-qr") as HTMLCanvasElement | null;
-    if (!canvas || !link) return;
-    QRCode.toCanvas(canvas, link, { width: 260, margin: 1, color: { dark: "#16121C", light: "#FFFFFF" } }).catch(() => {});
-  }, [link]);
 
   const amountText = () => {
     if (!digits) return fiat ? "0.00" : "0";
@@ -104,8 +98,14 @@ export function PointOfSale() {
           <section className="pos-result">
             <p className="pos-amount">{charged}</p>
             {note && <p className="mc-muted">{note}</p>}
-            <div className="qr-loom"><canvas id="pos-qr" aria-label="Checkout QR" /></div>
-            <p className="mc-muted">Customer scans to pay.</p>
+            <QrCard
+              payload={link}
+              label="Checkout QR"
+              canvasId="pos-qr"
+              caption="Customer scans to pay"
+              copyValue={link}
+              copyLabel="Copy checkout link"
+            />
             <button type="button" className="mc-primary" onClick={reset}>New sale</button>
           </section>
         ) : (
