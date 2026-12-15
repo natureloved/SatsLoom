@@ -34,6 +34,7 @@ import { webhookSignature } from "./webhook-sign.ts";
 import { databaseUrl, flushDurableSync, hydrateDurableFiles, pingDurableSync } from "./durable-sync.ts";
 import { PersistentStore, type IdempotencyRecord, type WebhookLog, type WebhookOutboxEntry } from "./storage.ts";
 import { IdempotencyReservations, type IdempotentOutcome } from "./idempotency.ts";
+import { buildInvoiceCsv } from "./invoice-csv.ts";
 import { reconcileLightningRequests, restoreLightningRequests, serializeLightningRequest } from "./lightning-requests.ts";
 import { WebhookOutbox } from "./webhook-outbox.ts";
 import { executeTachiInstantRefund, PAY_VAULT_REFUND_REASON } from "./tachi-refund.ts";
@@ -1882,6 +1883,75 @@ app.get("/api/invoices", async (request: any, reply) => {
     .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
     .slice(0, limit);
   return envelope(request.id, { invoices: rows, count: rows.length });
+});
+
+/**
+ * Merchant reporting export: one CSV row per invoice with payment
+ * references joined in. Operator token or a store key with
+ * invoices:read (the production gate enforces both; this route is not
+ * public). Filters mirror the list: books, status, q, plus from/to
+ * ISO dates on createdAt. No checkout token or hash ever rides it.
+ */
+app.get("/api/invoices/export.csv", async (request: any, reply) => {
+  const keyCheck = checkStoreKey(bearerToken(request), "GET", "/api/invoices/export.csv", false);
+  if (keyCheck.state === "deny") return reply.code(keyCheck.status).send(envelope(request.id, null, { error: keyCheck.error }));
+  const query = request.query ?? {};
+  const books = query.books === "all" || query.books === "test" || query.books === "live"
+    ? query.books
+    : (getStoreSettings().sandbox ? "test" : "live");
+  const statusFilter = typeof query.status === "string" && query.status.trim() ? query.status.trim().toLowerCase() : "";
+  const q = typeof query.q === "string" ? query.q.trim().toLowerCase() : "";
+  const fromMs = typeof query.from === "string" && query.from ? Date.parse(query.from) : null;
+  const toMs = typeof query.to === "string" && query.to ? Date.parse(query.to) : null;
+  if ((query.from && !Number.isFinite(fromMs)) || (query.to && !Number.isFinite(toMs))) {
+    return reply.code(400).send(envelope(request.id, null, { error: "from and to must be ISO dates" }));
+  }
+  const seen = new Set<string>();
+  const rows = [...aggregates.values()]
+    .filter((aggregate) => {
+      if (seen.has(aggregate.invoice.id)) return false;
+      seen.add(aggregate.invoice.id);
+      return true;
+    })
+    .map((aggregate) => ({ aggregate, view: invoiceView(aggregate, true) }))
+    .filter(({ view }) => books === "all" || (books === "test" ? view.sandbox === true : view.sandbox !== true))
+    .filter(({ view }) => !statusFilter || String(view.merchantStatus).toLowerCase() === statusFilter)
+    .filter(({ view }) => {
+      if (!q) return true;
+      const haystack = [view.id, view.orderId, view.memo, view.buyerEmail, view.merchantStatus].filter(Boolean).join(" ").toLowerCase();
+      return haystack.includes(q);
+    })
+    .filter(({ view }) => {
+      const createdMs = Date.parse(view.createdAt);
+      if (fromMs != null && createdMs < fromMs) return false;
+      if (toMs != null && createdMs > toMs) return false;
+      return true;
+    })
+    .sort((a, b) => Date.parse(a.view.createdAt) - Date.parse(b.view.createdAt))
+    .map(({ view }) => {
+      const payments = view.payments ?? [];
+      return {
+        id: view.id,
+        createdAt: view.createdAt,
+        expiresAt: view.expiresAt,
+        status: String(view.merchantStatus),
+        sandbox: view.sandbox === true,
+        amountSats: String(view.amountSats),
+        amountReceivedSats: String(view.amountReceivedSats ?? "0"),
+        currency: view.pricing?.currency,
+        fiatAmount: view.pricing?.amount,
+        memo: view.memo,
+        orderId: view.orderId,
+        buyerEmail: view.buyerEmail,
+        paymentRails: [...new Set(payments.map((payment) => payment.rail))].join("; "),
+        paymentReferences: payments.map((payment) => payment.txid).filter(Boolean).join("; "),
+        explorerUrls: payments.map((payment) => payment.explorerUrl).filter(Boolean).join("; "),
+      };
+    });
+  return reply
+    .header("content-type", "text/csv; charset=utf-8")
+    .header("content-disposition", 'attachment; filename="satsloom-invoices.csv"')
+    .send(buildInvoiceCsv(rows));
 });
 
 app.get("/api/invoices/:id", async (request: any, reply) => {

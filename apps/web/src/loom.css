@@ -3083,3 +3083,54 @@ html[data-theme="dark"] .entry-card.is-chosen .entry-card-state { color: var(--i
   .entry-card { transition: none; }
   .entry-card:hover { transform: none; }
 }
+
+/* POS live status (should-fix tranche 1): waiting pulse, Paid flip. */
+.pos-waiting {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-weight: 600;
+  color: var(--ink-soft);
+}
+.pos-waiting-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--orange);
+  animation: pos-waiting-pulse 1.6s ease-in-out infinite;
+}
+@keyframes pos-waiting-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.8); }
+}
+.pos-paid-mark {
+  display: inline-grid;
+  place-items: center;
+  width: 72px;
+  height: 72px;
+  border-radius: 50%;
+  background: var(--sage);
+  color: #FFFFFF;
+}
+.pos-paid-title {
+  margin: 0;
+  font-family: Fraunces, Georgia, serif;
+  font-size: 2.2rem;
+  line-height: 1.05;
+}
+.pos-paid .pos-paid-title { color: var(--sage); }
+.mc-field-hint {
+  display: block;
+  margin-top: 4px;
+  font-size: 0.85rem;
+  font-weight: 400;
+  color: var(--ink-soft);
+}
+@media (prefers-reduced-motion: reduce) {
+  .pos-waiting-dot { animation: none; }
+}
+.mc-panel-head { flex-wrap: wrap; }
+.mc-panel-head .mc-links { gap: 8px; }
+.mc-panel-head .mc-links .mc-primary,
+.mc-panel-head .mc-links .mc-secondary { white-space: nowrap; }

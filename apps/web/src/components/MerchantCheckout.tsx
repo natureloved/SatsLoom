@@ -375,6 +375,11 @@ export function MerchantCheckout() {
                 />
                 <h2 className="co-rise" style={riseStyle(0)}>{label}</h2>
                 {renderAmountBlock(true)}
+                {invoice.merchantStatus === "Settled" && (
+                  <p className="co-return-note co-rise" style={riseStyle(220)}>
+                    This page is your receipt — screenshot or bookmark it. No email receipt is sent.
+                  </p>
+                )}
                 {invoice.redirectUrl && (
                   <>
                     {redirectLeft !== null && (

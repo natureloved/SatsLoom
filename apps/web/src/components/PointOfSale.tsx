@@ -8,6 +8,10 @@ import { ThemeToggle, useTheme } from "./ThemeProvider";
 
 type Settings = { currency?: "sats" | "USD" | "NGN"; sandbox?: boolean; name?: string };
 
+type PosInvoiceStatus = "New" | "Processing" | "Settled" | "Expired" | "Refunded" | "Invalid";
+
+const TERMINAL: ReadonlySet<string> = new Set(["Settled", "Expired", "Refunded", "Invalid"]);
+
 const KEYS = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "00", "0"] as const;
 
 export function PointOfSale() {
@@ -20,11 +24,44 @@ export function PointOfSale() {
   const [charged, setCharged] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [invoiceId, setInvoiceId] = useState("");
+  const [checkoutToken, setCheckoutToken] = useState("");
+  const [invoiceStatus, setInvoiceStatus] = useState<PosInvoiceStatus | "">("");
   const fiat = settings.currency === "USD" || settings.currency === "NGN";
 
   useEffect(() => {
     apiFetch<Settings>("/api/merchant").then((body) => setSettings(body.data)).catch(() => {});
   }, []);
+
+  // The till must flip to Paid by itself when the customer settles —
+  // the merchant should never have to ask "did it go through?" or
+  // refresh. Poll the invoice with its checkout token in the
+  // Authorization header (never the URL) until a terminal status.
+  useEffect(() => {
+    if (!invoiceId || TERMINAL.has(invoiceStatus)) return;
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const headers: Record<string, string> = checkoutToken
+          ? { authorization: `Checkout ${checkoutToken}` }
+          : operatorHeaders();
+        const body = await apiFetch<{ merchantStatus?: PosInvoiceStatus }>(
+          `/api/invoices/${invoiceId}`,
+          { headers, timeoutMs: 15_000 },
+        );
+        if (!cancelled && body.data.merchantStatus) setInvoiceStatus(body.data.merchantStatus);
+      } catch {
+        // A missed poll (waking host, dropped connection) is not a
+        // failed sale; the next tick retries and the QR stays up.
+      }
+    };
+    void poll();
+    const timer = window.setInterval(poll, 2_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [invoiceId, checkoutToken, invoiceStatus]);
 
   const amountText = () => {
     if (!digits) return fiat ? "0.00" : "0";
@@ -50,7 +87,7 @@ export function PointOfSale() {
     setBusy(true);
     setError("");
     try {
-      const body = await apiFetch<{ checkoutUrl?: string; amountSats: string; pricing?: { currency: string; amount: string } }>("/api/invoices", {
+      const body = await apiFetch<{ id?: string; checkoutToken?: string; merchantStatus?: PosInvoiceStatus; checkoutUrl?: string; amountSats: string; pricing?: { currency: string; amount: string } }>("/api/invoices", {
         method: "POST",
         headers: { ...operatorHeaders(), "idempotency-key": `pos-${crypto.randomUUID()}` },
         body: JSON.stringify(fiat
@@ -59,6 +96,9 @@ export function PointOfSale() {
       });
       const href = body.data.checkoutUrl ? `${window.location.origin}/${body.data.checkoutUrl.replace(/^\//, "")}` : "";
       setLink(href);
+      setInvoiceId(body.data.id ?? "");
+      setCheckoutToken(body.data.checkoutToken ?? "");
+      setInvoiceStatus(body.data.merchantStatus ?? "New");
       setCharged(body.data.pricing && body.data.pricing.currency !== "sats"
         ? `${formatFiat(body.data.pricing.currency, body.data.pricing.amount)} · ${formatSats(body.data.amountSats)} sats`
         : `${formatSats(body.data.amountSats)} sats`);
@@ -75,6 +115,9 @@ export function PointOfSale() {
     setLink("");
     setCharged("");
     setError("");
+    setInvoiceId("");
+    setCheckoutToken("");
+    setInvoiceStatus("");
   };
 
   const display = fiat
@@ -94,10 +137,38 @@ export function PointOfSale() {
       {settings.sandbox === true && <p className="mc-banner pos-banner">{TEST_MODE_BANNER}</p>}
       {settings.sandbox === false && <p className="mc-banner mc-banner-live pos-banner">{LIVE_MODE_BANNER}</p>}
       <main className="pos-main">
-        {link ? (
+        {link && invoiceStatus === "Settled" ? (
+          <section className="pos-result pos-paid" aria-live="polite">
+            <span className="pos-paid-mark" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="34" height="34">
+                <path d="M4 12.5l5.2 5L20 6.5" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+            </span>
+            <h2 className="pos-paid-title">Paid</h2>
+            <p className="pos-amount">{charged}</p>
+            {note && <p className="mc-muted">{note}</p>}
+            <p className="mc-muted">{settings.sandbox ? "Test payment marked paid. Nothing settled on Tachi signet." : "Settled on Tachi signet."} The customer receipt is on their checkout page.</p>
+            <button type="button" className="mc-primary" onClick={reset}>New sale</button>
+          </section>
+        ) : link && (invoiceStatus === "Expired" || invoiceStatus === "Invalid" || invoiceStatus === "Refunded") ? (
+          <section className="pos-result" aria-live="polite">
+            <h2 className="pos-paid-title">{invoiceStatus === "Refunded" ? "Refunded" : "Expired"}</h2>
+            <p className="pos-amount">{charged}</p>
+            <p className="mc-muted">
+              {invoiceStatus === "Refunded"
+                ? "This sale was refunded. Start a new sale to charge again."
+                : "This checkout can no longer be paid. Start a new sale for a fresh QR."}
+            </p>
+            <button type="button" className="mc-primary" onClick={reset}>New sale</button>
+          </section>
+        ) : link ? (
           <section className="pos-result">
             <p className="pos-amount">{charged}</p>
             {note && <p className="mc-muted">{note}</p>}
+            <p className="pos-waiting" aria-live="polite">
+              <span className="pos-waiting-dot" aria-hidden="true" />
+              {invoiceStatus === "Processing" ? "Payment processing…" : "Waiting for payment…"}
+            </p>
             <QrCard
               payload={link}
               label="Checkout QR"

@@ -7,8 +7,8 @@ Set `SATSLOOM_STORE_NAME="Acme Coffee"` before starting the API.
 ## 0. Open the store (20 seconds)
 
 1. `npm ci`, then `npm run dev`.
-2. Open `http://localhost:5174`. The page is one headline, **Open the demo store**, and **Try checkout**.
-3. The console is Dashboard, Invoices, Payment links, Payouts, Settings, and API keys. Leave the operator token empty. Customers are not asked for it.
+2. Open `http://localhost:5174`. The landing headline is "Sats, woven live." with **Start as merchant** and **See point of sale**.
+3. The console is Dashboard, Invoices, Payment links, Payouts, Settings, and API keys. On the live site, paste the operator token in Settings so console reads work; customers are never asked for it.
 4. Merchant receiving key: **Start as merchant** offers a Tachi vault key (recommended) or the demo vault. Xverse is the customer's checkout wallet only — there is no merchant wallet connect.
 
 ## 1. Merchant creates Order #1042 (45 seconds)
@@ -19,8 +19,8 @@ Set `SATSLOOM_STORE_NAME="Acme Coffee"` before starting the API.
 ## 2. Customer pays (2 minutes)
 
 1. Open the checkout link. It shows Acme Coffee, 2,100 sats, Drip coffee, a countdown, a QR, and **Pay**.
-2. **Pay with Xverse** asks Xverse (switched to Tachi signet) to send exactly 2,100 sats, or shows the address in the QR if Xverse is not installed.
-3. **Pay instantly** uses the store's funded signet vault. The page changes to **Paid** when the transfer commits. Payment details holds the explorer link.
+2. **Pay instantly with Tachi** is the primary action: it pays from the shared demo customer pool (the dashboard labels the pool and warns when it runs low) and the page changes to **Paid** with the bead-rain receipt when the transfer commits. Payment details holds the explorer link.
+3. **Pay with Xverse** is secondary: it asks Xverse (switched to Tachi signet) to send exactly 2,100 sats; on a phone it offers **Open in Xverse app**, reopening this checkout inside Xverse via a single-use hand-off code. The QR/address stays as the manual fallback.
 
 ## 3. Merchant sees it settled (45 seconds)
 
@@ -31,7 +31,7 @@ Set `SATSLOOM_STORE_NAME="Acme Coffee"` before starting the API.
 ## 4. Refund (1 minute)
 
 1. On a **Paid** instant payment, click **Refund**. The invoice becomes **Refunded**.
-2. If the merchant VTXO holds exactly the invoice amount, the daemon fee cannot be paid from it. The console shows that error and the invoice stays **Settled**. Say that. Do not call it refunded.
+2. Refund coin selection is multi-input, so a payment VTXO holding exactly the invoice amount still refunds — another merchant VTXO covers the fee. Only a balance that cannot cover amount + fee at all errors, leaving the invoice **Settled**; say that if it happens.
 3. A pay-to-vault invoice cannot be refunded here: the customer's wallet key is not on the server. The API answers with `executed: false` and leaves the invoice Settled. Refund that customer from your own signet wallet if you need to return the deposit.
 
 ## 5. The rest of the counter (about a minute)
@@ -39,11 +39,12 @@ Set `SATSLOOM_STORE_NAME="Acme Coffee"` before starting the API.
 Say each one in a sentence, then move on.
 
 1. **Payment links.** Create a fixed-price link and a “customer enters the amount” link. Open the fixed link. It starts a checkout.
-2. **Point of sale.** From the dashboard, open Point of sale. Type an amount, add a note, charge. The QR is the checkout.
+2. **Point of sale.** Open Point of sale, type an amount, charge. The customer scans the QR and pays; the till flips to **Paid** by itself — do not touch it, let the audience see it flip. Then **New sale**.
 3. **Prices.** In Settings, choose Nigerian naira or US dollars. The next invoice shows that price and the sats, and says the rate is locked. If the price feed is down, the page says the rate is a stand-in.
 4. **Payouts.** Available, waiting, and not withdrawable. Withdrawing to a `tb1…` address stays **Not sent** — say that nothing was broadcast. A 64-character public key is a Tachi transfer only when a received instant payment can cover the amount and the fee.
 5. **Test mode.** Turn it on. The banner says practice payments only and nothing settles on Tachi signet. Mark a checkout paid with the test button. Turn it off before a real payment; the banner then reads "Live settlement on Tachi signet".
-6. **A website.** Open `/example-store.html`, paste a key from API keys and webhooks, and use Pay with SatsLoom. The WooCommerce plugin is `plugins/woocommerce/satsloom-gateway`.
+6. **Reporting.** In Invoices, tap **Export CSV** — the download carries status, amounts, order ID, buyer email, and payment references for bookkeeping. Buyer email is stored for records only; no receipt is emailed, the checkout page is the receipt.
+7. **A website.** Open `/example-store.html`, paste a key from API keys and webhooks, and use Pay with SatsLoom. The WooCommerce plugin is `plugins/woocommerce/satsloom-gateway`.
 
 ## What not to open unless asked
 

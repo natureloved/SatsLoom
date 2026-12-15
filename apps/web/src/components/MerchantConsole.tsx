@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { apiFetch, isHeaderSafeCredential, operatorHeaders, operatorToken, setOperatorToken } from "../lib/api";
+import { apiBase, apiFetch, isHeaderSafeCredential, operatorHeaders, operatorToken, setOperatorToken } from "../lib/api";
 import { formatFiat, formatSats, paymentLabel } from "../lib/payment-label";
 import { friendlyActionError } from "../lib/action-error";
 import { dashboardVaultCopy } from "../lib/custody-copy";
@@ -215,6 +215,43 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
     }
   };
 
+  const [exporting, setExporting] = useState(false);
+  const exportCsv = async () => {
+    setExporting(true);
+    setError("");
+    try {
+      const params = new URLSearchParams();
+      if (status && status !== "waiting") params.set("status", status);
+      if (query.trim()) params.set("q", query.trim());
+      const suffix = params.toString() ? `?${params.toString()}` : "";
+      const response = await fetch(`${apiBase()}/api/invoices/export.csv${suffix}`, {
+        headers: operatorHeaders(),
+      });
+      if (!response.ok) {
+        let message = `Export failed (${response.status})`;
+        try {
+          const body = await response.json();
+          message = body?.error ?? body?.data?.error ?? message;
+        } catch { /* keep the status message */ }
+        throw new Error(message);
+      }
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = "satsloom-invoices.csv";
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      URL.revokeObjectURL(url);
+      setNotice("Invoices exported as CSV.");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setExporting(false);
+    }
+  };
+
   const refund = async () => {
     if (!detail) return;
     setBusy(true);
@@ -381,14 +418,17 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
             <section className="mc-panel">
               <div className="mc-panel-head">
                 <h2>Invoices</h2>
-                <button type="button" className="mc-primary" onClick={() => { setCreating((open) => !open); setIssuedLink(""); }}>New invoice</button>
+                <span className="mc-links">
+                  <button type="button" className="mc-secondary" disabled={exporting} onClick={exportCsv}>{exporting ? "Exporting…" : "Export CSV"}</button>
+                  <button type="button" className="mc-primary" onClick={() => { setCreating((open) => !open); setIssuedLink(""); }}>New invoice</button>
+                </span>
               </div>
               {creating && (
                 <form className="mc-form" onSubmit={createInvoice}>
                   <label>Amount ({priceUnit})<input value={amount} onChange={(event) => setAmount(event.target.value)} inputMode={settings.currency === "sats" ? "numeric" : "decimal"} required /></label>
                   <label>Description<input value={description} onChange={(event) => setDescription(event.target.value)} required /></label>
                   <label>Order ID<input value={orderId} onChange={(event) => setOrderId(event.target.value)} /></label>
-                  <label>Buyer email<input value={buyerEmail} onChange={(event) => setBuyerEmail(event.target.value)} type="email" /></label>
+                  <label>Buyer email (optional)<input value={buyerEmail} onChange={(event) => setBuyerEmail(event.target.value)} type="email" /><span className="mc-field-hint">Stored on the invoice for your records and CSV export. SatsLoom does not email receipts — the customer receipt is shown on the checkout page after payment.</span></label>
                   <label>Return URL<input value={redirectUrl} onChange={(event) => setRedirectUrl(event.target.value)} placeholder="https://" /></label>
                   <button type="submit" className="mc-primary" disabled={busy}>{busy ? "Creating…" : "Create"}</button>
                 </form>

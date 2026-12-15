@@ -18,8 +18,8 @@ even the prerelease core pins axios exactly (1.20.0, itself flagged). The
 root `package.json` now carries `"overrides": { "axios": "1.22.0" }`,
 forcing the patched release everywhere in the tree (`npm ls axios` shows
 `axios@1.22.0 overridden` under `@sats-connect/core`; the built bundle
-contains 1.22.0 and no 1.12.0). Typecheck, 232/232 tests, web build, and
-the Playwright checkout smoke all pass with the override in place.
+contains 1.22.0 and no 1.12.0). Typecheck, the unit suite, web build, and
+the Playwright browser suite all pass with the override in place.
 Remaining verification: wallet connect cannot be exercised in CI, so a
 manual Xverse connect-and-sign test on signet checkout is the last
 step. **Removal condition:** drop the override once sats-connect ships a
@@ -61,3 +61,20 @@ AES-256-GCM before it is written; legacy plaintext records keep loading
 and upgrade on their next write. See the README deployment section for
 enablement steps. Merchant-held keys are never stored server-side at all —
 only the x-only public key.
+
+## Checkout hand-off, CSV export, and buyer email (15 Dec 2026)
+
+The Xverse mobile hand-off never puts the checkout token in a
+third-party URL: the phone browser exchanges it (Authorization header,
+this origin) for a single-use 5-minute code, and only that code rides
+the `connect.xverse.app` link. Redemption issues a fresh 24h session
+token that cannot mint further hand-offs. The POS till polls its
+invoice with the checkout token in the header, never the URL.
+
+`GET /api/invoices/export.csv` is operator/store-key gated
+(`invoices:read`), escapes per RFC 4180, and prefixes formula-leading
+cells so a crafted memo cannot execute in a spreadsheet. It never
+carries a checkout token or hash. Buyer email is stored for merchant
+records and that export only — no mail provider is configured and no
+receipt is emailed; the checkout page is the receipt, and the UI says
+so at both ends.

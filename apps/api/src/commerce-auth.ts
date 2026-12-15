@@ -20,6 +20,7 @@ export function scopeForRoute(method: string, routePath: string): ApiScope | "pu
     "POST /api/pay/button": "invoices:write",
     "POST /api/invoices/:id/test-pay": "invoices:write",
     "GET /api/invoices": "invoices:read",
+    "GET /api/invoices/export.csv": "invoices:read",
     "GET /api/invoices/:id": "public",
     "GET /api/invoices/:id/events": "public",
     "GET /api/invoices/:id/settlement": "public",
