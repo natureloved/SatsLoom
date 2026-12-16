@@ -15,8 +15,10 @@ import {
   listTachiPayVaultPayments,
   restoreTachiPayVaultPayments,
   retryTachiPayVaultPayment,
+  selectDepositsToClaim,
   startTachiPayVaultPayment,
   tachiPayVaultPaymentsDir,
+  type PublicTachiPayVaultPayment,
   type TachiPayVaultPayment,
 } from "./tachi-pay-vault.ts";
 
@@ -46,7 +48,7 @@ afterEach(() => {
 });
 
 /** Waits until the payment reaches a terminal status, then returns it. */
-async function waitForPayment(id: string, timeoutMs = 5_000): Promise<TachiPayVaultPayment> {
+async function waitForPayment(id: string, timeoutMs = 5_000): Promise<PublicTachiPayVaultPayment> {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
     const payment = getTachiPayVaultPayment(id);
@@ -57,16 +59,38 @@ async function waitForPayment(id: string, timeoutMs = 5_000): Promise<TachiPayVa
   }
 }
 
+async function waitForStatus(id: string, status: string, timeoutMs = 5_000): Promise<PublicTachiPayVaultPayment> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const payment = getTachiPayVaultPayment(id);
+    if (!payment) throw new Error(`payment ${id} disappeared`);
+    if (payment.status === status) return payment;
+    if (Date.now() >= deadline) throw new Error(`payment ${id} did not reach ${status} in ${timeoutMs}ms (status ${payment.status})`);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+}
+
 type StubOptions = {
   deposits?: Array<{ txid: string; amountSats: bigint }>;
   unspentVtxos?: Array<{ id: string; amountSats: bigint }>;
   register?: { broadcastHash: string; vtxoId: string; feeSats: bigint };
+  registerFor?: (amountSats: bigint, call: number) => { broadcastHash: string; vtxoId: string; feeSats: bigint };
 };
 
-function stubAdapter(options: StubOptions = {}): { stub: TachiAdapter; state: { calls: string[]; deposits: StubOptions["deposits"] } } {
+function stubAdapter(options: StubOptions = {}): {
+  stub: TachiAdapter;
+  state: {
+    calls: string[];
+    deposits: StubOptions["deposits"];
+    unspentVtxos: Array<{ id: string; amountSats: bigint }>;
+    registeredAmounts: bigint[];
+  };
+} {
   const state = {
     calls: [] as string[],
     deposits: options.deposits ?? [{ txid: "b".repeat(64), amountSats: 10_000n }],
+    unspentVtxos: options.unspentVtxos ?? [],
+    registeredAmounts: [] as bigint[],
   };
   const stub = {
     network: "signet",
@@ -82,11 +106,14 @@ function stubAdapter(options: StubOptions = {}): { stub: TachiAdapter; state: { 
     },
     listUnspentVtxos: async () => {
       state.calls.push("listUnspentVtxos");
-      return options.unspentVtxos ?? [];
+      return state.unspentVtxos;
     },
-    registerDeposit: async () => {
+    registerDeposit: async (_vaultId: string, amountSats: bigint) => {
       state.calls.push("registerDeposit");
-      const reg = options.register ?? { broadcastHash: "c".repeat(64), vtxoId: "d".repeat(64), feeSats: 1n };
+      state.registeredAmounts.push(amountSats);
+      const reg = options.registerFor
+        ? options.registerFor(amountSats, state.registeredAmounts.length)
+        : options.register ?? { broadcastHash: "c".repeat(64), vtxoId: "d".repeat(64), feeSats: 1n };
       return { broadcastHash: reg.broadcastHash, vtxoId: reg.vtxoId, vtxo: { id: reg.vtxoId }, feeSats: reg.feeSats };
     },
   };
@@ -104,7 +131,7 @@ describe("pay-to-vault merchant settlement", () => {
     const { stub } = stubAdapter();
     setTachiMerchantVaultAdapterFactory(() => stub);
     await ensureMerchantVault();
-    const settled: TachiPayVaultPayment[] = [];
+    const settled: PublicTachiPayVaultPayment[] = [];
     const payment = startTachiPayVaultPayment("invoice-1", 10_000n, async (paid) => { settled.push(paid); });
     const done = await waitForPayment(payment.id);
     expect(done.status).toBe("paid");
@@ -171,7 +198,7 @@ describe("pay-to-vault merchant settlement", () => {
     expect(done.registration).toBeNull();
   });
 
-  it("ignores a deposit of the wrong amount and an over-payment", async () => {
+  it("does not claim off-amount deposits that were already in the vault before the watcher started", async () => {
     const { stub } = stubAdapter({ deposits: [
       { txid: "e".repeat(64), amountSats: 9_999n },
       { txid: "f".repeat(64), amountSats: 10_001n },
@@ -183,7 +210,8 @@ describe("pay-to-vault merchant settlement", () => {
     expect(done.status).toBe("failed");
     expect(done.deposit).toBeNull();
     expect(done.unmatchedDeposits?.map((deposit) => deposit.amountSats).sort()).toEqual(["10001", "9999"]);
-    expect(done.error).toMatch(/not credited/);
+    expect(done.error).toMatch(/recorded as unmatched and not claimed/);
+    expect(done.amountReceivedSats).toBe("0");
   });
 
   it("fails loudly when the registration would attribute an older payment's VTXO", async () => {
@@ -194,7 +222,7 @@ describe("pay-to-vault merchant settlement", () => {
     });
     setTachiMerchantVaultAdapterFactory(() => stub);
     await ensureMerchantVault();
-    const settled: TachiPayVaultPayment[] = [];
+    const settled: PublicTachiPayVaultPayment[] = [];
     const payment = startTachiPayVaultPayment("invoice-1", 10_000n, async (paid) => { settled.push(paid); });
     const done = await waitForPayment(payment.id);
     expect(done.status).toBe("failed");
@@ -220,7 +248,7 @@ describe("pay-to-vault merchant settlement", () => {
     const { stub, state } = stubAdapter({ deposits: [] });
     setTachiMerchantVaultAdapterFactory(() => stub);
     await ensureMerchantVault();
-    const settled: TachiPayVaultPayment[] = [];
+    const settled: PublicTachiPayVaultPayment[] = [];
     const payment = startTachiPayVaultPayment("invoice-1", 10_000n, async (paid) => { settled.push(paid); });
     // The record is on disk, locked down, and holds no mnemonic.
     const dir = tachiPayVaultPaymentsDir();
@@ -307,5 +335,275 @@ describe("pay-to-vault merchant settlement", () => {
     const res = await app.inject({ method: "POST", url: "/api/tachi/merchant-vault", payload: {} });
     expect(res.statusCode).toBe(503);
     expect(res.json().error).toContain("SATSLOOM_TACHI_FUND_ENABLED=true");
+  });
+});
+
+describe("pay-to-vault invoice lifecycle exceptions", () => {
+  it("claims a partial deposit, exposes the remainder, and settles on top-up", async () => {
+    const { stub, state } = stubAdapter({ deposits: [] });
+    setTachiMerchantVaultAdapterFactory(() => stub);
+    await ensureMerchantVault();
+    const updates: PublicTachiPayVaultPayment[] = [];
+    const settled: PublicTachiPayVaultPayment[] = [];
+    const payment = startTachiPayVaultPayment("invoice-partial", 10_000n, {
+      onSettled: async (paid) => { settled.push(paid); },
+      onUpdate: async (updated) => { updates.push(updated); },
+    });
+    // Let the first scan set the baseline, then the partial lands.
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    state.deposits = [{ txid: "1".repeat(64), amountSats: 4_000n }];
+    const partial = await waitForStatus(payment.id, "partial");
+    expect(partial.amountReceivedSats).toBe("4000");
+    expect(partial.amountRemainingSats).toBe("6000");
+    expect(partial.excessSats).toBe("0");
+    expect(partial.exceptions).toEqual(["partial"]);
+    expect(partial.deposits).toHaveLength(1);
+    expect(partial.deposits[0].registration?.vtxoId).toBe("d".repeat(64));
+    expect(updates.some((update) => update.exceptions.includes("partial"))).toBe(true);
+    expect(settled).toHaveLength(0);
+
+    state.deposits = [
+      { txid: "1".repeat(64), amountSats: 4_000n },
+      { txid: "2".repeat(64), amountSats: 6_000n },
+    ];
+    const done = await waitForPayment(payment.id);
+    expect(done.status).toBe("paid");
+    expect(done.amountReceivedSats).toBe("10000");
+    expect(done.amountRemainingSats).toBe("0");
+    expect(done.exceptions).toEqual([]);
+    expect(done.deposits.map((deposit) => deposit.amountSats)).toEqual(["4000", "6000"]);
+    expect(state.registeredAmounts).toEqual([4_000n, 6_000n]);
+    expect(settled).toHaveLength(1);
+  });
+
+  it("settles an overpayment and records the excess instead of refusing it", async () => {
+    const { stub, state } = stubAdapter({ deposits: [] });
+    setTachiMerchantVaultAdapterFactory(() => stub);
+    await ensureMerchantVault();
+    const payment = startTachiPayVaultPayment("invoice-over", 10_000n, null);
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    state.deposits = [{ txid: "3".repeat(64), amountSats: 12_500n }];
+    const done = await waitForPayment(payment.id);
+    expect(done.status).toBe("paid");
+    expect(done.amountReceivedSats).toBe("12500");
+    expect(done.excessSats).toBe("2500");
+    expect(done.amountRemainingSats).toBe("0");
+    expect(done.exceptions).toEqual(["overpaid"]);
+    expect(state.registeredAmounts).toEqual([12_500n]);
+  });
+
+  it("settles a covering deposit after invoice expiry, flagged late", async () => {
+    const { stub, state } = stubAdapter({ deposits: [] });
+    setTachiMerchantVaultAdapterFactory(() => stub);
+    await ensureMerchantVault();
+    const expiredAt = new Date(Date.now() - 60_000).toISOString();
+    const payment = startTachiPayVaultPayment(
+      "invoice-late", 10_000n, null, undefined, expiredAt,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    state.deposits = [{ txid: "4".repeat(64), amountSats: 10_000n }];
+    const done = await waitForPayment(payment.id);
+    expect(done.status).toBe("paid");
+    expect(done.late).toBe(true);
+    expect(done.exceptions).toEqual(["late"]);
+  });
+
+  it("keeps a partial claim past the deadline, then settles late on retry top-up", async () => {
+    const { stub, state } = stubAdapter({ deposits: [] });
+    setTachiMerchantVaultAdapterFactory(() => stub);
+    await ensureMerchantVault();
+    const expiredAt = new Date(Date.now() - 60_000).toISOString();
+    const payment = startTachiPayVaultPayment(
+      "invoice-partial-late", 10_000n, null, undefined, expiredAt,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    state.deposits = [{ txid: "5".repeat(64), amountSats: 4_000n }];
+    const failed = await waitForPayment(payment.id, 10_000);
+    expect(failed.status).toBe("failed");
+    expect(failed.exceptions).toEqual(["partial"]);
+    expect(failed.amountReceivedSats).toBe("4000");
+    expect(failed.error).toMatch(/Partial payment recorded: 4000 of 10000 sats/);
+    expect(failed.deposits).toHaveLength(1);
+
+    process.env.SATSLOOM_TACHI_PAY_VAULT_DEADLINE_MS = "5000";
+    state.deposits = [
+      { txid: "5".repeat(64), amountSats: 4_000n },
+      { txid: "6".repeat(64), amountSats: 6_000n },
+    ];
+    retryTachiPayVaultPayment(payment.id, null);
+    const done = await waitForPayment(payment.id);
+    expect(done.status).toBe("paid");
+    expect(done.exceptions).toEqual(["late"]);
+    expect(done.deposits).toHaveLength(2);
+  });
+
+  it("never gives one deposit to two same-amount invoices", async () => {
+    const { stub, state } = stubAdapter({
+      deposits: [],
+      registerFor: (_amount, call) => ({
+        broadcastHash: String(call).repeat(64),
+        vtxoId: String(call + 2).repeat(64),
+        feeSats: 1n,
+      }),
+    });
+    setTachiMerchantVaultAdapterFactory(() => stub);
+    await ensureMerchantVault();
+    const first = startTachiPayVaultPayment("invoice-collide-a", 10_000n, null);
+    const second = startTachiPayVaultPayment("invoice-collide-b", 10_000n, null);
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    state.deposits = [{ txid: "7".repeat(64), amountSats: 10_000n }];
+    // Exactly one watcher claims it and pays; the other keeps waiting.
+    const deadline = Date.now() + 5_000;
+    let winner: PublicTachiPayVaultPayment | undefined;
+    let loser: PublicTachiPayVaultPayment | undefined;
+    for (;;) {
+      const a = getTachiPayVaultPayment(first.id)!;
+      const b = getTachiPayVaultPayment(second.id)!;
+      if (a.status === "paid" || b.status === "paid") {
+        winner = a.status === "paid" ? a : b;
+        loser = a.status === "paid" ? b : a;
+        break;
+      }
+      if (Date.now() >= deadline) throw new Error("neither colliding payment settled");
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    expect(winner.deposits.map((deposit) => deposit.txid)).toEqual(["7".repeat(64)]);
+    expect(loser.status).toBe("watching");
+    expect(loser.deposits).toHaveLength(0);
+    expect(loser.amountReceivedSats).toBe("0");
+
+    process.env.SATSLOOM_TACHI_PAY_VAULT_DEADLINE_MS = "5000";
+    state.deposits = [
+      { txid: "7".repeat(64), amountSats: 10_000n },
+      { txid: "8".repeat(64), amountSats: 10_000n },
+    ];
+    const loserDone = await waitForPayment(loser.id);
+    expect(loserDone.status).toBe("paid");
+    expect(loserDone.deposits.map((deposit) => deposit.txid)).toEqual(["8".repeat(64)]);
+  });
+
+  it("flags a same-amount second deposit registration-blocked, keeps the claim, settles on retry", async () => {
+    let blocked = false;
+    const { stub, state } = stubAdapter({
+      deposits: [],
+      registerFor: (_amount, call) => blocked
+        ? { broadcastHash: "", vtxoId: "d".repeat(64), feeSats: 0n }
+        : { broadcastHash: "c".repeat(64), vtxoId: "d".repeat(64), feeSats: 1n },
+    });
+    setTachiMerchantVaultAdapterFactory(() => stub);
+    await ensureMerchantVault();
+    process.env.SATSLOOM_TACHI_PAY_VAULT_DEADLINE_MS = "5000";
+    const payment = startTachiPayVaultPayment("invoice-blocked", 10_000n, null);
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    state.deposits = [{ txid: "9".repeat(64), amountSats: 5_000n }];
+    await waitForStatus(payment.id, "partial");
+    // The first 5,000-sat VTXO is now unspent in the vault, so registering
+    // the second 5,000-sat deposit hits the amount-keyed early return.
+    state.unspentVtxos = [{ id: "d".repeat(64), amountSats: 5_000n }];
+    blocked = true;
+    state.deposits = [
+      { txid: "9".repeat(64), amountSats: 5_000n },
+      { txid: "a".repeat(64), amountSats: 5_000n },
+    ];
+    const failed = await waitForPayment(payment.id);
+    expect(failed.status).toBe("failed");
+    expect(failed.amountReceivedSats).toBe("10000");
+    expect(failed.exceptions).toEqual(["registration-blocked"]);
+    expect(failed.deposits).toHaveLength(2);
+    expect(failed.deposits[1].registration).toBeNull();
+    expect(failed.error).toMatch(/claimed to this invoice and recorded/);
+    expect(failed.error).toMatch(/not lost/);
+
+    // Merchant spends the blocking VTXO; retry registers and settles.
+    state.unspentVtxos = [];
+    blocked = false;
+    retryTachiPayVaultPayment(payment.id, null);
+    const done = await waitForPayment(payment.id);
+    expect(done.status).toBe("paid");
+    expect(done.exceptions).toEqual([]);
+    expect(done.deposits[1].registration?.vtxoId).toBe("d".repeat(64));
+  });
+
+  it("selects deposits preferring exact cover, then least excess, then all partials", () => {
+    const candidate = (txid: string, amountSats: bigint) => ({ txid, amountSats });
+    expect(
+      selectDepositsToClaim([candidate("a", 4_000n), candidate("b", 6_000n), candidate("c", 12_000n)], 10_000n)
+        .map((deposit) => deposit.txid),
+    ).toEqual(["a", "b"]);
+    expect(
+      selectDepositsToClaim([candidate("a", 15_000n), candidate("b", 11_000n)], 10_000n)
+        .map((deposit) => deposit.txid),
+    ).toEqual(["b"]);
+    expect(
+      selectDepositsToClaim([candidate("a", 1_000n), candidate("b", 2_000n)], 10_000n)
+        .map((deposit) => deposit.txid),
+    ).toEqual(["a", "b"]);
+    expect(selectDepositsToClaim([candidate("a", 1_000n)], 0n)).toEqual([]);
+  });
+
+  it("exposes partial then overpaid state on the invoice API views", async () => {
+    const { stub, state } = stubAdapter({ deposits: [] });
+    setTachiMerchantVaultAdapterFactory(() => stub);
+    await ensureMerchantVault();
+    process.env.SATSLOOM_TACHI_PAY_VAULT_DEADLINE_MS = "8000";
+    const invoiceId = await createInvoice(10_000);
+    const started = await app.inject({ method: "POST", url: `/api/tachi/invoices/${invoiceId}/pay-vault`, payload: {} });
+    expect(started.statusCode).toBe(202);
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    state.deposits = [{ txid: "b1".repeat(32), amountSats: 4_000n }];
+
+    const deadline = Date.now() + 5_000;
+    let view: any;
+    for (;;) {
+      const res = await app.inject({ method: "GET", url: `/api/invoices/${invoiceId}` });
+      view = res.json().data;
+      if (view.amountReceivedSats === "4000") break;
+      if (Date.now() >= deadline) throw new Error(`invoice never showed partial: ${JSON.stringify(view)}`);
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    expect(view.merchantStatus).toBe("Processing");
+    expect(view.amountRemainingSats).toBe("6000");
+    expect(view.excessSats).toBe("0");
+    expect(view.paymentExceptions).toEqual(["partial"]);
+
+    state.deposits = [
+      { txid: "b1".repeat(32), amountSats: 4_000n },
+      { txid: "b2".repeat(32), amountSats: 8_000n },
+    ];
+    await waitForPayment(started.json().data.id);
+    const settledRes = await app.inject({ method: "GET", url: `/api/invoices/${invoiceId}` });
+    const settledView = settledRes.json().data;
+    expect(settledView.merchantStatus).toBe("Settled");
+    expect(settledView.amountReceivedSats).toBe("12000");
+    expect(settledView.excessSats).toBe("2000");
+    expect(settledView.paymentExceptions).toEqual(["overpaid"]);
+    expect(settledView.settlement.excessSats).toBe("2000");
+    expect(settledView.settlement.amountReceivedSats).toBe("12000");
+  });
+
+  it("settles late over HTTP when the covering deposit confirms after expiry", async () => {
+    const { stub, state } = stubAdapter({ deposits: [] });
+    setTachiMerchantVaultAdapterFactory(() => stub);
+    await ensureMerchantVault();
+    process.env.SATSLOOM_TACHI_PAY_VAULT_DEADLINE_MS = "8000";
+    const created = await app.inject({
+      method: "POST",
+      url: "/api/invoices",
+      payload: { amountSats: 10_000, expirySeconds: 1 },
+    });
+    expect(created.statusCode).toBe(200);
+    const invoiceId = created.json().data.id as string;
+    const started = await app.inject({ method: "POST", url: `/api/tachi/invoices/${invoiceId}/pay-vault`, payload: {} });
+    expect(started.statusCode).toBe(202);
+    // Baseline scan happens, the invoice expires, then the deposit confirms.
+    await new Promise((resolve) => setTimeout(resolve, 1_200));
+    state.deposits = [{ txid: "c1".repeat(32), amountSats: 10_000n }];
+    const done = await waitForPayment(started.json().data.id);
+    expect(done.status).toBe("paid");
+    expect(done.exceptions).toEqual(["late"]);
+    const res = await app.inject({ method: "GET", url: `/api/invoices/${invoiceId}` });
+    expect(res.json().data.merchantStatus).toBe("Settled");
+    expect(res.json().data.paymentExceptions).toEqual(["late"]);
+    expect(res.json().data.settlement.late).toBe(true);
   });
 });

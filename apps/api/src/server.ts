@@ -6,6 +6,7 @@ import { isIP } from "node:net";
 import { fileURLToPath } from "node:url";
 import Fastify from "fastify";
 import {
+  aggregatePaymentSummary,
   confirmPayment,
   createInvoiceAggregate,
   markQuoted,
@@ -88,13 +89,14 @@ import {
 } from "./tachi-pay-instant.ts";
 import { isPrivateOrLoopbackIp, resolveClientIp } from "./client-ip.ts";
 import {
+  cancelTachiPayVaultPaymentsForInvoice,
   getTachiPayVaultPayment,
+  isTachiPayVaultInFlight,
   listTachiPayVaultPayments,
   restoreTachiPayVaultPayments,
   retryTachiPayVaultPayment,
   startTachiPayVaultPayment,
-  tachiPayVaultDeadlineMs,
-  type TachiPayVaultPayment,
+  type PublicTachiPayVaultPayment,
 } from "./tachi-pay-vault.ts";
 
 export { PersistentStore } from "./storage.ts";
@@ -374,10 +376,19 @@ async function onRailObservation(observation: PaymentObservation): Promise<boole
 function markTachiInvoiceSettled(
   aggregate: InvoiceAggregate,
   settlement: { routeId: string; txid: string; vtxoId: string; explorerUrl: string; bitcoinExplorerUrl?: string },
-  credit: { rail: "tachi-pay-instant" | "tachi-pay-vault"; fundingTxid: string; fundingVout: number; vtxoId: string } | null,
+  credit: { rail: "tachi-pay-instant" | "tachi-pay-vault"; fundingTxid: string; fundingVout: number; vtxoId: string; amountSats?: bigint } | null,
+  accounting?: { amountReceivedSats?: bigint; late?: boolean },
 ) {
   if (aggregate.lifecycle === "SETTLED" || aggregate.lifecycle === "REFUNDED") return;
-  const late = Number.isFinite(Date.parse(aggregate.invoice.expiresAt)) && Date.parse(aggregate.invoice.expiresAt) <= Date.now();
+  const late = accounting?.late === true
+    || (Number.isFinite(Date.parse(aggregate.invoice.expiresAt)) && Date.parse(aggregate.invoice.expiresAt) <= Date.now());
+  // What actually arrived, which may exceed the invoice (overpayment) or
+  // combine a partial vault deposit with an instant remainder. Never
+  // rewound to the invoice amount: the excess stays on the record.
+  const received = accounting?.amountReceivedSats !== undefined && accounting.amountReceivedSats > aggregate.invoice.amountSats
+    ? accounting.amountReceivedSats
+    : aggregate.invoice.amountSats;
+  const excess = received > aggregate.invoice.amountSats ? received - aggregate.invoice.amountSats : 0n;
   try {
     confirmPayment(aggregate);
   } catch (error) {
@@ -386,7 +397,7 @@ function markTachiInvoiceSettled(
   }
   aggregate.lifecycle = "SETTLED";
   aggregate.invoice.status = "confirmed";
-  aggregate.amountReceivedSats = aggregate.invoice.amountSats;
+  aggregate.amountReceivedSats = received;
   aggregate.settlement = {
     id: aggregate.settlement?.id ?? crypto.randomUUID(),
     invoiceId: aggregate.invoice.id,
@@ -398,6 +409,8 @@ function markTachiInvoiceSettled(
     bitcoinExplorerUrl: settlement.bitcoinExplorerUrl,
     simulation: false,
     late,
+    amountReceivedSats: received.toString(),
+    excessSats: excess.toString(),
   };
   if (credit?.fundingTxid && credit.vtxoId) {
     aggregate.tachiCredit = {
@@ -405,7 +418,7 @@ function markTachiInvoiceSettled(
       fundingTxid: credit.fundingTxid,
       fundingVout: credit.fundingVout,
       vtxoId: credit.vtxoId,
-      amountSats: aggregate.invoice.amountSats.toString(),
+      amountSats: (credit.amountSats ?? aggregate.invoice.amountSats).toString(),
     };
   }
   if (settlement.txid) transactions.set(settlement.txid, aggregate.settlement);
@@ -419,6 +432,12 @@ function markTachiInvoiceSettled(
     explorerUrl: settlement.explorerUrl,
     bitcoinExplorerUrl: settlement.bitcoinExplorerUrl,
     late,
+    amountReceivedSats: received.toString(),
+    excessSats: excess.toString(),
+    exceptions: [
+      ...(excess > 0n ? ["overpaid"] : []),
+      ...(late ? ["late"] : []),
+    ],
     verified: true,
     simulation: false,
   });
@@ -432,7 +451,7 @@ function markTachiInvoiceSettled(
  * the adapter's registerDeposit, and the invoice is only settled once they
  * exist. A second call for the same payment is a no-op.
  */
-async function onTachiPayVaultSettled(payment: TachiPayVaultPayment) {
+async function onTachiPayVaultSettled(payment: PublicTachiPayVaultPayment) {
   const aggregate = aggregates.get(payment.invoiceId);
   if (!aggregate) {
     app.log?.warn?.({ paymentId: payment.id, invoiceId: payment.invoiceId }, "pay-to-vault settled for an unknown invoice; settlement recorded on the payment only");
@@ -447,10 +466,55 @@ async function onTachiPayVaultSettled(payment: TachiPayVaultPayment) {
     vtxoId: payment.registration.vtxoId,
     explorerUrl: payment.registration.explorerUrl,
     bitcoinExplorerUrl: payment.deposit?.bitcoinExplorerUrl,
-  }, null);
+  }, null, {
+    amountReceivedSats: BigInt(payment.amountReceivedSats),
+    late: payment.late,
+  });
   persist();
   app.log?.info?.({ invoiceId: payment.invoiceId, paymentId: payment.id, vtxoId: payment.registration.vtxoId }, "pay-to-vault invoice settled into merchant vault");
 }
+
+/**
+ * Keeps the invoice record current while a pay-to-vault payment is partial,
+ * overpaid-but-registering, or registration-blocked: amount received moves
+ * with every claimed deposit, the merchant status derives from it, and an
+ * `invoice.payment_exception` event (SSE + webhook) fires on each change so
+ * the merchant learns about a partial without polling. Received never
+ * rewinds.
+ */
+async function onTachiPayVaultUpdate(payment: PublicTachiPayVaultPayment) {
+  const aggregate = aggregates.get(payment.invoiceId);
+  if (!aggregate || aggregate.lifecycle === "SETTLED" || aggregate.lifecycle === "REFUNDED") return;
+  const received = BigInt(payment.amountReceivedSats);
+  const previous = aggregate.amountReceivedSats ?? 0n;
+  if (received > previous) aggregate.amountReceivedSats = received;
+  if (received > 0n && aggregate.lifecycle !== "PAYMENT_CONFIRMED") {
+    aggregate.lifecycle = "PAYMENT_PENDING";
+  }
+  publishInvoiceEvent(aggregate.invoice.id, "invoice.payment_exception", {
+    invoiceId: aggregate.invoice.id,
+    paymentId: payment.id,
+    rail: "tachi-pay-vault",
+    status: payment.status,
+    amountSats: payment.amountSats,
+    amountReceivedSats: payment.amountReceivedSats,
+    amountRemainingSats: payment.amountRemainingSats,
+    excessSats: payment.excessSats,
+    exceptions: payment.exceptions,
+    deposits: payment.deposits.map((deposit) => ({
+      txid: deposit.txid,
+      amountSats: deposit.amountSats,
+      bitcoinExplorerUrl: deposit.bitcoinExplorerUrl,
+      vtxoId: deposit.registration?.vtxoId,
+    })),
+    error: payment.error,
+    verified: true,
+    simulation: false,
+  });
+  persist();
+}
+
+const tachiPayVaultHandlers = { onSettled: onTachiPayVaultSettled, onUpdate: onTachiPayVaultUpdate };
 
 /**
  * The instant-payment twin of onTachiPayVaultSettled. The transfer is the
@@ -473,6 +537,10 @@ async function onTachiPayInstantSettled(payment: TachiPayInstantPayment) {
   // The payment output is vout 0 (recipient, then change). That outpoint is
   // what a later refund spends. The merchant VTXO is owned by the merchant's
   // x-only key, so the merchant adapter can sign the return transfer.
+  // A partial vault deposit may already cover part of this invoice; the
+  // instant payment covers the remainder, so received is the sum. The
+  // vault watcher is cancelled so a stray top-up cannot double-settle.
+  const priorReceived = aggregate.amountReceivedSats ?? 0n;
   markTachiInvoiceSettled(aggregate, {
     routeId: "tachi-pay-instant",
     txid: payment.transfer.hash,
@@ -483,7 +551,14 @@ async function onTachiPayInstantSettled(payment: TachiPayInstantPayment) {
     fundingTxid: payment.transfer.hash,
     fundingVout: 0,
     vtxoId: payment.transfer.merchantVtxoId,
+    amountSats: BigInt(payment.amountSats),
+  }, {
+    amountReceivedSats: priorReceived + BigInt(payment.amountSats),
   });
+  cancelTachiPayVaultPaymentsForInvoice(
+    aggregate.invoice.id,
+    "Invoice settled instantly for the remaining amount; this watcher stopped claiming deposits. Any deposit already claimed stays recorded on this payment.",
+  );
   persist();
   app.log?.info?.({ invoiceId: payment.invoiceId, paymentId: payment.id, vtxoId: payment.transfer.merchantVtxoId, epoch: payment.transfer.epoch }, "instant payment settled into merchant vault");
 }
@@ -858,6 +933,12 @@ function invoicePayments(invoiceId: string) {
       rail: "tachi-pay-vault" as const,
       status: payment.status,
       amountSats: payment.amountSats,
+      amountReceivedSats: payment.amountReceivedSats,
+      amountRemainingSats: payment.amountRemainingSats,
+      excessSats: payment.excessSats,
+      exceptions: payment.exceptions,
+      late: payment.late,
+      deposits: payment.deposits,
       txid: payment.registration?.broadcastHash ?? payment.deposit?.txid,
       vtxoId: payment.registration?.vtxoId,
       explorerUrl: payment.registration?.explorerUrl ?? payment.deposit?.explorerUrl,
@@ -870,10 +951,35 @@ function invoicePayments(invoiceId: string) {
   ].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
 }
 
-function invoiceHasPartial(invoiceId: string): boolean {
-  return listTachiPayVaultPayments().some(
-    (payment) => payment.invoiceId === invoiceId && (payment.unmatchedDeposits?.length ?? 0) > 0,
+/**
+ * Partial/over/late state for one invoice, from the aggregate's recorded
+ * received total and every claimed vault deposit (whichever is further
+ * along — a restored watcher may know about a claim the aggregate has not
+ * been told about yet). Registration-blocked rides along from the watcher.
+ */
+function invoicePaymentState(aggregate: InvoiceAggregate) {
+  const vaultPayments = listTachiPayVaultPayments().filter(
+    (payment) => payment.invoiceId === aggregate.invoice.id,
   );
+  const claimed = vaultPayments.reduce(
+    (max, payment) => {
+      const received = BigInt(payment.amountReceivedSats);
+      return received > max ? received : max;
+    },
+    0n,
+  );
+  const summary = aggregatePaymentSummary(aggregate, claimed);
+  const exceptions: string[] = [...summary.exceptions];
+  if (vaultPayments.some((payment) => payment.exceptions.includes("registration-blocked"))) {
+    exceptions.push("registration-blocked");
+  }
+  const merchantStatus = merchantInvoiceStatus(
+    // merchantInvoiceStatus reads amountReceivedSats off the aggregate;
+    // feed it the claimed-aware total without mutating the record on read.
+    { ...aggregate, amountReceivedSats: summary.amountReceivedSats },
+    Date.now(),
+  );
+  return { summary, exceptions, merchantStatus, vaultPayments };
 }
 
 /**
@@ -889,7 +995,7 @@ function inFlightTachiPayment(invoiceId: string): { rail: string; id: string } |
   );
   if (instant) return { rail: "tachi-pay-instant", id: instant.id };
   const vault = listTachiPayVaultPayments().find(
-    (payment) => payment.invoiceId === invoiceId && payment.status === "watching",
+    (payment) => payment.invoiceId === invoiceId && isTachiPayVaultInFlight(payment),
   );
   if (vault) return { rail: "tachi-pay-vault", id: vault.id };
   return null;
@@ -897,10 +1003,13 @@ function inFlightTachiPayment(invoiceId: string): { rail: string; id: string } |
 
 function invoiceView(aggregate: InvoiceAggregate, detail = false) {
   const payments = detail ? invoicePayments(aggregate.invoice.id) : undefined;
-  const merchantStatus = merchantInvoiceStatus(aggregate, Date.now(), { partial: invoiceHasPartial(aggregate.invoice.id) });
+  const { summary, exceptions, merchantStatus } = invoicePaymentState(aggregate);
   return {
     ...aggregate.invoice,
-    amountReceivedSats: (aggregate.amountReceivedSats ?? 0n).toString(),
+    amountReceivedSats: summary.amountReceivedSats.toString(),
+    amountRemainingSats: summary.amountRemainingSats.toString(),
+    excessSats: summary.excessSats.toString(),
+    paymentExceptions: exceptions,
     storeId: aggregateStoreId(aggregate),
     storeName: storeDisplayName(aggregateStoreId(aggregate)),
     simulation: demoMode,
@@ -929,6 +1038,9 @@ function invoiceView(aggregate: InvoiceAggregate, detail = false) {
  */
 function publicInvoiceView(aggregate: InvoiceAggregate) {
   const invoice = aggregate.invoice;
+  // The payer needs the exception state to act (send the remainder, stop
+  // sending, expect a late settlement) — amounts only, no payment records.
+  const { summary, exceptions, merchantStatus } = invoicePaymentState(aggregate);
   return {
     id: invoice.id,
     amountSats: invoice.amountSats,
@@ -936,11 +1048,14 @@ function publicInvoiceView(aggregate: InvoiceAggregate) {
     status: invoice.status,
     createdAt: invoice.createdAt,
     expiresAt: invoice.expiresAt,
-    amountReceivedSats: (aggregate.amountReceivedSats ?? 0n).toString(),
+    amountReceivedSats: summary.amountReceivedSats.toString(),
+    amountRemainingSats: summary.amountRemainingSats.toString(),
+    excessSats: summary.excessSats.toString(),
+    paymentExceptions: exceptions,
     storeName: storeDisplayName(aggregateStoreId(aggregate)),
     simulation: demoMode,
     lifecycle: aggregate.lifecycle,
-    merchantStatus: merchantInvoiceStatus(aggregate, Date.now(), { partial: invoiceHasPartial(aggregate.invoice.id) }),
+    merchantStatus,
     settlement: aggregate.settlement,
     pricing: aggregate.pricing,
     sandbox: aggregate.sandbox === true,
@@ -1623,16 +1738,21 @@ app.post("/api/tachi/vault/fund/:jobId/continue", async (request: any, reply) =>
  *
  * The merchant vault is created once (POST /api/tachi/merchant-vault) and
  * reused for every invoice. A payment intent (POST …/pay-vault) starts a
- * background watcher; poll GET until it is paid or failed. The invoice's
- * expiry is extended to the watch deadline when the intent is created, so a
- * slow signet block cannot expire the invoice out from under a payment that
- * is already on its way. A failed payment can be retried explicitly.
+ * background watcher; poll GET until it is paid or failed. The invoice
+ * expiry is NOT extended: the watcher outlives it, partial deposits are
+ * claimed and topped up, overpayments settle with the excess recorded, and
+ * a covering deposit after expiry settles flagged late (BTCPay-style
+ * exceptions). Starting a watcher on an already-expired pending invoice is
+ * the reconciliation path for a late deposit; the checkout itself stays
+ * closed after expiry. A failed payment can be retried explicitly, keeping
+ * its claims.
  *
- * Same-amount limitation: two invoices for the same amount cannot both be
- * settled through one merchant vault unless the first payment's VTXO is spent
- * first (registration is keyed by amount and the VTXO record carries no
- * deposit txid). The runner fails the second payment loudly rather than
- * crediting the wrong VTXO.
+ * Same-amount limitation: two deposits of the same amount cannot both be
+ * *registered* through one merchant vault while the first VTXO is unspent
+ * (registration is keyed by amount and the VTXO record carries no deposit
+ * txid). The second deposit is claimed to the correct invoice and flagged
+ * registration-blocked rather than credited to the wrong VTXO or dropped;
+ * retry after the first VTXO is spent settles it.
  */
 app.post("/api/tachi/merchant-vault/connect", async (request: any, reply) => {
   const auth = authOf(request);
@@ -1708,8 +1828,17 @@ app.post("/api/tachi/invoices/:id/pay-vault", async (request: any, reply) => {
   if (aggregate.invoice.status !== "pending") {
     return reply.code(409).send(envelope(request.id, null, { error: `Invoice is ${aggregate.invoice.status}; only a pending invoice can be paid through the merchant vault` }));
   }
-  if (Date.parse(aggregate.invoice.expiresAt) <= Date.now()) {
-    return reply.code(409).send(envelope(request.id, null, { error: "Invoice expired before a payment was started. Issue a new invoice." }));
+  // No expiry refusal here: a watcher started (or still running) after
+  // expiry is how a late deposit is reconciled and settled flagged late.
+  // The checkout page offers no payment actions after expiry.
+  const { summary: existingSummary, vaultPayments } = invoicePaymentState(aggregate);
+  if (existingSummary.amountReceivedSats > 0n) {
+    const failed = vaultPayments.find((payment) => payment.status === "failed");
+    return reply.code(409).send(envelope(request.id, null, {
+      error: failed
+        ? `This invoice already has ${existingSummary.amountReceivedSats} sats claimed (${existingSummary.amountRemainingSats} still owed). Retry payment ${failed.id} to keep watching for the remainder instead of starting a second watcher.`
+        : `This invoice already has ${existingSummary.amountReceivedSats} sats claimed (${existingSummary.amountRemainingSats} still owed); its existing payment owns the remainder.`,
+    }));
   }
   const inFlight = inFlightTachiPayment(aggregate.invoice.id);
   if (inFlight) {
@@ -1722,13 +1851,15 @@ app.post("/api/tachi/invoices/:id/pay-vault", async (request: any, reply) => {
   if (merchantVault.custody !== "server") {
     return reply.code(409).send(envelope(request.id, null, { error: PAY_VAULT_REQUIRES_DEMO }));
   }
-  // Signet blocks average ~10 minutes and the watcher waits up to the pay-vault
-  // deadline; the invoice's 15-minute expiry would otherwise expire it out
-  // from under a payment already on its way. Extend it to the watch deadline.
-  aggregate.invoice.expiresAt = new Date(Date.now() + tachiPayVaultDeadlineMs()).toISOString();
   let payment;
   try {
-    payment = startTachiPayVaultPayment(aggregate.invoice.id, aggregate.invoice.amountSats, onTachiPayVaultSettled, aggregateStoreId(aggregate));
+    payment = startTachiPayVaultPayment(
+      aggregate.invoice.id,
+      aggregate.invoice.amountSats,
+      tachiPayVaultHandlers,
+      aggregateStoreId(aggregate),
+      aggregate.invoice.expiresAt,
+    );
   } catch (error) {
     return reply.code(409).send(envelope(request.id, null, { error: error instanceof Error ? error.message : String(error) }));
   }
@@ -1760,7 +1891,7 @@ app.post("/api/tachi/invoices/:id/pay-vault/:paymentId/retry", async (request: a
   }
   let payment;
   try {
-    payment = retryTachiPayVaultPayment(request.params.paymentId, onTachiPayVaultSettled);
+    payment = retryTachiPayVaultPayment(request.params.paymentId, tachiPayVaultHandlers);
   } catch (error) {
     return reply.code(409).send(envelope(request.id, null, { error: error instanceof Error ? error.message : String(error) }));
   }
@@ -1804,8 +1935,19 @@ app.post("/api/tachi/invoices/:id/pay-instant", async (request: any, reply) => {
     return reply.code(409).send(envelope(request.id, null, { error: "Invoice expired before a payment was started. Issue a new invoice." }));
   }
   const inFlight = inFlightTachiPayment(aggregate.invoice.id);
-  if (inFlight) {
+  // After a partial vault deposit the customer may settle the remainder
+  // instantly; the watcher is cancelled on settlement so it cannot claim a
+  // stray top-up afterwards. A merely-watching vault payment (nothing
+  // received yet) still blocks: its deposit may already be in flight.
+  const { summary: instantSummary, vaultPayments: instantVaultPayments } = invoicePaymentState(aggregate);
+  const partialVaultInFlight = inFlight?.rail === "tachi-pay-vault"
+    && instantVaultPayments.some((payment) => payment.id === inFlight.id && payment.status === "partial");
+  if (inFlight && !partialVaultInFlight) {
     return reply.code(409).send(envelope(request.id, null, { error: `A ${inFlight.rail} payment for this invoice is already in flight (payment ${inFlight.id}); wait for it to settle or fail before starting another` }));
+  }
+  const instantAmountSats = instantSummary.amountRemainingSats;
+  if (instantAmountSats <= 0n) {
+    return reply.code(409).send(envelope(request.id, null, { error: "This invoice is already covered by claimed deposits; no instant payment is needed." }));
   }
   // Demo-pool guard: a registered store may only spend a small
   // lifetime allowance from the operator-funded customer vault (see
@@ -1814,7 +1956,7 @@ app.post("/api/tachi/invoices/:id/pay-instant", async (request: any, reply) => {
   // startTachiPayInstantPayment as the race-proof backstop.
   const demoRefusal = payInstantDemoRefusal(
     aggregateStoreId(aggregate),
-    aggregate.invoice.amountSats,
+    instantAmountSats,
     listTachiPayInstantPayments(),
   );
   if (demoRefusal) {
@@ -1831,7 +1973,7 @@ app.post("/api/tachi/invoices/:id/pay-instant", async (request: any, reply) => {
   }
   let payment;
   try {
-    payment = startTachiPayInstantPayment(aggregate.invoice.id, aggregate.invoice.amountSats, onTachiPayInstantSettled, aggregateStoreId(aggregate));
+    payment = startTachiPayInstantPayment(aggregate.invoice.id, instantAmountSats, onTachiPayInstantSettled, aggregateStoreId(aggregate));
   } catch (error) {
     return reply.code(409).send(envelope(request.id, null, { error: error instanceof Error ? error.message : String(error) }));
   }
@@ -1921,7 +2063,7 @@ app.get("/api/overview", async (request: any) => {
   const settled = all.filter((item) => item.lifecycle === "SETTLED");
   const refunded = all.filter((item) => item.lifecycle === "REFUNDED");
   const pending = all.filter((item) => {
-    const status = merchantInvoiceStatus(item, Date.now(), { partial: invoiceHasPartial(item.invoice.id) });
+    const status = invoicePaymentState(item).merchantStatus;
     return status === "New" || status === "Processing";
   });
   const settledSats = settled.reduce((sum, item) => sum + item.invoice.amountSats, 0n);
@@ -1932,7 +2074,8 @@ app.get("/api/overview", async (request: any) => {
     settledCount: settled.length,
     settledSats,
     pendingCount: pending.length,
-    pendingSats: pending.reduce((sum, item) => sum + item.invoice.amountSats, 0n),
+    pendingSats: pending.reduce((sum, item) => sum + invoicePaymentState(item).summary.amountRemainingSats, 0n),
+    excessSats: settled.reduce((sum, item) => sum + invoicePaymentState(item).summary.excessSats, 0n),
     refundedSats: refunded.reduce((sum, item) => sum + item.invoice.amountSats, 0n),
     revenueSats: settledSats,
     // The finite demo pool pay-instant spends from is global operator
@@ -2038,6 +2181,13 @@ async function issueMerchantInvoice(body: any, options?: { sandbox?: boolean; pa
   if (rawWebhookUrl && !webhookUrl) {
     return { error: "Webhook URL requires HTTPS, an exact SATSLOOM_WEBHOOK_ALLOWED_ORIGINS match, and SATSLOOM_WEBHOOK_SECRET" };
   }
+  // Configurable expiry (BTCPay-style), 15 minutes by default. A payment
+  // covering after expiry still settles, flagged late.
+  if (body?.expirySeconds !== undefined
+    && (!Number.isInteger(body.expirySeconds) || body.expirySeconds <= 0 || body.expirySeconds > 86_400)) {
+    return { error: "expirySeconds must be an integer between 1 and 86400" };
+  }
+  const expirySeconds = body?.expirySeconds ?? 15 * 60;
   const now = new Date();
   const invoice: Invoice = {
     id: crypto.randomUUID(),
@@ -2048,7 +2198,7 @@ async function issueMerchantInvoice(body: any, options?: { sandbox?: boolean; pa
     redirectUrl,
     status: "created",
     createdAt: now.toISOString(),
-    expiresAt: new Date(now.getTime() + 15 * 60_000).toISOString(),
+    expiresAt: new Date(now.getTime() + expirySeconds * 1000).toISOString(),
   };
   const checkoutToken = newCheckoutToken();
   const aggregate = markQuoted(createInvoiceAggregate(invoice));
@@ -2158,7 +2308,7 @@ app.get("/api/invoices", async (request: any, reply) => {
       return true;
     })
     .filter((row) => books === "all" || (books === "test" ? row.sandbox === true : row.sandbox !== true))
-    .filter((row) => !statusFilter || String(row.merchantStatus).toLowerCase() === statusFilter)
+    .filter((row) => !statusFilter || String(row.merchantStatus).toLowerCase() === statusFilter || (row.paymentExceptions ?? []).includes(statusFilter))
     .filter((row) => {
       if (!q) return true;
       const haystack = [row.id, row.orderId, row.memo, row.buyerEmail, row.merchantStatus].filter(Boolean).join(" ").toLowerCase();
@@ -2199,7 +2349,7 @@ app.get("/api/invoices/export.csv", async (request: any, reply) => {
     })
     .map((aggregate) => ({ aggregate, view: invoiceView(aggregate, true) }))
     .filter(({ view }) => books === "all" || (books === "test" ? view.sandbox === true : view.sandbox !== true))
-    .filter(({ view }) => !statusFilter || String(view.merchantStatus).toLowerCase() === statusFilter)
+    .filter(({ view }) => !statusFilter || String(view.merchantStatus).toLowerCase() === statusFilter || (view.paymentExceptions ?? []).includes(statusFilter))
     .filter(({ view }) => {
       if (!q) return true;
       const haystack = [view.id, view.orderId, view.memo, view.buyerEmail, view.merchantStatus].filter(Boolean).join(" ").toLowerCase();
@@ -2222,6 +2372,8 @@ app.get("/api/invoices/export.csv", async (request: any, reply) => {
         sandbox: view.sandbox === true,
         amountSats: String(view.amountSats),
         amountReceivedSats: String(view.amountReceivedSats ?? "0"),
+        excessSats: String(view.excessSats ?? "0"),
+        paymentExceptions: (view.paymentExceptions ?? []).join("; "),
         currency: view.pricing?.currency,
         fiatAmount: view.pricing?.amount,
         memo: view.memo,
@@ -2993,10 +3145,10 @@ registerCommerceRoutes(app, {
     return [...aggregates.values()]
       .filter((item) => aggregateStoreId(item) === storeId && (item.sandbox === true) === sandbox)
       .filter((item) => {
-        const status = merchantInvoiceStatus(item, Date.now(), { partial: invoiceHasPartial(item.invoice.id) });
+        const status = invoicePaymentState(item).merchantStatus;
         return status === "New" || status === "Processing";
       })
-      .reduce((sum, item) => sum + item.invoice.amountSats, 0n);
+      .reduce((sum, item) => sum + invoicePaymentState(item).summary.amountRemainingSats, 0n);
   },
   instantCredits: (storeId: string) => {
     const spent = spentVtxoIds();
@@ -3060,7 +3212,7 @@ if (process.env.NODE_ENV !== "test" && !process.env.VERCEL) {
       } catch (error) {
         app.log?.error?.({ err: error }, "merchant vault restore failed; pay-to-vault payments will not resume until the vault is restored");
       }
-      if (vaultRestored) restoreTachiPayVaultPayments(onTachiPayVaultSettled);
+      if (vaultRestored) restoreTachiPayVaultPayments(tachiPayVaultHandlers);
       // The customer vault restores the same way, and any instant payment
       // interrupted mid-transfer is marked failed on restore (never
       // resumed — re-running it would double-spend).

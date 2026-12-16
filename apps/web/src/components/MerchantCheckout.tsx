@@ -16,6 +16,7 @@ import {
 } from "../lib/wallet";
 import { useXverseRoute } from "../lib/use-xverse-route";
 import { checkoutQrPayload, closedCheckoutCopy, isPayableCheckout } from "../lib/checkout-qr";
+import { amountToPaySats, checkoutExceptionNotices, exceptionPaymentLabel, hasException } from "../lib/payment-exception";
 
 type InvoiceView = {
   id: string;
@@ -26,6 +27,10 @@ type InvoiceView = {
   storeName?: string;
   expiresAt: string;
   merchantStatus: string;
+  amountReceivedSats?: string;
+  amountRemainingSats?: string;
+  excessSats?: string;
+  paymentExceptions?: string[];
   sandbox?: boolean;
   payInstantDemo?: {
     capped: boolean;
@@ -177,7 +182,7 @@ export function MerchantCheckout() {
       }
       if (!payAddress) throw new Error("No payment address yet.");
       const wallets = detectWallets(window);
-      const amountSats = Number(invoice.amountSats);
+      const amountSats = Number(amountToPaySats(invoice));
       // Xverse only: it can be asked to add/switch to Tachi signet, so the
       // deposit cannot silently land on public signet. No other wallet is
       // offered — UniSat cannot be switched to Tachi signet at all.
@@ -239,7 +244,7 @@ export function MerchantCheckout() {
     }
   };
 
-  const label = paymentLabel(invoice?.merchantStatus);
+  const label = invoice ? exceptionPaymentLabel(invoice) : paymentLabel(undefined);
   const done = invoice?.merchantStatus === "Settled" || invoice?.merchantStatus === "Refunded";
   const clock = `${String(Math.floor(remaining / 60)).padStart(2, "0")}:${String(remaining % 60).padStart(2, "0")}`;
   const spanRef = useRef(0);
@@ -253,7 +258,7 @@ export function MerchantCheckout() {
         invoiceId: invoice.id,
         token,
         address,
-        amountSats: invoice.amountSats,
+        amountSats: amountToPaySats(invoice),
       })
     : "";
   const statusChips = (
@@ -372,6 +377,14 @@ export function MerchantCheckout() {
               ? <p className="co-test">{TEST_PAYMENT_NOTE}</p>
               : payable && <p className="co-live-pill"><i aria-hidden="true" />Live · Tachi signet</p>}
             {!done && renderAmountBlock(false)}
+            {!done && checkoutExceptionNotices(invoice)
+              .filter((notice) => notice.kind === "partial" || notice.kind === "registration-blocked")
+              .map((notice) => (
+                <section key={notice.kind} className="co-exception" role="status" aria-label={notice.heading}>
+                  <h2>{notice.heading}</h2>
+                  <p>{notice.body}</p>
+                </section>
+              ))}
             {done ? (
               <section className="co-receipt">
                 <ReceiptVaultMotion
@@ -380,6 +393,12 @@ export function MerchantCheckout() {
                 />
                 <h2 className="co-rise" style={riseStyle(0)}>{label}</h2>
                 {renderAmountBlock(true)}
+                {checkoutExceptionNotices(invoice).map((notice) => (
+                  <section key={notice.kind} className="co-exception" role="status" aria-label={notice.heading}>
+                    <h2>{notice.heading}</h2>
+                    <p>{notice.body}</p>
+                  </section>
+                ))}
                 {invoice.merchantStatus === "Settled" && (
                   <p className="co-return-note co-rise" style={riseStyle(220)}>
                     This page is your receipt — screenshot or bookmark it. No email receipt is sent.
@@ -430,7 +449,11 @@ export function MerchantCheckout() {
                   {statusChips}
                 </QrCard>
                 <div className="co-choice">
-                  <button type="button" className="co-primary" disabled={busy} onClick={payInstant}>Pay instantly with Tachi</button>
+                  <button type="button" className="co-primary" disabled={busy} onClick={payInstant}>
+                    {hasException(invoice, "partial")
+                      ? `Pay remaining ${formatSats(invoice.amountRemainingSats)} sats instantly`
+                      : "Pay instantly with Tachi"}
+                  </button>
                   <p>Pays your key on Tachi. Confirms in seconds.</p>
                   {invoice.payInstantDemo?.capped && (
                     <p>
@@ -465,7 +488,7 @@ export function MerchantCheckout() {
                           </button>
                         )}
                         {xverseRoute.appUrlError && <p className="co-error" role="alert">{xverseRoute.appUrlError}</p>}
-                        <p>Send exactly {formatSats(invoice.amountSats)} sats.</p>
+                        <p>Send {formatSats(amountToPaySats(invoice))} sats{hasException(invoice, "partial") ? " more" : ""}.</p>
                         <p>
                           Paying continues inside the Xverse app: this checkout opens in the Xverse
                           browser, then tap Pay with Xverse and approve the Tachi signet switch there.
@@ -479,7 +502,7 @@ export function MerchantCheckout() {
                     ) : (
                       <>
                         <button type="button" className="co-secondary" disabled={busy} onClick={pay}>{busy ? "Paying…" : "Pay with Xverse"}</button>
-                        <p>Send exactly {formatSats(invoice.amountSats)} sats.</p>
+                        <p>Send {formatSats(amountToPaySats(invoice))} sats{hasException(invoice, "partial") ? " more" : ""}.</p>
                         {xverseRoute.route === "install" && (
                           <p>
                             No Xverse yet?{" "}

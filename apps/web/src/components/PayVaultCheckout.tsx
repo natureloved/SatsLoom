@@ -43,8 +43,13 @@ type PayVaultPayment = {
   invoiceId: string;
   amountSats: string;
   vaultAddress: string;
-  status: "watching" | "paid" | "failed";
+  status: "watching" | "partial" | "paid" | "failed" | "cancelled";
   stage: string;
+  amountReceivedSats?: string;
+  amountRemainingSats?: string;
+  excessSats?: string;
+  exceptions?: string[];
+  deposits?: Array<{ txid: string; amountSats: string; bitcoinExplorerUrl?: string }>;
   deposit: { txid: string; explorerUrl: string; bitcoinExplorerUrl?: string; amountSats?: string } | null;
   registration: { broadcastHash: string; explorerUrl: string; vtxoId: string; feeSats: string } | null;
   error: string | null;
@@ -79,7 +84,7 @@ export function PayVaultCheckout({ onPaid }: Props) {
   // ~10 minutes, so a settlement takes a while; the payment record is the
   // source of truth, not this view.
   useEffect(() => {
-    if (!payment || !invoiceId || payment.status !== "watching") return;
+    if (!payment || !invoiceId || (payment.status !== "watching" && payment.status !== "partial")) return;
     const timer = setInterval(async () => {
       try {
         const response = await fetch(`/api/tachi/invoices/${encodeURIComponent(invoiceId)}/pay-vault/${encodeURIComponent(payment.id)}`);
@@ -170,7 +175,7 @@ export function PayVaultCheckout({ onPaid }: Props) {
     setWalletError("");
     setWalletBusy(true);
     try {
-      const amountSats = Number(payment.amountSats);
+      const amountSats = Number(payment.amountRemainingSats ?? payment.amountSats);
       const { request, BitcoinNetworkType, AddressPurpose } = await import("sats-connect");
       await switchXverseToTachiSignet((method, params) =>
         request(method, { ...params, type: BitcoinNetworkType.Signet }),
@@ -198,7 +203,7 @@ export function PayVaultCheckout({ onPaid }: Props) {
     }
   };
 
-  const watching = payment !== null && payment.status === "watching";
+  const watching = payment !== null && (payment.status === "watching" || payment.status === "partial");
 
   return (
     <div className="live-panel panel rv d1" style={{ marginTop: 16 }}>
@@ -242,7 +247,7 @@ export function PayVaultCheckout({ onPaid }: Props) {
 
       <div className="live-notes">
         <span><b>{TACHI_SIGNET_WARNING}</b></span>
-        <span>Pay the exact amount in L1 BTC to the merchant vault address below from a wallet on Tachi signet, or connect Xverse below and SatsLoom will ask it to switch.</span>
+        <span>Pay in L1 BTC to the merchant vault address below from a wallet on Tachi signet, or connect Xverse below and SatsLoom will ask it to switch. A partial payment is recorded and can be topped up; an overpayment settles with the excess recorded.</span>
         <span>The merchant's funds land in Tachi as a VTXO. Test coins only — they have no fiat value.</span>
       </div>
 
@@ -252,7 +257,7 @@ export function PayVaultCheckout({ onPaid }: Props) {
         </summary>
         <ol className="live-steps">
           <li>
-            <b>Pay the vault address, on Tachi signet.</b> Send exactly the invoice amount to the merchant's Tachi vault P2TR address shown below, from a wallet connected to Tachi signet (rpc-signet.tachibtc.com). Public signet looks identical — same tb1… addresses — but it is a different chain and the payment will never credit. A deposit is a plain Bitcoin transaction your wallet signs alone.
+            <b>Pay the vault address, on Tachi signet.</b> Send the invoice amount to the merchant's Tachi vault P2TR address shown below, from a wallet connected to Tachi signet (rpc-signet.tachibtc.com). Public signet looks identical — same tb1… addresses — but it is a different chain and the payment will never credit. A deposit is a plain Bitcoin transaction your wallet signs alone.
           </li>
           <li>
             <b>The API watches and registers.</b> Once a block confirms the deposit, the API registers it as a VTXO (TxVaultOpen) and marks the invoice paid — usually within one signet block (~10 minutes).
@@ -291,19 +296,29 @@ export function PayVaultCheckout({ onPaid }: Props) {
             </span>
           </div>
           <div className="detail-item">
-            <span>Pay exactly:</span>
+            <span>{payment.status === "partial" ? "Still owed:" : "Pay:"}</span>
             <span>
-              <code>{payment.amountSats} sats</code>{" "}
-              <button type="button" onClick={() => { void copy("amount", payment.amountSats); }}>
+              <code>{payment.amountRemainingSats ?? payment.amountSats} sats</code>{" "}
+              <button type="button" onClick={() => { void copy("amount", payment.amountRemainingSats ?? payment.amountSats); }}>
                 {copied === "amount" ? "Copied" : "Copy"}
               </button>
             </span>
           </div>
+          {(payment.amountReceivedSats ?? "0") !== "0" && (
+            <div className="detail-item">
+              <span>Received:</span>
+              <code>
+                {payment.amountReceivedSats} of {payment.amountSats} sats
+                {(payment.exceptions ?? []).length > 0 ? ` · ${payment.exceptions!.join(" · ")}` : ""}
+                {payment.excessSats && payment.excessSats !== "0" ? ` · ${payment.excessSats} sats excess` : ""}
+              </code>
+            </div>
+          )}
           <div className="detail-item">
             <span>Status:</span>
             <code>{payment.status} · {payment.stage}</code>
           </div>
-          {payment.status === "watching" && (
+          {(payment.status === "watching" || payment.status === "partial") && (
             <div style={{ marginTop: 12 }}>
               <div>
                 <b>Pay from your wallet</b> — one click; keys stay in your wallet. Xverse will be asked to switch to Tachi signet first.
@@ -340,7 +355,7 @@ export function PayVaultCheckout({ onPaid }: Props) {
                     Connected: {wallet.provider} · <code>{wallet.address.slice(0, 12)}…{wallet.address.slice(-6)}</code>
                   </span>
                   <button type="button" className="live-go" disabled={walletBusy || sentTxid !== null} onClick={() => { void payWithWallet(); }}>
-                    {walletBusy ? "Sending…" : sentTxid ? "Sent" : `Pay ${payment.amountSats} sats from wallet`}
+                    {walletBusy ? "Sending…" : sentTxid ? "Sent" : `Pay ${payment.amountRemainingSats ?? payment.amountSats} sats from wallet`}
                   </button>
                   <button type="button" disabled={walletBusy} onClick={() => { setWallet(null); setSentTxid(null); }}>
                     Disconnect
@@ -400,7 +415,11 @@ export function PayVaultCheckout({ onPaid }: Props) {
           {payment.status === "paid" && (
             <div className="detail-item">
               <span>Result:</span>
-              <span>Invoice paid — the merchant holds a VTXO for {payment.amountSats} sats. Verify both transactions via the links above.</span>
+              <span>
+                Invoice paid — the merchant holds VTXOs for {payment.amountReceivedSats ?? payment.amountSats} sats
+                {(payment.exceptions ?? []).length > 0 ? ` (${payment.exceptions!.join(", ")})` : ""}.
+                Verify the transactions via the links above.
+              </span>
             </div>
           )}
         </div>

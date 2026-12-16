@@ -16,6 +16,8 @@ export type InvoiceCsvRow = {
   sandbox: boolean;
   amountSats: string;
   amountReceivedSats: string;
+  excessSats?: string;
+  paymentExceptions?: string;
   currency?: string;
   fiatAmount?: string;
   memo?: string;
@@ -34,6 +36,8 @@ export const INVOICE_CSV_HEADER = [
   "mode",
   "amount_sats",
   "amount_received_sats",
+  "excess_sats",
+  "payment_exceptions",
   "currency",
   "fiat_amount",
   "description",
@@ -62,6 +66,8 @@ export function buildInvoiceCsv(rows: InvoiceCsvRow[]): string {
       row.sandbox ? "test" : "live",
       row.amountSats,
       row.amountReceivedSats,
+      row.excessSats ?? "0",
+      row.paymentExceptions ?? "",
       row.currency ?? "sats",
       row.fiatAmount ?? "",
       row.memo ?? "",

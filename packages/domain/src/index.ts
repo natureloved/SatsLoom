@@ -103,6 +103,66 @@ function receivedSats(aggregate: InvoiceAggregate): bigint {
 }
 
 /**
+ * BTCPay-style payment exceptions. They ride alongside the merchant
+ * status, they do not replace it: a Settled invoice can be `overpaid`
+ * and/or `late`; an unpaid one with some sats in is `partial` (Processing
+ * until expiry, then Invalid — the sats are recorded, never dropped).
+ */
+export type InvoicePaymentException = "partial" | "overpaid" | "late";
+
+export type InvoicePaymentSummary = {
+  amountSats: bigint;
+  amountReceivedSats: bigint;
+  /** Still owed before the invoice can settle. Zero once covered. */
+  amountRemainingSats: bigint;
+  /** Received above the invoice amount. Zero unless overpaid. */
+  excessSats: bigint;
+  exceptions: InvoicePaymentException[];
+};
+
+/**
+ * The one place partial/over/late arithmetic lives, so the watcher, the
+ * API views, CSV and the web copy can never disagree about what is owed.
+ * `late` is only asserted when the caller knows the covering payment
+ * committed after expiry (settlement.late) — an unpaid expired invoice
+ * is Expired/Invalid, not "late".
+ */
+export function invoicePaymentSummary(input: {
+  amountSats: bigint;
+  amountReceivedSats: bigint;
+  late?: boolean;
+}): InvoicePaymentSummary {
+  const received = input.amountReceivedSats > 0n ? input.amountReceivedSats : 0n;
+  const remaining = received >= input.amountSats ? 0n : input.amountSats - received;
+  const excess = received > input.amountSats ? received - input.amountSats : 0n;
+  const exceptions: InvoicePaymentException[] = [];
+  if (received > 0n && received < input.amountSats) exceptions.push("partial");
+  if (excess > 0n) exceptions.push("overpaid");
+  if (input.late === true && received >= input.amountSats) exceptions.push("late");
+  return {
+    amountSats: input.amountSats,
+    amountReceivedSats: received,
+    amountRemainingSats: remaining,
+    excessSats: excess,
+    exceptions,
+  };
+}
+
+/** Summary for an aggregate, honouring a caller-known received total (e.g. claimed vault deposits). */
+export function aggregatePaymentSummary(
+  aggregate: InvoiceAggregate,
+  receivedOverride?: bigint,
+): InvoicePaymentSummary {
+  const stored = receivedSats(aggregate);
+  const received = receivedOverride !== undefined && receivedOverride > stored ? receivedOverride : stored;
+  return invoicePaymentSummary({
+    amountSats: aggregate.invoice.amountSats,
+    amountReceivedSats: received,
+    late: aggregate.settlement?.late === true,
+  });
+}
+
+/**
  * BTCPay-style status for the merchant console.
  *
  * Expired is derived from `expiresAt` while the invoice is still unpaid, so a
@@ -130,6 +190,9 @@ export function merchantInvoiceStatus(
   const received = receivedSats(aggregate);
   const partial = extras?.partial === true || (received > 0n && received < aggregate.invoice.amountSats);
   if (partial) return expired ? "Invalid" : "Processing";
+  // Covered (exact or overpaid) but not yet settled — e.g. registration
+  // still running or blocked. Never New/Expired: money is in.
+  if (received >= aggregate.invoice.amountSats && received > 0n) return expired ? "Invalid" : "Processing";
   if (PROCESSING_LIFECYCLES.has(aggregate.lifecycle)) return "Processing";
   if (expired) return "Expired";
   return "New";

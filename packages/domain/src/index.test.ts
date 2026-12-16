@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { confirmPayment, createInvoiceAggregate, markQuoted, merchantInvoiceStatus, settleInvoice, selectSettlementRoute, RetryableSettlementError } from "./index.js";
+import { confirmPayment, createInvoiceAggregate, invoicePaymentSummary, markQuoted, merchantInvoiceStatus, settleInvoice, selectSettlementRoute, RetryableSettlementError } from "./index.js";
 
 const now = Date.parse("2026-01-01T00:00:00.000Z");
 const merchant: any = { settlementPolicy: { maxFeeSats: 1_000n, maxSettlementSeconds: 600, feeWeight: .2, latencyWeight: .35, exitRiskWeight: .35, liquidityPenalty: .1 } };
@@ -123,5 +123,25 @@ describe("invoice settlement state machine", () => {
     refunded.lifecycle = "REFUNDED";
     refunded.invoice.status = "refunded";
     expect(merchantInvoiceStatus(refunded, now)).toBe("Refunded");
+  });
+  it("summarises partial, overpaid and late exceptions", () => {
+    expect(invoicePaymentSummary({ amountSats: 10_000n, amountReceivedSats: 0n }))
+      .toMatchObject({ amountRemainingSats: 10_000n, excessSats: 0n, exceptions: [] });
+    expect(invoicePaymentSummary({ amountSats: 10_000n, amountReceivedSats: 4_000n }))
+      .toMatchObject({ amountRemainingSats: 6_000n, excessSats: 0n, exceptions: ["partial"] });
+    expect(invoicePaymentSummary({ amountSats: 10_000n, amountReceivedSats: 12_500n }))
+      .toMatchObject({ amountRemainingSats: 0n, excessSats: 2_500n, exceptions: ["overpaid"] });
+    expect(invoicePaymentSummary({ amountSats: 10_000n, amountReceivedSats: 12_500n, late: true }).exceptions)
+      .toEqual(["overpaid", "late"]);
+    // Late is never asserted for an unpaid/partial invoice.
+    expect(invoicePaymentSummary({ amountSats: 10_000n, amountReceivedSats: 4_000n, late: true }).exceptions)
+      .toEqual(["partial"]);
+  });
+
+  it("keeps a covered-but-unsettled invoice Processing, Invalid after expiry", () => {
+    const covered = markQuoted(createInvoiceAggregate({ ...invoice, id: "status-covered" }));
+    covered.amountReceivedSats = 60_000n;
+    expect(merchantInvoiceStatus(covered, now)).toBe("Processing");
+    expect(merchantInvoiceStatus(covered, now + 900_001)).toBe("Invalid");
   });
 });

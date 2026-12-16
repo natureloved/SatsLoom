@@ -36,7 +36,8 @@ describe("invoice CSV export", () => {
     const lines = csv.split("\r\n");
     expect(lines[0]).toContain("invoice_id,created_at");
     expect(lines[1]).toContain('"Barbing, trim"');
-    expect(lines[1]).toContain(",live,5000,5000,sats,,");
+    expect(lines[1]).toContain(",live,5000,5000,0,,sats,,");
+    expect(lines[0]).toContain("excess_sats,payment_exceptions");
     expect(csv.endsWith("\r\n")).toBe(true);
   });
 

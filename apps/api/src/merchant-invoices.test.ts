@@ -290,7 +290,7 @@ describe("merchant invoices", () => {
     expect(still.json().data.merchantStatus).toBe("Settled");
   });
 
-  it("keeps an underpayment unsettled and visible", async () => {
+  it("keeps a pre-existing underpayment unclaimed, unsettled and visible", async () => {
     setTachiMerchantVaultAdapterFactory(() => ({
       ...merchantAdapter(),
       listConfirmedVaultDeposits: async () => [{ txid: "e".repeat(64), amountSats: 4000n }],
@@ -307,11 +307,18 @@ describe("merchant invoices", () => {
     }
     const invoice = await app.inject({ method: "GET", url: `/api/invoices/${invoiceId}` });
     expect(invoice.json().data.lifecycle).not.toBe("SETTLED");
-    // The watch extends expiry to the short test deadline, so the invoice may
-    // already be past expiresAt when we read it. Either way it is not settled.
-    expect(["Processing", "Invalid"]).toContain(invoice.json().data.merchantStatus);
+    // The 4,000-sat deposit was already in the shared vault before this
+    // watcher started, so it is not attributed to this invoice (it could
+    // belong to anything): recorded as unmatched, never silently credited
+    // or dropped. A partial that arrives after the watcher starts is
+    // claimed instead (see tachi-pay-vault lifecycle tests). Expiry is no
+    // longer extended by the watch, so the invoice is still New.
+    expect(invoice.json().data.merchantStatus).toBe("New");
+    expect(invoice.json().data.amountReceivedSats).toBe("0");
+    expect(invoice.json().data.paymentExceptions).toEqual([]);
     const payment = invoice.json().data.payments.find((row: { id: string }) => row.id === paymentId);
     expect(payment.unmatchedDeposits[0].amountSats).toBe("4000");
+    expect(payment.amountReceivedSats).toBe("0");
   });
 
   it("leaves the invoice settled when the Tachi refund transfer fails", async () => {

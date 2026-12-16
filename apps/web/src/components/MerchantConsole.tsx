@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { apiBase, apiFetch, isHeaderSafeCredential, authHeaders, operatorToken, setOperatorToken } from "../lib/api";
 import { formatFiat, formatSats, paymentLabel } from "../lib/payment-label";
+import { exceptionPaymentLabel, merchantExceptionNotices } from "../lib/payment-exception";
 import { friendlyActionError } from "../lib/action-error";
 import { dashboardVaultCopy } from "../lib/custody-copy";
 import { LIVE_MODE_BANNER, TEST_MODE_BANNER, TEST_MODE_SETTING_HELP } from "../lib/mode-copy";
@@ -25,9 +26,20 @@ type InvoiceRow = {
   createdAt: string;
   merchantStatus: string;
   storeName?: string;
-  settlement?: { txid?: string; explorerUrl?: string; bitcoinExplorerUrl?: string; routeId?: string; simulation?: boolean; late?: boolean } | null;
+  amountReceivedSats?: string;
+  amountRemainingSats?: string;
+  excessSats?: string;
+  paymentExceptions?: string[];
+  settlement?: { txid?: string; explorerUrl?: string; bitcoinExplorerUrl?: string; routeId?: string; simulation?: boolean; late?: boolean; excessSats?: string } | null;
   events?: Array<{ id: string; type: string; at: string; simulation: boolean }>;
-  payments?: Array<{ id: string; rail: string; status: string; amountSats: string; txid?: string; explorerUrl?: string; bitcoinExplorerUrl?: string; error?: string | null }>;
+  payments?: Array<{
+    id: string; rail: string; status: string; amountSats: string;
+    amountReceivedSats?: string; amountRemainingSats?: string; excessSats?: string;
+    exceptions?: string[]; late?: boolean;
+    deposits?: Array<{ txid: string; amountSats: string; bitcoinExplorerUrl?: string; registration?: { vtxoId: string; explorerUrl: string } | null; registrationError?: string }>;
+    unmatchedDeposits?: Array<{ txid: string; amountSats?: string; bitcoinExplorerUrl?: string }>;
+    txid?: string; explorerUrl?: string; bitcoinExplorerUrl?: string; error?: string | null;
+  }>;
   checkoutUrl?: string;
   sandbox?: boolean;
   pricing?: { currency: string; amount: string } | null;
@@ -91,6 +103,10 @@ const FILTERS: Array<{ value: string; label: string }> = [
   { value: "Settled", label: "Paid" },
   { value: "Expired", label: "Expired" },
   { value: "Refunded", label: "Refunded" },
+  { value: "Invalid", label: "Could not complete" },
+  { value: "partial", label: "Partially paid" },
+  { value: "overpaid", label: "Overpaid" },
+  { value: "late", label: "Paid late" },
 ];
 
 function when(iso?: string): string {
@@ -276,6 +292,26 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
       await load();
     } catch (cause) {
       setRefundError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const retryVaultPayment = async (paymentId: string) => {
+    if (!detail) return;
+    setBusy(true);
+    setError("");
+    try {
+      await apiFetch(`/api/tachi/invoices/${detail.id}/pay-vault/${paymentId}/retry`, {
+        method: "POST",
+        headers: authHeaders(),
+        body: JSON.stringify({}),
+      });
+      setNotice("Watcher restarted — it keeps every deposit already claimed to this invoice.");
+      await openDetail(detail.id);
+      await load();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
       setBusy(false);
     }
@@ -481,16 +517,22 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
               <button type="button" className="mc-text inv-back" onClick={() => setDetail(null)}>← All invoices</button>
               <div className="inv-head">
                 <h2>{detail.orderId ? `Order ${detail.orderId}` : "Invoice"}</h2>
-                <span className={`pay-label pay-${detail.merchantStatus.toLowerCase()}`}>{paymentLabel(detail.merchantStatus)}</span>
+                <span className={`pay-label pay-${detail.merchantStatus.toLowerCase()}`}>{exceptionPaymentLabel(detail)}</span>
               </div>
               <p className="inv-amount">{amountLabel(detail)}</p>
               {detail.memo && <p className="inv-memo">{detail.memo}</p>}
+              {merchantExceptionNotices(detail).map((notice) => (
+                <section key={notice.kind} className="inv-exception" role="status" aria-label={notice.heading}>
+                  <h3>{notice.heading}</h3>
+                  <p>{notice.body}</p>
+                </section>
+              ))}
               {(detail.events ?? []).length > 0 && (
                 <ol className="inv-timeline">
                   {(detail.events ?? []).map((event) => (
                     <li key={event.id}>
                       <span className="inv-dot" aria-hidden="true" />
-                      <span className="inv-event">{event.type.replaceAll(".", " ")}</span>
+                      <span className="inv-event">{event.type.replaceAll(/[._]/g, " ")}</span>
                       <time>{when(event.at)}</time>
                     </li>
                   ))}
@@ -505,9 +547,39 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
                   <div className="inv-row" key={payment.id}>
                     <dt>Received</dt>
                     <dd>
-                      {formatSats(payment.amountSats)} sats · {payment.status}
+                      {formatSats(payment.amountReceivedSats ?? payment.amountSats)} of {formatSats(payment.amountSats)} sats · {payment.status}
+                      {(payment.exceptions ?? []).length > 0 && <> · {payment.exceptions!.join(" · ")}</>}
+                      {payment.amountRemainingSats && payment.amountRemainingSats !== "0" && (
+                        <> · {formatSats(payment.amountRemainingSats)} sats still owed</>
+                      )}
+                      {payment.excessSats && payment.excessSats !== "0" && (
+                        <> · {formatSats(payment.excessSats)} sats excess</>
+                      )}
                       {payment.explorerUrl && <> · <a href={payment.explorerUrl} target="_blank" rel="noreferrer">Tachi explorer ↗</a></>}
                       {payment.bitcoinExplorerUrl && <> · <a href={payment.bitcoinExplorerUrl} target="_blank" rel="noreferrer">Bitcoin explorer ↗</a></>}
+                      {(payment.deposits ?? []).map((deposit) => (
+                        <span key={deposit.txid} className="inv-deposit">
+                          Deposit {formatSats(deposit.amountSats)} sats
+                          {deposit.bitcoinExplorerUrl && <> · <a href={deposit.bitcoinExplorerUrl} target="_blank" rel="noreferrer">Bitcoin ↗</a></>}
+                          {deposit.registration
+                            ? <> · registered</>
+                            : <> · not registered yet{deposit.registrationError ? ` — ${deposit.registrationError}` : ""}</>}
+                        </span>
+                      ))}
+                      {(payment.unmatchedDeposits ?? []).map((deposit) => (
+                        <span key={deposit.txid} className="inv-deposit">
+                          Unmatched deposit {formatSats(deposit.amountSats)} sats in vault (not claimed to this invoice)
+                          {deposit.bitcoinExplorerUrl && <> · <a href={deposit.bitcoinExplorerUrl} target="_blank" rel="noreferrer">Bitcoin ↗</a></>}
+                        </span>
+                      ))}
+                      {payment.error && <span className="inv-deposit">{payment.error}</span>}
+                      {payment.rail === "tachi-pay-vault" && payment.status === "failed" && (
+                        <span className="inv-deposit">
+                          <button type="button" className="mc-secondary" disabled={busy} onClick={() => retryVaultPayment(payment.id)}>
+                            Retry watcher
+                          </button>
+                        </span>
+                      )}
                     </dd>
                   </div>
                 ))}
@@ -647,7 +719,7 @@ function InvoiceTable({ rows, onOpen, empty, fresh = [] }: { rows: InvoiceRow[];
             <td>{row.orderId || "—"}</td>
             <td>{row.memo || "—"}</td>
             <td className="num">{amountLabel(row)}</td>
-            <td><span className={`pay-label pay-${(row.merchantStatus || "new").toLowerCase()}`}>{paymentLabel(row.merchantStatus)}</span></td>
+            <td><span className={`pay-label pay-${(row.merchantStatus || "new").toLowerCase()}`}>{exceptionPaymentLabel(row)}</span></td>
           </tr>
         ))}
       </tbody>

@@ -31,6 +31,10 @@ export type Settlement = {
   simulation: boolean;
   /** True when the payment committed after the invoice expiry. The invoice is still settled — the sats arrived. */
   late?: boolean;
+  /** Sats actually received for this invoice (may exceed the invoice amount). */
+  amountReceivedSats?: string;
+  /** Received minus invoice amount, when the customer overpaid. Merchant owes/keeps per store policy; never hidden. */
+  excessSats?: string;
 };
 export type DaemonStatus = { reachable: boolean; network?: string; version?: string; mode: Mode };
 export type Validator = { id: string; endpoint?: string; online: boolean };

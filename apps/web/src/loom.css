@@ -1690,6 +1690,31 @@ html[data-theme="dark"] .co-secondary:hover { border-color: #E07840; }
    details as label/value rows below a hairline, same family as the
    invoice detail rows and the woven-frame QrCard. Sage carries the
    settled state; amber is the sats themselves, live money only. */
+/* Invoice lifecycle exceptions (partial / overpaid / late): amber-edged
+   notice on checkout and invoice detail; the sats are live money, so amber
+   carries the attention without reading as an error. */
+.co-exception,
+.inv-exception {
+  width: 100%;
+  box-sizing: border-box;
+  display: grid;
+  gap: 6px;
+  text-align: left;
+  padding: 14px 16px;
+  border: 1.5px solid var(--orange-ink, #B25E00);
+  border-radius: 16px;
+}
+.co-exception h2,
+.inv-exception h3 { margin: 0; font-size: 1.02rem; }
+.co-exception p,
+.inv-exception p { margin: 0; color: var(--ink-soft); line-height: 1.5; }
+.inv-deposit {
+  display: block;
+  margin-top: 4px;
+  color: var(--ink-soft);
+  overflow-wrap: anywhere;
+}
+
 /* Closed checkout (expired / invalid): no QR, no payment actions. */
 .co-closed {
   width: 100%;
