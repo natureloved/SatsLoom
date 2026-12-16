@@ -50,6 +50,8 @@ async function mockLiveCheckout(page: Page) {
           expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
           merchantStatus: "New",
           sandbox: false,
+          merchantCustody: "server",
+          payVault: { available: true, merchantMustSignRegistration: false },
         },
       }),
     }),
@@ -93,7 +95,7 @@ test.describe("phone browser without an Xverse provider", () => {
     expect(href).not.toContain(CHECKOUT_TOKEN);
     const origin = new URL(page.url()).origin;
     expectAppLink(href, `${origin}/#checkout/${INVOICE_ID}/handoff/${HANDOFF_CODE}`);
-    await expect(page.getByText("Send exactly 5,000 sats.")).toBeVisible();
+    await expect(page.getByText("Send 5,000 sats.")).toBeVisible();
     await expect(page.getByText(/Paying continues inside the Xverse app/)).toBeVisible();
     await expect(page.getByText(/approve the Tachi signet switch there/)).toBeVisible();
     await expect(page.getByRole("link", { name: "Get Xverse" })).toHaveAttribute(

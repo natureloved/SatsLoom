@@ -95,7 +95,7 @@ test("Xverse is the only connected wallet offered", async ({ page }) => {
   });
   await page.goto(data.checkoutUrl);
   await expect(page.getByRole("button", { name: "Pay with Xverse" })).toBeVisible();
-  await expect(page.getByText("Send exactly 5,000 sats.")).toBeVisible();
+  await expect(page.getByText("Send 5,000 sats.")).toBeVisible();
   await expect(page.getByText(/demo pool pays instantly — not your wallet/i)).toBeVisible();
   await expect(page.getByText(/merchant registers it by signing with their key/i)).toBeVisible();
   await expect(page.getByText(/unisat/i)).toHaveCount(0);

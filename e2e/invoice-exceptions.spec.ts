@@ -28,6 +28,10 @@ const PARTIAL_CHECKOUT = {
   merchantStatus: "Processing",
   settlement: null,
   sandbox: false,
+  // Custody composition gates the on-chain option on this field; the
+  // real invoice view always carries it.
+  merchantCustody: "server",
+  payVault: { available: true, merchantMustSignRegistration: false },
 };
 
 const OVERPAID_LATE_CHECKOUT = {
