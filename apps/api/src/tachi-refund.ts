@@ -23,8 +23,11 @@ export class RefundNotExecuted extends Error {
   }
 }
 
-export const PAY_VAULT_REFUND_REASON =
-  "Pay-to-vault invoices are not refunded on the Tachi ledger. The customer paid from their own signet wallet; this service does not hold that wallet's key, and the deposit output index is not recorded, so it will not guess a transfer. Send the refund from your own signet wallet. This invoice stays Settled.";
+export const PAY_VAULT_REFUND_NEEDS_KEY =
+  "This customer paid on-chain from their own wallet, so SatsLoom does not know where to send the refund. Ask the customer for their Tachi x-only public key (64 hex characters) and enter it to refund on the Tachi ledger — or send the refund from your own signet wallet outside SatsLoom, in which case this invoice stays Paid here.";
+
+export const PAY_VAULT_REFUND_NO_CREDIT =
+  "This pay-to-vault invoice settled before SatsLoom recorded a spendable credit for it, so it cannot be refunded from here. Send the refund from your own signet wallet, or withdraw from Payouts to the customer's public key if the balance shows there. This invoice stays Paid here.";
 
 export type ExecutedTachiRefund = {
   executed: true;
@@ -41,9 +44,17 @@ export type ExecutedTachiRefund = {
 const REFUND_RESERVATION_TTL_MS = 5 * 60_000;
 
 /**
- * Sends the invoice amount from the merchant's x-only key back to the
- * customer vault's x-only key — the same owner-signed transfer the payment
- * used, in reverse. Instant payments only.
+ * Sends the invoice amount from the merchant's x-only key to the
+ * customer's x-only key — the same owner-signed transfer the payment
+ * used, in reverse. Server-signed form: demo-vault custody only. A
+ * merchant-held key signs the same transfer in the browser instead
+ * (server refund prepare/submit routes, reusing payout-prepare.ts).
+ *
+ * Destination: an instant payment defaults back to the demo customer
+ * vault key (that pool paid it — the refund refills the pool, it does
+ * not reach a customer's own wallet). A pay-to-vault customer paid
+ * from their own wallet, so their x-only key must be supplied; the
+ * refund then settles on the Tachi ledger, not back on L1.
  *
  * Coin selection: the recorded payment VTXO is preferred, but it usually
  * holds exactly the invoice amount and cannot fund the daemon fee alone,
@@ -55,31 +66,45 @@ const REFUND_RESERVATION_TTL_MS = 5 * 60_000;
  * credit; on failure the reservations are kept until expiry because a
  * transfer failure can be ambiguous.
  */
-export async function executeTachiInstantRefund(
+export async function executeTachiRefund(
   credit: TachiCredit,
   candidateCredits: TachiCredit[] = [],
   storeId?: string,
+  destinationXOnly?: string,
 ): Promise<ExecutedTachiRefund> {
-  if (credit.rail !== "tachi-pay-instant") throw new RefundNotExecuted(PAY_VAULT_REFUND_REASON);
   const active = getMerchantVault(storeId);
   if (active?.custody === "merchant") {
     throw new RefundNotExecuted(
-      "You hold your keys, so this service cannot sign the refund. Withdraw from Payouts — that signs on your device. This invoice stays Settled.",
+      "You hold your keys, so this service cannot sign the refund. Sign it in the console with your vault words. This invoice stays Settled.",
     );
   }
   const merchant = getMerchantVaultRuntime(storeId);
-  const customer = getCustomerVaultRuntime();
-  if (!merchant || !customer) {
+  if (!merchant) {
     throw new RefundNotExecuted(
-      "The merchant vault and the customer vault must both be loaded before a Tachi refund can be sent. Nothing was marked refunded.",
+      "The merchant vault must be loaded before a Tachi refund can be sent. Nothing was marked refunded.",
     );
   }
   let recipientXOnlyHex: string;
-  try {
-    recipientXOnlyHex = customer.adapter.getVaultXOnlyKey(customer.vaultId);
-  } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error);
-    throw new RefundNotExecuted(`The customer vault key is not available, so the refund was not sent. ${detail}`);
+  if (destinationXOnly) {
+    recipientXOnlyHex = destinationXOnly.trim().toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(recipientXOnlyHex)) {
+      throw new RefundNotExecuted("Enter the customer's 64-character x-only public key to refund this invoice.");
+    }
+  } else if (credit.rail === "tachi-pay-vault") {
+    throw new RefundNotExecuted(PAY_VAULT_REFUND_NEEDS_KEY);
+  } else {
+    const customer = getCustomerVaultRuntime();
+    if (!customer) {
+      throw new RefundNotExecuted(
+        "The customer vault must be loaded before a Tachi refund can be sent. Nothing was marked refunded.",
+      );
+    }
+    try {
+      recipientXOnlyHex = customer.adapter.getVaultXOnlyKey(customer.vaultId);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      throw new RefundNotExecuted(`The customer vault key is not available, so the refund was not sent. ${detail}`);
+    }
   }
 
   // Fee estimate first, then synchronous selection + reservation at that

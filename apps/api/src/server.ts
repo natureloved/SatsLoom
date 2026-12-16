@@ -43,7 +43,23 @@ import {
   storeNameOf,
 } from "./accounts.ts";
 import { bearerTokenOf, resolveAuth, type AuthContext } from "./request-auth.ts";
-import { getStoreSettings, loadCommerce, recordStoreId, spentVtxoIds } from "./commerce.ts";
+import {
+  PAYOUT_PREPARE_TTL_MS,
+  addExtraCredit,
+  bindVtxoReservation,
+  extraCredits,
+  getStoreSettings,
+  loadCommerce,
+  markVtxoSpent,
+  recordStoreId,
+  releaseVtxoReservation,
+  reserveVtxo,
+  reservedVtxoIds,
+  spentVtxoIds,
+} from "./commerce.ts";
+import { selectCredits } from "./merchant-payout.ts";
+import { estimateClientTransferFeeSats, prepareClientTransfer, submitClientTransfer } from "./payout-prepare.ts";
+import { deriveMerchantVaultAddress } from "./deposit-registration.ts";
 import { quoteFiat, registerCommerceRoutes } from "./commerce-routes.ts";
 import { webhookPoster } from "./webhook-poster.ts";
 import { webhookSignature } from "./webhook-sign.ts";
@@ -53,7 +69,7 @@ import { IdempotencyReservations, type IdempotentOutcome } from "./idempotency.t
 import { buildInvoiceCsv } from "./invoice-csv.ts";
 import { reconcileLightningRequests, restoreLightningRequests, serializeLightningRequest } from "./lightning-requests.ts";
 import { WebhookOutbox } from "./webhook-outbox.ts";
-import { executeTachiInstantRefund, PAY_VAULT_REFUND_REASON } from "./tachi-refund.ts";
+import { executeTachiRefund, PAY_VAULT_REFUND_NEEDS_KEY, PAY_VAULT_REFUND_NO_CREDIT } from "./tachi-refund.ts";
 import {
   continueTachiFundJob,
   getTachiFundJob,
@@ -63,7 +79,6 @@ import {
   startTachiFundJob,
 } from "./tachi-fund.ts";
 import {
-  PAY_VAULT_REQUIRES_DEMO,
   connectMerchantPublicKey,
   ensureMerchantVault,
   getMerchantVault,
@@ -73,6 +88,7 @@ import {
 import { TachiSdkAdapter } from "@satsloom/tachi-adapter";
 import {
   getCustomerTopUp,
+  getCustomerVaultRuntime,
   getCustomerVault,
   getCustomerVaultSpendable,
   getPayInstantPoolStatus,
@@ -93,10 +109,15 @@ import {
   cancelTachiPayVaultPaymentsForInvoice,
   getTachiPayVaultPayment,
   isTachiPayVaultInFlight,
+  listAwaitingMerchantSignature,
   listTachiPayVaultPayments,
+  prepareMerchantRegistration,
   restoreTachiPayVaultPayments,
   retryTachiPayVaultPayment,
+  settleAlreadyRegistered,
   startTachiPayVaultPayment,
+  submitMerchantRegistration,
+  tachiPayVaultDeadlineMs,
   type PublicTachiPayVaultPayment,
 } from "./tachi-pay-vault.ts";
 
@@ -467,7 +488,24 @@ async function onTachiPayVaultSettled(payment: PublicTachiPayVaultPayment) {
     vtxoId: payment.registration.vtxoId,
     explorerUrl: payment.registration.explorerUrl,
     bitcoinExplorerUrl: payment.deposit?.bitcoinExplorerUrl,
-  }, null, {
+  }, (() => {
+    // The registered VTXO is owned by the merchant key and its funding
+    // outpoint is the L1 deposit: record it as a spendable credit so
+    // refund and payout selection can spend it like an instant credit.
+    // With several claimed deposits the largest registered one is the
+    // credit (the single-credit model); the rest stay recorded on the
+    // payment.
+    const registered = payment.deposits
+      .filter((deposit) => deposit.registration && deposit.vout != null)
+      .sort((a, b) => (BigInt(b.amountSats) > BigInt(a.amountSats) ? 1 : -1))[0];
+    return registered ? {
+      rail: "tachi-pay-vault" as const,
+      fundingTxid: registered.txid,
+      fundingVout: registered.vout!,
+      vtxoId: registered.registration!.vtxoId,
+      amountSats: BigInt(registered.amountSats),
+    } : null;
+  })(), {
     amountReceivedSats: BigInt(payment.amountReceivedSats),
     late: payment.late,
   });
@@ -933,6 +971,8 @@ function invoicePayments(invoiceId: string) {
       id: payment.id,
       rail: "tachi-pay-vault" as const,
       status: payment.status,
+      stage: payment.stage,
+      custody: payment.custody ?? "server",
       amountSats: payment.amountSats,
       amountReceivedSats: payment.amountReceivedSats,
       amountRemainingSats: payment.amountRemainingSats,
@@ -1002,6 +1042,22 @@ function inFlightTachiPayment(invoiceId: string): { rail: string; id: string } |
   return null;
 }
 
+/**
+ * Custody of the store that owns this invoice, for checkout copy: the
+ * customer page must not read the legacy store's vault and guess.
+ * `merchantMustSignRegistration` is the honest own-key on-chain term:
+ * the deposit confirms, then the merchant registers it by signing.
+ */
+function checkoutCustody(aggregate: InvoiceAggregate) {
+  const vault = getMerchantVault(aggregateStoreId(aggregate));
+  return {
+    merchantCustody: vault?.custody ?? null,
+    payVault: vault
+      ? { available: true, merchantMustSignRegistration: vault.custody === "merchant" }
+      : { available: false, merchantMustSignRegistration: false },
+  };
+}
+
 function invoiceView(aggregate: InvoiceAggregate, detail = false) {
   const payments = detail ? invoicePayments(aggregate.invoice.id) : undefined;
   const { summary, exceptions, merchantStatus } = invoicePaymentState(aggregate);
@@ -1027,6 +1083,7 @@ function invoiceView(aggregate: InvoiceAggregate, detail = false) {
     // Demo-pool allowance for this invoice's store, so checkout copy
     // can say honestly whether instant payment can cover it.
     payInstantDemo: payInstantDemoAllowance(aggregateStoreId(aggregate), listTachiPayInstantPayments()),
+    ...checkoutCustody(aggregate),
     ...(detail ? { payments } : {}),
   };
 }
@@ -1064,6 +1121,7 @@ function publicInvoiceView(aggregate: InvoiceAggregate) {
     paymentLinkId: aggregate.paymentLinkId,
     posCart: aggregate.posCart,
     payInstantDemo: payInstantDemoAllowance(aggregateStoreId(aggregate), listTachiPayInstantPayments()),
+    ...checkoutCustody(aggregate),
   };
 }
 
@@ -1620,7 +1678,7 @@ app.get("/api/tachi/status", async (request) => envelope(request.id, {
     userPsbtSigning: "opt-in regtest spike only; not run by this API",
     kdhtCooperativeSigning: "unavailable",
     vtxoTransfer: "owner-signed transfer from a funded vault to the merchant's x-only key (POST /api/tachi/invoices/:id/pay-instant): commits on the Tachi ledger in seconds, no L1 wait, no quorum cosign. The received VTXO is owned by the merchant's x-only key, so the merchant can re-spend it with their own signature; the change VTXO is owned by the sender's x-only key, so it funds the next payment.",
-    merchantSettlement: "instant pay: the demo customer vault pays an invoice with an owner-signed Tachi transfer to the merchant's x-only key (POST /api/tachi/invoices/:id/pay-instant); the API waits for the commit and marks the invoice paid. No block confirmation on the payment leg. The merchant VTXO is owned by the merchant's key, so the merchant can re-spend it with their own signature. The slower pay-to-vault route (L1 BTC deposit, POST /api/tachi/invoices/:id/pay-vault) stays available, and tops the customer vault up.",
+    merchantSettlement: "instant pay: the demo customer vault (a finite, operator-funded demo pool, not the customer's wallet) pays an invoice with an owner-signed Tachi transfer to the merchant's x-only key (POST /api/tachi/invoices/:id/pay-instant); the API waits for the commit and marks the invoice paid. No block confirmation on the payment leg. The merchant VTXO is owned by the merchant's key, so the merchant can re-spend it with their own signature. The slower pay-to-vault route (L1 BTC deposit from the customer's own wallet, POST /api/tachi/invoices/:id/pay-vault) settles into the merchant vault on either custody: the demo vault registers server-side, a merchant-held key registers by signing in the console.",
     unilateralExitPreparation: "opt-in regtest spike only; not run by this API",
   },
 }));
@@ -1656,10 +1714,10 @@ app.get("/api/tachi/telemetry", async (request) => envelope(request.id, {
   },
   payVault: {
     enabled: isTachiFundEnabled(),
-    merchantVault: "POST /api/tachi/merchant-vault (env-gated, admin token) — one persistent vault for the demo merchant",
+    merchantVault: "POST /api/tachi/merchant-vault (env-gated, session or operator) — the store demo vault; POST /api/tachi/merchant-vault/connect registers a merchant-held x-only key",
     start: "POST /api/tachi/invoices/:id/pay-vault (env-gated; checkout token for that invoice, or the operator token)",
     status: "GET /api/tachi/invoices/:id/pay-vault/:paymentId",
-    scope: "Merchant settlement as BTC signet payment into the merchant's Tachi vault: the customer deposits L1 BTC to the vault address, the API registers it as a VTXO and marks the invoice paid. This is not a Tachi transfer to a third party — it is the slower route, kept for top-ups and for customers without a funded Tachi vault.",
+    scope: "Merchant settlement as BTC signet payment into the merchant's Tachi vault: the customer deposits L1 BTC to the vault address (derived from the merchant public key on own-key custody), the deposit is registered as a VTXO — server-signed on the demo vault, merchant-signed in the console on a merchant-held key (GET/POST /api/merchant/deposit-registrations) — and the invoice is marked paid once registered. This is not a Tachi transfer to a third party.",
   },
 }, { simulation: true }));
 
@@ -1815,7 +1873,20 @@ app.get("/api/tachi/merchant-vault", async (request: any, reply) => {
       app.log?.warn?.({ err: error }, "merchant key balance unreadable");
     }
   }
-  return envelope(request.id, { ...vault, spendableSats });
+  // Merchant-held key: the deposit (vault) address derives from the
+  // public key + live quorum. Best-effort on this read — a daemon
+  // hiccup must not hide the vault — and never in tests, where no
+  // daemon exists. The address a payment actually uses is derived
+  // again at pay time and recorded on the payment.
+  let derivedVaultAddress: string | null = null;
+  if (vault.custody === "merchant" && vault.xOnlyKey && process.env.NODE_ENV !== "test" && isTachiFundEnabled()) {
+    try {
+      derivedVaultAddress = (await deriveMerchantVaultAddress(vault.xOnlyKey)).vaultAddress;
+    } catch (error) {
+      app.log?.warn?.({ err: error }, "merchant vault address derivation unreadable");
+    }
+  }
+  return envelope(request.id, { ...vault, spendableSats, derivedVaultAddress });
 });
 
 app.post("/api/tachi/invoices/:id/pay-vault", async (request: any, reply) => {
@@ -1851,8 +1922,20 @@ app.post("/api/tachi/invoices/:id/pay-vault", async (request: any, reply) => {
   if (!merchantVault) {
     return reply.code(409).send(envelope(request.id, null, { error: "No merchant vault exists yet; create one first (POST /api/tachi/merchant-vault)" }));
   }
-  if (merchantVault.custody !== "server") {
-    return reply.code(409).send(envelope(request.id, null, { error: PAY_VAULT_REQUIRES_DEMO }));
+  // Merchant-held key: derive the deposit address from the public key
+  // and the live quorum before extending expiry or starting anything.
+  // The merchant signs the registration in the console after the
+  // deposit confirms; checkout copy says the invoice is not Paid
+  // until they do.
+  let derived;
+  if (merchantVault.custody === "merchant") {
+    try {
+      derived = await deriveMerchantVaultAddress(merchantVault.xOnlyKey);
+    } catch (error) {
+      return reply.code(502).send(envelope(request.id, null, {
+        error: `The deposit address for this store's key could not be derived right now, so on-chain pay did not start. Instant pay still works. ${error instanceof Error ? error.message : String(error)}`,
+      }));
+    }
   }
   let payment;
   try {
@@ -1861,7 +1944,7 @@ app.post("/api/tachi/invoices/:id/pay-vault", async (request: any, reply) => {
       aggregate.invoice.amountSats,
       tachiPayVaultHandlers,
       aggregateStoreId(aggregate),
-      aggregate.invoice.expiresAt,
+      { derived, invoiceExpiresAt: aggregate.invoice.expiresAt },
     );
   } catch (error) {
     return reply.code(409).send(envelope(request.id, null, { error: error instanceof Error ? error.message : String(error) }));
@@ -1902,6 +1985,76 @@ app.post("/api/tachi/invoices/:id/pay-vault/:paymentId/retry", async (request: a
     return reply.code(404).send(envelope(request.id, null, { error: `No pay-to-vault payment ${request.params.paymentId} for invoice ${request.params.id}` }));
   }
   return reply.code(202).send(envelope(request.id, payment));
+});
+
+/**
+ * Merchant-signed deposit registration (own-key pay-to-vault). The
+ * console lists deposits waiting for the merchant's signature, asks
+ * for the unsigned registration fields, signs in the browser with the
+ * SatsLoom vault words, and submits the signed hex. Console-only:
+ * store API keys resolve to "admin" scope for these routes and are
+ * denied; the store is the caller's session/operator store.
+ */
+function registrationStore(request: any, reply: any): string | null {
+  const auth = authOf(request);
+  if (auth.kind === "apiKey") {
+    reply.code(403).send(envelope(request.id, null, { error: "Store API keys cannot do that. Sign in to the console instead." }));
+    return null;
+  }
+  if (!auth.storeId) {
+    reply.code(401).header("www-authenticate", "Bearer").send(envelope(request.id, null, { error: "Sign in to continue." }));
+    return null;
+  }
+  return auth.storeId;
+}
+
+app.get("/api/merchant/deposit-registrations", async (request: any, reply) => {
+  const storeId = registrationStore(request, reply);
+  if (!storeId) return;
+  const rows = listAwaitingMerchantSignature(storeId).map((payment) => ({
+    paymentId: payment.id,
+    invoiceId: payment.invoiceId,
+    amountSats: payment.amountSats,
+    vaultAddress: payment.vaultAddress,
+    deposit: payment.deposit,
+    error: payment.error,
+    createdAt: payment.createdAt,
+    updatedAt: payment.updatedAt,
+  }));
+  return envelope(request.id, { registrations: rows }, { simulation: false });
+});
+
+app.post("/api/merchant/deposit-registrations/:paymentId/prepare", async (request: any, reply) => {
+  const storeId = registrationStore(request, reply);
+  if (!storeId) return;
+  try {
+    const outcome = await prepareMerchantRegistration(request.params.paymentId, storeId);
+    if ("alreadyRegisteredVtxoId" in outcome) {
+      const payment = await settleAlreadyRegistered(request.params.paymentId, outcome.alreadyRegisteredVtxoId, tachiPayVaultHandlers, storeId);
+      persist();
+      return envelope(request.id, { alreadyRegistered: true, payment }, { simulation: false, executed: true });
+    }
+    return envelope(request.id, { prepared: outcome.prepared }, { simulation: false, executed: false });
+  } catch (error) {
+    return reply.code(409).send(envelope(request.id, null, { error: error instanceof Error ? error.message : String(error), simulation: false, executed: false }));
+  }
+});
+
+app.post("/api/merchant/deposit-registrations/:paymentId/submit", async (request: any, reply) => {
+  const storeId = registrationStore(request, reply);
+  if (!storeId) return;
+  const signedTxHex = typeof request.body?.signedTxHex === "string" ? request.body.signedTxHex.trim() : "";
+  const prepared = request.body?.prepared;
+  if (!/^[0-9a-fA-F]+$/.test(signedTxHex) || !prepared || typeof prepared !== "object") {
+    return reply.code(400).send(envelope(request.id, null, { error: "Send the signed registration as hex, with the prepared fields you signed." }));
+  }
+  try {
+    const payment = await submitMerchantRegistration(request.params.paymentId, signedTxHex, prepared, tachiPayVaultHandlers, storeId);
+    persist();
+    return envelope(request.id, { payment }, { simulation: false, executed: true });
+  } catch (error) {
+    return reply.code(409).send(envelope(request.id, null, { error: error instanceof Error ? error.message : String(error), simulation: false, executed: false }));
+  }
 });
 
 /**
@@ -2631,6 +2784,33 @@ app.post("/api/invoices/:id/settle", async (request: any, reply) => {
   }
 });
 
+/**
+ * Refunds compose with custody (should-fix tranche 2, item 4):
+ * - Demo vault: this server signs the return transfer.
+ * - Merchant-held key: the server prepares the unsigned transfer, the
+ *   merchant signs in the browser with their SatsLoom vault words
+ *   (never sent here), and submits the signed hex — the payout flow,
+ *   aimed at the customer. Reservations hold the inputs meanwhile.
+ * - Instant payments refund to the demo customer vault key by
+ *   default (that pool paid; the refund refills it), or to a customer
+ *   x-only key the merchant enters. Pay-to-vault customers paid from
+ *   their own wallet, so their key must be entered; the refund then
+ *   settles on the Tachi ledger, not back on L1.
+ */
+function refundCandidateCredits(storeId: string) {
+  return [...aggregates.values()]
+    .filter((item) => aggregateStoreId(item) === storeId && item.lifecycle === "SETTLED" && item.tachiCredit)
+    .map((item) => item.tachiCredit!);
+}
+
+function completeTachiRefund(aggregate: InvoiceAggregate, refund: any) {
+  aggregate.invoice.status = "refunded";
+  aggregate.lifecycle = "REFUNDED";
+  refunds.set(aggregate.invoice.id, refund);
+  publishInvoiceEvent(aggregate.invoice.id, "invoice.refunded", { invoiceId: aggregate.invoice.id, refund, simulation: false });
+  persist();
+}
+
 app.post("/api/invoices/:id/refund", async (request: any, reply) => {
   const aggregate = invoiceForMerchant(request, reply, request.params.id);
   if (!aggregate) return;
@@ -2641,18 +2821,112 @@ app.post("/api/invoices/:id/refund", async (request: any, reply) => {
   if (tachiSettled) {
     const existing = refunds.get(aggregate.invoice.id);
     if (existing?.executed === true) return envelope(request.id, existing, { simulation: false, idempotent: true });
-    // Pay-to-vault cannot be reversed with this adapter. Instant payments can:
-    // the merchant's x-only key spends the payment VTXO back to the customer key.
-    if (aggregate.settlement?.routeId !== "tachi-pay-instant" || !aggregate.tachiCredit) {
-      return reply.code(409).send(envelope(request.id, null, { error: PAY_VAULT_REFUND_REASON, simulation: false, executed: false }));
+    if (existing?.status === "awaiting-signature" || existing?.status === "submitting") {
+      const expired = existing.expiresAt && Date.parse(existing.expiresAt) <= Date.now();
+      if (!expired || existing.submissionUncertain || existing.status === "submitting") {
+        return envelope(request.id, existing, { simulation: false, executed: false, idempotent: true });
+      }
+      // Lapsed unsigned preparation: free the inputs and prepare fresh.
+      releaseVtxoReservation(existing.id);
+      refunds.delete(aggregate.invoice.id);
+      persist();
+    }
+    if (!aggregate.tachiCredit) {
+      return reply.code(409).send(envelope(request.id, null, { error: PAY_VAULT_REFUND_NO_CREDIT, simulation: false, executed: false }));
+    }
+    const suppliedRaw = typeof request.body?.destinationXOnly === "string" ? request.body.destinationXOnly.trim().toLowerCase() : "";
+    if (suppliedRaw && !/^[0-9a-f]{64}$/.test(suppliedRaw)) {
+      return reply.code(400).send(envelope(request.id, null, { error: "Enter the customer's 64-character x-only public key, or leave it blank where the refund destination is already known.", simulation: false, executed: false }));
+    }
+    const vault = getMerchantVault(storeId);
+    let destinationXOnly = suppliedRaw;
+    if (!destinationXOnly && aggregate.settlement?.routeId === "tachi-pay-vault") {
+      return reply.code(409).send(envelope(request.id, null, { error: PAY_VAULT_REFUND_NEEDS_KEY, simulation: false, executed: false }));
+    }
+    if (!destinationXOnly) {
+      const customer = getCustomerVaultRuntime();
+      try {
+        destinationXOnly = customer ? customer.adapter.getVaultXOnlyKey(customer.vaultId) : "";
+      } catch {
+        destinationXOnly = "";
+      }
+      if (!destinationXOnly) {
+        return reply.code(409).send(envelope(request.id, null, {
+          error: "The demo customer vault key is not available, so the refund destination is unknown. Enter the customer's x-only public key to refund to them directly. This invoice stays Paid.",
+          simulation: false, executed: false,
+        }));
+      }
+    }
+    if (vault?.xOnlyKey && destinationXOnly === vault.xOnlyKey.toLowerCase()) {
+      return reply.code(400).send(envelope(request.id, null, { error: "That is your own key. Enter the customer's public key to refund them.", simulation: false, executed: false }));
     }
     try {
-      const refundCandidates = [...aggregates.values()]
-        .filter((item) => aggregateStoreId(item) === storeId && item.lifecycle === "SETTLED" && item.tachiCredit?.rail === "tachi-pay-instant")
-        .map((item) => item.tachiCredit!);
-      const result = await executeTachiInstantRefund(aggregate.tachiCredit, refundCandidates, storeId);
-      aggregate.invoice.status = "refunded";
-      aggregate.lifecycle = "REFUNDED";
+      if (vault?.custody === "merchant") {
+        // Client-signed: fee first, then synchronous selection +
+        // reservation at that fee, exactly like a payout preparation.
+        const feeSats = await estimateClientTransferFeeSats();
+        const amountSats = aggregate.invoice.amountSats;
+        const reserved = reservedVtxoIds(Date.now(), storeId);
+        const spent = spentVtxoIds();
+        const candidates = [...refundCandidateCredits(storeId), ...extraCredits(storeId).map((credit) => ({
+          rail: "tachi-pay-instant" as const,
+          ...credit,
+        }))].filter((credit) => !reserved.has(credit.vtxoId) && !spent.has(credit.vtxoId));
+        const selected = selectCredits(candidates, amountSats, feeSats, aggregate.tachiCredit.vtxoId);
+        if (!selected) {
+          const total = candidates.reduce((sum, entry) => sum + BigInt(entry.amountSats), 0n);
+          throw new Error(
+            `Refund not sent — the invoice is still Paid. The spendable balance is ${total} sats, which does not cover the ${amountSats}-sat refund plus the ${feeSats}-sat network fee without leaving dust change. Receive another payment or top the vault up, then tap Refund again.`,
+          );
+        }
+        const tokens: string[] = [];
+        for (const credit of selected) {
+          const token = reserveVtxo(credit.vtxoId, "prepare", PAYOUT_PREPARE_TTL_MS, Date.now(), storeId);
+          if (!token) {
+            for (const held of tokens) releaseVtxoReservation(held);
+            throw new Error("Refund not sent — part of the balance is held by another withdrawal or refund in progress. Try again shortly.");
+          }
+          tokens.push(token);
+        }
+        try {
+          const prepared = await prepareClientTransfer({
+            amountSats,
+            destinationXOnly,
+            merchantXOnlyKey: vault.xOnlyKey,
+            credits: selected,
+            feeSats,
+          });
+          const preparedIds = prepared.inputVtxoIds ?? [prepared.inputVtxoId];
+          if (!preparedIds.every((id) => selected.some((credit) => credit.vtxoId === id))) {
+            throw new Error("Prepared refund does not spend the reserved inputs.");
+          }
+          const refund = {
+            id: crypto.randomUUID(),
+            storeId,
+            invoiceId: aggregate.invoice.id,
+            status: "awaiting-signature",
+            reason,
+            createdAt: new Date().toISOString(),
+            executed: false,
+            simulation: false,
+            method: "tachi-transfer",
+            destinationXOnly,
+            amountSats: aggregate.invoice.amountSats,
+            feeSats: prepared.feeSats,
+            prepared,
+            expiresAt: new Date(Date.now() + PAYOUT_PREPARE_TTL_MS).toISOString(),
+            note: "Sign this refund on your device with your SatsLoom vault words. Nothing has been broadcast, and the invoice stays Paid until you sign.",
+          };
+          for (const token of tokens) bindVtxoReservation(token, refund.id);
+          refunds.set(aggregate.invoice.id, refund);
+          persist();
+          return envelope(request.id, refund, { simulation: false, executed: false, idempotent: false });
+        } catch (error) {
+          for (const token of tokens) releaseVtxoReservation(token);
+          throw error;
+        }
+      }
+      const result = await executeTachiRefund(aggregate.tachiCredit, refundCandidateCredits(storeId), storeId, suppliedRaw || undefined);
       const refund = {
         id: crypto.randomUUID(),
         storeId,
@@ -2661,11 +2935,10 @@ app.post("/api/invoices/:id/refund", async (request: any, reply) => {
         reason,
         createdAt: new Date().toISOString(),
         ...result,
+        destinationXOnly,
         amountSats: aggregate.invoice.amountSats,
       };
-      refunds.set(aggregate.invoice.id, refund);
-      publishInvoiceEvent(aggregate.invoice.id, "invoice.refunded", { invoiceId: aggregate.invoice.id, refund, simulation: false });
-      persist();
+      completeTachiRefund(aggregate, refund);
       return envelope(request.id, refund, { simulation: false, executed: true, idempotent: false });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -2697,6 +2970,72 @@ app.post("/api/invoices/:id/refund", async (request: any, reply) => {
   publishInvoiceEvent(aggregate.invoice.id, "refund.created", { aggregate: invoiceView(aggregate), refund });
   persist();
   return envelope(request.id, refund, { simulation: true, idempotent: false });
+});
+
+app.post("/api/invoices/:id/refund/submit", async (request: any, reply) => {
+  const aggregate = invoiceForMerchant(request, reply, request.params.id);
+  if (!aggregate) return;
+  const storeId = aggregateStoreId(aggregate);
+  const refund = refunds.get(aggregate.invoice.id);
+  if (refund?.executed === true) return envelope(request.id, refund, { simulation: false, executed: true, idempotent: true });
+  if (!refund || refund.status !== "awaiting-signature" || !refund.prepared) {
+    return reply.code(409).send(envelope(request.id, null, { error: "This refund is not waiting for your signature. Tap Refund to prepare it.", simulation: false, executed: false }));
+  }
+  const signedTxHex = typeof request.body?.signedTxHex === "string" ? request.body.signedTxHex.trim() : "";
+  if (!/^[0-9a-fA-F]+$/.test(signedTxHex)) {
+    return reply.code(400).send(envelope(request.id, null, { error: "Send the signed refund as hex.", simulation: false, executed: false }));
+  }
+  // Claim synchronously before the broadcast await, like payout submit.
+  refund.status = "submitting";
+  persist();
+  try {
+    const result = await submitClientTransfer(signedTxHex, refund.prepared);
+    for (const vtxoId of refund.prepared.inputVtxoIds ?? [refund.prepared.inputVtxoId]) {
+      if (vtxoId) markVtxoSpent(vtxoId);
+    }
+    releaseVtxoReservation(refund.id);
+    if (result.change) addExtraCredit({ ...result.change, storeId });
+    const completed = {
+      ...refund,
+      status: "refunded",
+      executed: true,
+      transferHash: result.transferHash,
+      explorerUrl: result.explorerUrl,
+      feeSats: result.feeSats,
+      prepared: undefined,
+      submissionUncertain: undefined,
+      note: "Refunded on the Tachi ledger. You signed it on your device.",
+    };
+    completeTachiRefund(aggregate, completed);
+    return envelope(request.id, completed, { simulation: false, executed: true, idempotent: false });
+  } catch (error) {
+    // Ambiguous: the transfer may have committed. Keep the preparation
+    // and the input hold; retrying the same signed refund is safe
+    // (duplicate broadcast is treated as accepted).
+    refund.status = "awaiting-signature";
+    refund.submissionUncertain = true;
+    refund.note = "The submit attempt did not finish cleanly. Retry the same signed refund; the balance stays held meanwhile.";
+    persist();
+    const message = error instanceof Error ? error.message : String(error);
+    return reply.code(409).send(envelope(request.id, refund, { error: message, simulation: false, executed: false }));
+  }
+});
+
+app.post("/api/invoices/:id/refund/cancel", async (request: any, reply) => {
+  const aggregate = invoiceForMerchant(request, reply, request.params.id);
+  if (!aggregate) return;
+  const refund = refunds.get(aggregate.invoice.id);
+  if (!refund || refund.status !== "awaiting-signature") {
+    return reply.code(409).send(envelope(request.id, null, { error: "This refund is not waiting for your signature, so it cannot be cancelled.", simulation: false, executed: false }));
+  }
+  if (refund.submissionUncertain) {
+    return reply.code(409).send(envelope(request.id, refund, { error: "A submit attempt may already have reached the ledger, so this refund cannot be cancelled yet. Retry the same signed refund.", simulation: false, executed: false }));
+  }
+  releaseVtxoReservation(refund.id);
+  const cancelled = { ...refund, status: "cancelled", prepared: undefined, note: "Cancelled before signing. Nothing was broadcast and the invoice stays Paid." };
+  refunds.set(aggregate.invoice.id, cancelled);
+  persist();
+  return envelope(request.id, cancelled, { simulation: false, executed: false });
 });
 
 app.post("/api/payouts", async (request: any, reply) => {
@@ -3160,7 +3499,8 @@ registerCommerceRoutes(app, {
     for (const aggregate of aggregates.values()) {
       if (aggregateStoreId(aggregate) !== storeId) continue;
       const credit = aggregate.tachiCredit;
-      if (!credit || credit.rail !== "tachi-pay-instant" || aggregate.lifecycle !== "SETTLED") continue;
+      // Both rails mint merchant-key VTXOs; either funds payout/refund.
+      if (!credit || aggregate.lifecycle !== "SETTLED") continue;
       if (spent.has(credit.vtxoId)) continue;
       credits.push(credit);
     }

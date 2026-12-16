@@ -202,6 +202,13 @@ export interface TachiAdapter {
    */
   listConfirmedVaultDeposits(vaultId: string): Promise<Array<{ txid: string; vout: number; amountSats: bigint }>>;
   /**
+   * Same scan by address, for a merchant-held key: the vault address is
+   * derived from the public key and the live quorum, and this process
+   * holds no signer for it, so there is no local vault to look up.
+   * Watching an address needs no private key.
+   */
+  listConfirmedDepositsAtAddress(address: string): Promise<Array<{ txid: string; vout: number; amountSats: bigint }>>;
+  /**
    * Unspent VTXOs owned by the vault's key. The pay-to-vault flow reads this
    * before registering a deposit, so a registration that returns an already
    * existing VTXO can be told apart from the fresh one this deposit mints.
@@ -593,6 +600,10 @@ export class TachiSdkAdapter implements TachiAdapter {
   private async scanVaultUnspents(vaultId: string): Promise<Array<{ txid: string; vout: number; amount: number; confirmations?: number }>> {
     const vault = this.vaults.get(vaultId);
     if (!vault) throw new Error("Unknown vault; create it before querying deposits");
+    return this.scanAddressUnspents(vault.p2tr.address);
+  }
+
+  private async scanAddressUnspents(address: string): Promise<Array<{ txid: string; vout: number; amount: number; confirmations?: number }>> {
     try {
       return await this.withScanLockRetry(async () => {
         const root = new BitcoinCoreRpcClient({
@@ -603,7 +614,7 @@ export class TachiSdkAdapter implements TachiAdapter {
         const scan = await root.call<{
           success: boolean;
           unspents: Array<{ txid: string; vout: number; amount: number; confirmations?: number }>;
-        }>("scantxoutset", ["start", [{ desc: `addr(${vault.p2tr.address})` }]]);
+        }>("scantxoutset", ["start", [{ desc: `addr(${address})` }]]);
         return scan.unspents ?? [];
       });
     } catch (localError) {
@@ -614,7 +625,7 @@ export class TachiSdkAdapter implements TachiAdapter {
           unspents: Array<{ txid: string; vout: number; amount: number; confirmations?: number }>;
         }>({
           method: "scantxoutset",
-          params: ["start", [{ desc: `addr(${vault.p2tr.address})` }]],
+          params: ["start", [{ desc: `addr(${address})` }]],
         });
         if (scan.error) {
           throw new Error(scan.error.message || JSON.stringify(scan.error));
@@ -627,6 +638,12 @@ export class TachiSdkAdapter implements TachiAdapter {
         );
       }
     }
+  }
+
+  async listConfirmedDepositsAtAddress(address: string) {
+    if (!/^(tb1p|bcrt1p)[a-z0-9]{20,90}$/i.test(address.trim())) throw new Error("Not a signet/regtest vault address (tb1p…/bcrt1p…)");
+    const unspents = await this.scanAddressUnspents(address.trim());
+    return unspents.map((utxo) => ({ txid: utxo.txid, vout: utxo.vout, amountSats: BigInt(Math.round(utxo.amount * 100_000_000)) }));
   }
 
   async listConfirmedVaultDeposits(vaultId: string) {

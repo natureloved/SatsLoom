@@ -32,7 +32,7 @@ Set `SATSLOOM_STORE_NAME="Acme Coffee"` before starting the API.
 
 1. On a **Paid** instant payment, click **Refund**. The invoice becomes **Refunded**.
 2. Refund coin selection is multi-input, so a payment VTXO holding exactly the invoice amount still refunds — another merchant VTXO covers the fee. Only a balance that cannot cover amount + fee at all errors, leaving the invoice **Settled**; say that if it happens.
-3. A pay-to-vault invoice cannot be refunded here: the customer's wallet key is not on the server. The API answers with `executed: false` and leaves the invoice Settled. Refund that customer from your own signet wallet if you need to return the deposit.
+3. A pay-to-vault invoice refunds to the customer's Tachi x-only key: ask for it, enter it in the refund form, and sign on your device if you hold the key. Without that key the API answers `executed: false` and leaves the invoice Settled — say that rather than guessing a destination.
 
 ## 5. The rest of the counter (about a minute)
 

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { apiBase, apiFetch, parseCheckoutHash, redeemCheckoutHandoffCode } from "../lib/api";
 import { formatFiat, formatSats, paymentLabel } from "../lib/payment-label";
 import { TEST_PAYMENT_NOTE } from "../lib/mode-copy";
+import { payInstantCheckoutNote } from "../lib/custody-copy";
 import { Logo } from "./Logo";
 import { ThemeToggle, useTheme } from "./ThemeProvider";
 import { QrCard } from "./QrCard";
@@ -37,6 +38,9 @@ type InvoiceView = {
     perInvoiceCapSats: string | null;
     storeRemainingSats: string | null;
   } | null;
+  merchantCustody?: string | null;
+  payVault?: { available: boolean; merchantMustSignRegistration: boolean } | null;
+  payments?: Array<{ id: string; rail: string; status: string; stage?: string }> | null;
   pricing?: { currency: string; amount: string; fallback?: boolean; note?: string } | null;
   settlement?: { txid?: string; explorerUrl?: string; bitcoinExplorerUrl?: string; vtxoId?: string } | null;
 };
@@ -51,7 +55,6 @@ export function MerchantCheckout() {
   const [remaining, setRemaining] = useState(0);
   const [address, setAddress] = useState("");
   const [redirectLeft, setRedirectLeft] = useState<number | null>(null);
-  const [custody, setCustody] = useState<string>("");
   const [copiedKey, setCopiedKey] = useState("");
   const [receiptPlaying, setReceiptPlaying] = useState(false);
   /* Provider injected (extension / Xverse in-app browser) pays in place;
@@ -88,12 +91,9 @@ export function MerchantCheckout() {
       .catch((cause) => setPayError(cause instanceof Error ? cause.message : String(cause)));
   }, [route?.invoiceId, route?.handoffCode]);
 
-  useEffect(() => {
-    apiFetch<{ custody?: string }>("/api/tachi/merchant-vault")
-      .then((body) => setCustody(body.data?.custody ?? ""))
-      .catch(() => setCustody(""));
-  }, []);
-
+  // Custody comes from the invoice itself (its store), never from a
+  // global vault read: an account store's checkout must not inherit
+  // the legacy demo store's custody.
   useEffect(() => {
     if (!route) {
       setError("This link is missing a payment.");
@@ -196,7 +196,7 @@ export function MerchantCheckout() {
         });
         if (response.status === "error") throw new Error(response.error.message);
       } else {
-        throw new Error("No wallet detected. Install Xverse — SatsLoom will ask it to switch to Tachi signet — or pay instantly with Tachi below.");
+        throw new Error("No wallet detected. Install Xverse — SatsLoom will ask it to switch to Tachi signet — to pay with your own sats, or use the demo-pool instant pay above.");
       }
       await load();
     } catch (cause) {
@@ -251,6 +251,14 @@ export function MerchantCheckout() {
   if (remaining > spanRef.current) spanRef.current = remaining;
   const clockLabel = remaining > 0 ? `Expires in ${clock}` : "Expired";
   const payable = invoice ? isPayableCheckout(invoice.merchantStatus, invoice.expiresAt) : false;
+  const custody = invoice?.merchantCustody ?? "";
+  const awaitingMerchantSignature = (invoice?.payments ?? []).some(
+    (payment) => payment.stage === "awaiting-merchant-signature" && payment.status === "watching",
+  );
+  const depositRegistering = (invoice?.payments ?? []).some(
+    (payment) => payment.rail === "tachi-pay-vault" && payment.status === "watching"
+      && (payment.stage === "deposit-found" || payment.stage === "registering"),
+  );
   const closed = invoice && !done && !payable ? closedCheckoutCopy(invoice.merchantStatus) : null;
   const qrPayload = invoice
     ? checkoutQrPayload({
@@ -438,6 +446,15 @@ export function MerchantCheckout() {
               </>
             ) : (
               <>
+                {awaitingMerchantSignature && (
+                  <p className="co-memo" role="status">
+                    Your deposit confirmed. The merchant registers it by signing with their key —
+                    this page shows Paid once they sign. You do not need to pay again.
+                  </p>
+                )}
+                {depositRegistering && !awaitingMerchantSignature && (
+                  <p className="co-memo" role="status">Deposit found — registering it on Tachi. This page updates by itself.</p>
+                )}
                 <QrCard
                   payload={qrPayload}
                   label="Payment QR"
@@ -454,7 +471,7 @@ export function MerchantCheckout() {
                       ? `Pay remaining ${formatSats(invoice.amountRemainingSats)} sats instantly`
                       : "Pay instantly with Tachi"}
                   </button>
-                  <p>Pays your key on Tachi. Confirms in seconds.</p>
+                  <p>{payInstantCheckoutNote(Boolean(invoice.payInstantDemo?.capped))} Confirms in seconds.</p>
                   {invoice.payInstantDemo?.capped && (
                     <p>
                       Demo pool: this store can settle up to{" "}
@@ -464,7 +481,7 @@ export function MerchantCheckout() {
                     </p>
                   )}
                 </div>
-                {custody === "server" && (
+                {invoice.payVault?.available && (
                   <div className="co-choice">
                     {xverseRoute.route === "app" ? (
                       <>
@@ -514,7 +531,15 @@ export function MerchantCheckout() {
                     )}
                   </div>
                 )}
-                {custody === "merchant" && <p className="co-memo">On-chain pay is the demo vault only.</p>}
+                {custody === "merchant" && (
+                  <p className="co-memo">
+                    On-chain pay goes to the merchant's own vault. After your deposit confirms, the
+                    merchant registers it by signing with their key — Paid appears once they sign.
+                  </p>
+                )}
+                {invoice.payVault && !invoice.payVault.available && (
+                  <p className="co-memo">On-chain pay is not set up for this store yet.</p>
+                )}
               </>
             )}
             {payError && <p className="co-error" role="alert">{payError}</p>}

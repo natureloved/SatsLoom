@@ -492,7 +492,7 @@ export function registerCommerceRoutes(app: FastifyInstance, deps: CommerceDeps)
     const vault = await readVaultBalances(storeId);
     const pendingSats = deps.pendingSats(storeId);
     const available = vault.spendableSats;
-    let note = "Available is what your key can send on Tachi. Waiting is invoices that are not paid yet. Pay-to-vault deposits are not withdrawn to a Bitcoin address from here.";
+    let note = "Available is what your key can send on Tachi, including registered on-chain deposits. Waiting is invoices that are not paid yet. Withdrawals are Tachi transfers to a public key, not Bitcoin-address payments.";
     if (!vault.vaultAddress) note = "Connect your vault in Settings to see a balance.";
     else if (vault.readError) note = "The vault balance could not be read. Nothing was withdrawn.";
     return deps.envelope(request.id, {

@@ -248,8 +248,9 @@ export function Landing() {
               </g>
             </svg>
             <p>
-              A merchant invoice, settled in seconds on the Tachi ledger — an owner-signed transfer to your
-              x-only key, no block confirmation, no quorum cosign.
+              A merchant invoice, settled in seconds on the Tachi ledger to your x-only key — no block
+              confirmation, no quorum cosign. Instant pay draws on SatsLoom's demo pool; on-chain pay
+              is the customer's own sats.
             </p>
             <div className="lp-actions">
               <a className="lp-cta" href="#start">Start as merchant →</a>
@@ -283,8 +284,8 @@ export function Landing() {
             </p>
             <p>
               This is a preview, not a live invoice. Create an invoice and your customer gets a
-              real checkout link and QR — they pay instantly with Tachi, or from Xverse on
-              <b> Tachi signet</b> (public signet looks the same but will not credit).
+              real checkout link and QR — instant pay from SatsLoom's finite demo pool, or their own
+              sats from Xverse on <b>Tachi signet</b> (public signet looks the same but will not credit).
             </p>
             <div className="lp-demo-actions">
               <a className="lp-cta" href="#start">Create your first invoice →</a>
@@ -294,21 +295,24 @@ export function Landing() {
         <span className="lp-divider" aria-hidden="true" />
         <section className="lp-ways" aria-label="Two ways to pay">
           <h2>Two ways to pay. One vault.</h2>
-          <p>Instant Tachi transfer, or exact L1 BTC to the vault address. Lightning is a second option, under #lab.</p>
+          <p>Instant transfer from the demo pool, or exact L1 BTC from the customer's own wallet to your vault address. Lightning is a second option, under #lab.</p>
           <div className="lp-ways-grid">
             <article className="lp-way-card">
-              <span className="lp-demo-tag">Live · instant</span>
+              <span className="lp-demo-tag">Live · demo pool</span>
               <h3>Tachi transfer</h3>
               <p>
-                Owner-signed, to your x-only key. Commits in seconds. One 50,000-sat top-up funds payments
-                until it runs out.
+                SatsLoom's shared demo pool pays your x-only key in seconds — not the customer's
+                wallet. The pool is operator-funded, finite and capped per store; when it runs low,
+                on-chain pay still works.
               </p>
             </article>
             <article className="lp-way-card">
               <span className="lp-demo-tag">Live · pay-to-vault</span>
               <h3>L1 BTC deposit</h3>
               <p>
-                Send exact L1 BTC. The API watches, registers it as a VTXO, and marks the invoice paid.
+                The customer sends exact L1 BTC to your vault address. On your own key you register
+                the deposit by signing in the console; on the demo vault SatsLoom registers it. Paid
+                appears once it is registered.
               </p>
             </article>
             <article className="lp-way-card">
@@ -335,14 +339,14 @@ export function Landing() {
               <span className="lp-step-num" aria-hidden="true">2</span>
               <div>
                 <h3>Customer pays</h3>
-                <p>Instant transfer, or exact L1 BTC. Status updates live; a paid invoice shows a receipt.</p>
+                <p>Demo-pool instant pay, or exact L1 BTC from their own wallet. Status updates live; a paid invoice shows a receipt.</p>
               </div>
             </article>
             <article className="lp-step-card">
               <span className="lp-step-num" aria-hidden="true">3</span>
               <div>
                 <h3>Sats land in your vault</h3>
-                <p>You hold the key. Refund, pay out, or spend it yourself.</p>
+                <p>On your own vault key, you hold the key: refund, pay out, or spend it yourself, signing on your device. The demo vault is SatsLoom-held signet only.</p>
               </div>
             </article>
           </div>

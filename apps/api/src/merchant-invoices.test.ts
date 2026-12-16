@@ -53,7 +53,7 @@ function merchantAdapter(
     getVaultXOnlyKey: () => MERCHANT_XONLY,
     estimateTransferFeeSats: async () => feeSats,
     listUnspentVtxos: async () => [{ id: "d".repeat(64), amountSats: 5000n }],
-    listConfirmedVaultDeposits: async () => [{ txid: "b".repeat(64), amountSats: 10_000n }],
+    listConfirmedVaultDeposits: async () => [{ txid: "b".repeat(64), vout: 1, amountSats: 10_000n }],
     registerDeposit: async () => ({ broadcastHash: "c".repeat(64), vtxoId: "d".repeat(64), vtxo: {}, feeSats: 1n }),
     transferToXOnlyKey: transfer ?? (async () => {
       throw new Error("refund transfer was not stubbed");
@@ -266,7 +266,7 @@ describe("merchant invoices", () => {
     ]);
   });
 
-  it("does not mark a pay-to-vault invoice refunded when no ledger refund exists", async () => {
+  it("does not mark a pay-to-vault invoice refunded without the customer key", async () => {
     setTachiMerchantVaultAdapterFactory(() => merchantAdapter());
     await ensureMerchantVault();
     const created = await createInvoice({ amountSats: "10000", memo: "drip", orderId: "1044" });
@@ -285,7 +285,7 @@ describe("merchant invoices", () => {
     expect(refund.statusCode).toBe(409);
     expect(refund.json().executed).toBe(false);
     expect(refund.json().simulation).toBe(false);
-    expect(refund.json().error).toMatch(/not refunded on the Tachi ledger/);
+    expect(refund.json().error).toMatch(/x-only public key/);
     const still = await app.inject({ method: "GET", url: `/api/invoices/${invoiceId}` });
     expect(still.json().data.merchantStatus).toBe("Settled");
   });

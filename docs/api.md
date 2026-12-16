@@ -86,7 +86,7 @@ The response includes `checkoutUrl` (`/#checkout/<id>/<token>`) and `checkoutTok
 
 `POST /api/tachi/merchant-vault/connect` with `{ "xOnlyKey": "<64 hex chars>" }` stores that public key and the P2TR address derived from it. The body must not include a mnemonic. The response `custody` is `merchant` and `custodyLabel` is `You hold your keys`.
 
-`POST /api/tachi/merchant-vault` still creates the demo vault. `custody` is `server` and `custodyLabel` is `Demo vault (SatsLoom holds keys, signet only)`. That is the only vault whose mnemonic this API stores, and only on signet. Pay-to-vault (`POST /api/tachi/invoices/:id/pay-vault`) runs only for that demo vault: registering the deposit is a signature this API cannot make without the key.
+`POST /api/tachi/merchant-vault` still creates the demo vault. `custody` is `server` and `custodyLabel` is `Demo vault (SatsLoom holds keys, signet only)`. That is the only vault whose mnemonic this API stores, and only on signet. Pay-to-vault (`POST /api/tachi/invoices/:id/pay-vault`) runs on either custody. On a merchant-held key the deposit address derives from the public key and the live quorum, the watcher pauses at `awaiting-merchant-signature`, and the merchant registers by signing in the console (`GET /api/merchant/deposit-registrations`, `POST .../:paymentId/prepare`, `POST .../:paymentId/submit`). Refunds mirror this: own-key refunds prepare (`POST /api/invoices/:id/refund` → `awaiting-signature`) and submit signed hex (`.../refund/submit`); pay-to-vault refunds require the customer's x-only key in `destinationXOnly`.
 
 Instant pay (`POST /api/tachi/invoices/:id/pay-instant`) pays whichever key is active. A merchant-held key does not need a signer on the server.
 

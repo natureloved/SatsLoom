@@ -25,13 +25,13 @@ const CHOICES: Array<{
   {
     id: "key",
     title: "Use Tachi vault key",
-    body: "Paste your 64-character x-only public key, or create a vault on this device and keep the words. Self-custody, straight on Tachi signet.",
+    body: "Create a vault on this device and keep the words, or paste your 64-character x-only public key. Instant pay lands on your key; on-chain deposits, refunds and withdrawals sign with your words.",
     tag: "Recommended",
   },
   {
     id: "demo",
     title: "Try demo vault",
-    body: "SatsLoom holds a signet-only demo key so you can run the full loop now. Switch to your own key any time.",
+    body: "SatsLoom holds a signet-only demo key so you can run the full loop now. It is not your money or your key — switch to your own key any time.",
     tag: "Fastest start",
   },
 ];

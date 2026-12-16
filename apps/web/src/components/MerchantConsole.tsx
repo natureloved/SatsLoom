@@ -3,7 +3,8 @@ import { apiBase, apiFetch, isHeaderSafeCredential, authHeaders, operatorToken, 
 import { formatFiat, formatSats, paymentLabel } from "../lib/payment-label";
 import { exceptionPaymentLabel, merchantExceptionNotices } from "../lib/payment-exception";
 import { friendlyActionError } from "../lib/action-error";
-import { dashboardVaultCopy } from "../lib/custody-copy";
+import { PAY_INSTANT_MERCHANT_NOTE, VAULT_WORDS_WARNING, dashboardVaultCopy } from "../lib/custody-copy";
+import { hasLocalKey, loadLocalKey, sessionMnemonicFor } from "../lib/merchant-key-store";
 import { LIVE_MODE_BANNER, TEST_MODE_BANNER, TEST_MODE_SETTING_HELP } from "../lib/mode-copy";
 import { payInstantPoolView, type PayInstantPool } from "../lib/pay-instant-pool";
 import type { ConsoleSection } from "../lib/routes";
@@ -56,6 +57,16 @@ type Overview = {
 };
 
 type StoreSettings = { currency?: "sats" | "USD" | "NGN"; sandbox?: boolean };
+
+type DepositRegistration = {
+  paymentId: string;
+  invoiceId: string;
+  amountSats: string;
+  vaultAddress: string;
+  deposit?: { txid: string; bitcoinExplorerUrl?: string } | null;
+  error?: string | null;
+  createdAt: string;
+};
 
 const NAV: Array<{ href: string; id: ConsoleSection; label: string }> = [
   { href: "#dashboard", id: "dashboard", label: "Dashboard" },
@@ -126,13 +137,21 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
   const gateChecking = auth.status === "checking" || (auth.status === "signed-out" && !operatorToken() && demo === null);
   const [overview, setOverview] = useState<Overview | null>(null);
   const [invoices, setInvoices] = useState<InvoiceRow[]>([]);
-  const [vault, setVault] = useState<{ vaultAddress?: string | null; keyAddress?: string; xOnlyKey?: string; custody?: string; custodyLabel?: string; spendableSats?: string | null } | null>(null);
+  const [vault, setVault] = useState<{ vaultAddress?: string | null; derivedVaultAddress?: string | null; keyAddress?: string; xOnlyKey?: string; custody?: string; custodyLabel?: string; spendableSats?: string | null } | null>(null);
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState("");
   const [detail, setDetail] = useState<InvoiceRow | null>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [refundError, setRefundError] = useState("");
+  const [refundWords, setRefundWords] = useState("");
+  const [refundPassphrase, setRefundPassphrase] = useState("");
+  const [refundDestination, setRefundDestination] = useState("");
+  const [registrations, setRegistrations] = useState<DepositRegistration[]>([]);
+  const [regWords, setRegWords] = useState("");
+  const [regPassphrase, setRegPassphrase] = useState("");
+  const [regError, setRegError] = useState("");
+  const [regBusyId, setRegBusyId] = useState("");
   const [busy, setBusy] = useState(false);
   const [creating, setCreating] = useState(false);
   const [amount, setAmount] = useState("");
@@ -163,6 +182,12 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
       setVault((await apiFetch("/api/tachi/merchant-vault", { headers })).data);
     } catch {
       setVault(null);
+    }
+    try {
+      const regs = await apiFetch<{ registrations: DepositRegistration[] }>("/api/merchant/deposit-registrations", { headers });
+      setRegistrations(regs.data.registrations ?? []);
+    } catch {
+      setRegistrations([]);
     }
     try {
       setSettings((await apiFetch<StoreSettings>("/api/store/settings", { headers })).data);
@@ -278,16 +303,74 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
     }
   };
 
+  const resolveMnemonic = async (words: string, passphrase: string): Promise<string> => {
+    const xOnlyKey = vault?.xOnlyKey ?? "";
+    let mnemonic = xOnlyKey ? sessionMnemonicFor(xOnlyKey) : null;
+    if (!mnemonic && words.trim()) mnemonic = words.trim();
+    if (!mnemonic && passphrase && xOnlyKey && hasLocalKey(xOnlyKey)) {
+      mnemonic = await loadLocalKey(xOnlyKey, passphrase);
+    }
+    if (!mnemonic) throw new Error("Enter your vault words, or the passphrase for the copy saved in this browser.");
+    return mnemonic;
+  };
+
+  const signRegistration = async (row: DepositRegistration) => {
+    setRegBusyId(row.paymentId);
+    setRegError("");
+    try {
+      const preparedBody = await apiFetch<any>(`/api/merchant/deposit-registrations/${row.paymentId}/prepare`, {
+        method: "POST",
+        headers: authHeaders(),
+        body: "{}",
+      });
+      if (preparedBody.data.alreadyRegistered) {
+        setNotice("Deposit registered — invoice paid.");
+        await load();
+        return;
+      }
+      const mnemonic = await resolveMnemonic(regWords, regPassphrase);
+      const { signDepositRegistration } = await import("../lib/merchant-signer");
+      const signedTxHex = await signDepositRegistration(mnemonic, preparedBody.data.prepared);
+      await apiFetch(`/api/merchant/deposit-registrations/${row.paymentId}/submit`, {
+        method: "POST",
+        headers: authHeaders(),
+        body: JSON.stringify({ signedTxHex, prepared: preparedBody.data.prepared }),
+      });
+      setRegWords("");
+      setNotice("Deposit registered — invoice paid.");
+      await load();
+    } catch (cause) {
+      setRegError(cause instanceof Error ? cause.message : String(cause));
+      await load().catch(() => {});
+    } finally {
+      setRegBusyId("");
+    }
+  };
+
   const refund = async () => {
     if (!detail) return;
     setBusy(true);
     setRefundError("");
     try {
-      await apiFetch(`/api/invoices/${detail.id}/refund`, {
+      const body = await apiFetch<any>(`/api/invoices/${detail.id}/refund`, {
         method: "POST",
         headers: authHeaders(),
-        body: JSON.stringify({ reason: "Merchant refund" }),
+        body: JSON.stringify({
+          reason: "Merchant refund",
+          ...(refundDestination.trim() ? { destinationXOnly: refundDestination.trim() } : {}),
+        }),
       });
+      if (body.data.status === "awaiting-signature" && body.data.prepared) {
+        const mnemonic = await resolveMnemonic(refundWords, refundPassphrase);
+        const { signPreparedTransfer } = await import("../lib/merchant-signer");
+        const signedTxHex = await signPreparedTransfer(mnemonic, body.data.prepared);
+        await apiFetch(`/api/invoices/${detail.id}/refund/submit`, {
+          method: "POST",
+          headers: authHeaders(),
+          body: JSON.stringify({ signedTxHex }),
+        });
+        setRefundWords("");
+      }
       setNotice("Refunded.");
       await openDetail(detail.id);
       await load();
@@ -426,6 +509,45 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
               <p>{poolView.detail}</p>
             </section>
           )}
+          {registrations.length > 0 && (
+            <section className="mc-pool-card mc-pool-low" aria-label="Deposits waiting for your signature" role="alert">
+              <h2>Deposit waiting for your signature</h2>
+              <p>
+                A customer paid on-chain to your vault and the deposit confirmed. Register it by
+                signing with your SatsLoom vault words — the invoice shows Paid once you sign.
+                Your words stay on this device and are never sent.
+              </p>
+              {registrations.map((row) => (
+                <div key={row.paymentId}>
+                  <p>
+                    <strong>{formatSats(row.amountSats)} sats</strong>
+                    {row.deposit?.bitcoinExplorerUrl && (
+                      <> · <a href={row.deposit.bitcoinExplorerUrl} target="_blank" rel="noreferrer">deposit on Bitcoin explorer ↗</a></>
+                    )}
+                  </p>
+                  {row.error && <p className="mc-error" role="alert">{row.error}</p>}
+                  <button type="button" className="mc-primary" disabled={regBusyId === row.paymentId} onClick={() => signRegistration(row)}>
+                    {regBusyId === row.paymentId ? "Registering…" : "Sign and register deposit"}
+                  </button>
+                </div>
+              ))}
+              {vault?.xOnlyKey && !sessionMnemonicFor(vault.xOnlyKey) && (
+                <form className="mc-form" onSubmit={(event) => event.preventDefault()}>
+                  <label>Vault words
+                    <input value={regWords} onChange={(event) => setRegWords(event.target.value)} autoComplete="off" spellCheck={false} placeholder="Words, if needed" />
+                  </label>
+                  <p className="mc-muted">{VAULT_WORDS_WARNING}</p>
+                  {hasLocalKey(vault.xOnlyKey) && (
+                    <label>Passphrase for the saved copy
+                      <input type="password" value={regPassphrase} onChange={(event) => setRegPassphrase(event.target.value)} autoComplete="current-password" />
+                    </label>
+                  )}
+                </form>
+              )}
+              {regError && <p className="mc-error" role="alert">{regError}</p>}
+            </section>
+          )}
+          <p className="mc-muted">{PAY_INSTANT_MERCHANT_NOTE}</p>
           {(vault?.xOnlyKey || vault?.vaultAddress) && (
             <section className="mc-vault-card" aria-label="Your Tachi vault">
               <h2>Your Tachi vault</h2>
@@ -443,11 +565,11 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
                   </b>
                 </div>
               )}
-              {vault?.vaultAddress && (
+              {(vault?.vaultAddress || vault?.derivedVaultAddress) && (
                 <div className="mc-vault-row">
-                  <span>vault address</span>
+                  <span>{vault?.custody === "merchant" ? "deposit address" : "vault address"}</span>
                   <b>
-                    {vault.vaultAddress.slice(0, 10)}…{vault.vaultAddress.slice(-6)}
+                    {(vault.vaultAddress || vault.derivedVaultAddress)!.slice(0, 10)}…{(vault.vaultAddress || vault.derivedVaultAddress)!.slice(-6)}
                   </b>
                 </div>
               )}
@@ -605,14 +727,47 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
                   </div>
                 )}
               </dl>
-              {detail.merchantStatus === "Settled" && detail.settlement?.routeId === "tachi-pay-instant" && detail.settlement.simulation === false && (
+              {detail.merchantStatus === "Settled" && detail.settlement?.simulation === false
+                && (detail.settlement.routeId === "tachi-pay-instant" || detail.settlement.routeId === "tachi-pay-vault") && (
                 <div className="inv-actions">
-                  <button type="button" className="mc-primary" disabled={busy} onClick={refund}>{busy ? "Refunding…" : "Refund"}</button>
+                  <h3 className="inv-details-title">Refund</h3>
+                  {detail.settlement.routeId === "tachi-pay-instant" ? (
+                    <p className="mc-muted">
+                      Instant pay came from SatsLoom's demo pool, so a blank destination refunds the
+                      pool. Enter the customer's public key to refund them directly instead.
+                    </p>
+                  ) : (
+                    <p className="mc-muted">
+                      This customer paid on-chain from their own wallet. Ask them for their Tachi
+                      x-only public key and enter it — the refund settles on the Tachi ledger, not
+                      back on-chain. Or send it from your own signet wallet outside SatsLoom; then
+                      this invoice stays Paid here.
+                    </p>
+                  )}
+                  <form className="mc-form" onSubmit={(event) => { event.preventDefault(); void refund(); }}>
+                    <label>Customer public key{detail.settlement.routeId === "tachi-pay-instant" ? " (optional)" : ""}
+                      <input value={refundDestination} onChange={(event) => setRefundDestination(event.target.value)} autoComplete="off" spellCheck={false} placeholder="64 hex characters" />
+                    </label>
+                    {vault?.custody === "merchant" && vault.xOnlyKey && !sessionMnemonicFor(vault.xOnlyKey) && (
+                      <>
+                        <label>Vault words
+                          <input value={refundWords} onChange={(event) => setRefundWords(event.target.value)} autoComplete="off" spellCheck={false} placeholder="Words, if needed" />
+                        </label>
+                        <p className="mc-muted">{VAULT_WORDS_WARNING}</p>
+                        {hasLocalKey(vault.xOnlyKey) && (
+                          <label>Passphrase for the saved copy
+                            <input type="password" value={refundPassphrase} onChange={(event) => setRefundPassphrase(event.target.value)} autoComplete="current-password" />
+                          </label>
+                        )}
+                      </>
+                    )}
+                    {vault?.custody === "merchant" && (
+                      <p className="mc-muted">You sign this refund on your device. Nothing is broadcast until you tap Refund and sign.</p>
+                    )}
+                    <button type="submit" className="mc-primary" disabled={busy}>{busy ? "Refunding…" : "Refund"}</button>
+                  </form>
                   {refundError && <p className="mc-error" role="alert">{refundError}</p>}
                 </div>
-              )}
-              {detail.settlement?.routeId === "tachi-pay-vault" && detail.settlement.simulation === false && detail.merchantStatus === "Settled" && (
-                <p className="mc-muted inv-actions">Refund this from your wallet. It stays Paid here.</p>
               )}
             </section>
           )}

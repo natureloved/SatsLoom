@@ -22,7 +22,7 @@ export const MAINNET_PAYOUT_NOTE =
   "Nothing was broadcast. That is a mainnet address. SatsLoom withdraws on signet only, and it does not send on-chain withdrawals.";
 
 export const NO_CREDIT_NOTE =
-  "Nothing was sent. The spendable balance does not cover that amount plus the network fee. Pay-to-vault deposits sit on the vault address and are not withdrawn here.";
+  "Nothing was sent. The spendable balance does not cover that amount plus the network fee. Receive another payment or top the vault up, then try again.";
 
 export const DUST_CHANGE_SATS = 1000n;
 
@@ -44,7 +44,10 @@ export function selectCredits(
 ): TachiCredit[] | null {
   if (feeSats <= 0n) return null;
   const usable = credits.filter((credit) => {
-    if (credit.rail !== "tachi-pay-instant") return false;
+    // Both settlement rails mint VTXOs owned by the merchant key: an
+    // instant transfer output, and a registered pay-to-vault deposit.
+    // Either can fund a payout or refund transfer.
+    if (credit.rail !== "tachi-pay-instant" && credit.rail !== "tachi-pay-vault") return false;
     try { return BigInt(credit.amountSats) > 0n; } catch { return false; }
   });
   const total = usable.reduce((sum, credit) => sum + BigInt(credit.amountSats), 0n);

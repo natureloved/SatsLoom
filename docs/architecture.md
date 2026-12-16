@@ -43,7 +43,7 @@ The merchant holds their own key by default. Settings accepts an x-only public k
 
 The API stores the public key and the P2TR address derived from it. Instant payments (`transferToXOnlyKey`) pay that key. A withdrawal is prepared on the server and signed in the browser, then submitted.
 
-Pay-to-vault stays on the demo vault. The deposit address can be derived from a public key and the live quorum, but registering the deposit (`buildTachiTxDeposit` plus `signTachiTx`) needs the owner's signature. The watcher signs that on the server, so it only runs when the demo vault is selected. That vault's mnemonic is still stored in the mode-600 vault file, signet only, and the console labels it `Demo vault (SatsLoom holds keys, signet only)`.
+Pay-to-vault composes with both custodies. The deposit address derives from the public key and the live quorum, and registering the deposit (`buildTachiTxDeposit` plus `signTachiTx` — amount, nonce and fee signed by the vault key; no BIP-322/message proof and no L1 outpoint in the envelope) needs the owner's signature: the watcher signs it on the server for the demo vault, and pauses at `awaiting-merchant-signature` for a merchant-held key until the merchant signs in the browser. The same prepare/sign/submit shape carries own-key refunds. That vault's mnemonic is still stored in the mode-600 vault file, signet only, and the console labels it `Demo vault (SatsLoom holds keys, signet only)`.
 
 A Bitcoin address is not a Tachi transfer output. Received instant payments are ledger VTXOs owned by the x-only key. The SDK's unilateral exit spends a vault's on-chain deposit after 1,008 blocks. It does not spend those VTXOs, and this API does not broadcast it.
 

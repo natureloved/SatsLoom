@@ -143,10 +143,10 @@ describe("merchant-held key", () => {
     expect(getTachiPayInstantPayment(payment.id)?.merchantXOnlyKey).toBe(device.xOnlyKey);
   });
 
-  it("refuses pay-to-vault unless the demo vault holds the key", () => {
+  it("refuses own-key pay-to-vault without a derived deposit address", () => {
     const device = createDeviceKey();
     connectMerchantPublicKey(device.xOnlyKey);
-    expect(() => startTachiPayVaultPayment("inv-vault", 1000n, null)).toThrow(/demo vault/i);
+    expect(() => startTachiPayVaultPayment("inv-vault", 1000n, null)).toThrow(/deposit address/i);
   });
 });
 

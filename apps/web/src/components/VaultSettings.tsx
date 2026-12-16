@@ -3,6 +3,7 @@ import { apiFetch, authHeaders, operatorToken, sessionToken } from "../lib/api";
 import { friendlyActionError } from "../lib/action-error";
 import { rememberSessionMnemonic, saveLocalKey } from "../lib/merchant-key-store";
 import { xOnlyKeyProblem } from "../lib/xonly-key";
+import { DEMO_VAULT_CAPABILITIES, OWN_KEY_CAPABILITIES, WALLET_KEY_LIMIT } from "../lib/custody-copy";
 
 type Vault = {
   custody?: string;
@@ -239,12 +240,12 @@ export function VaultSettings({
         <p className="mc-muted">Your key is connected — settled invoices land in this vault. Connecting a different key is optional.</p>
       )}
       {connected && !demoActive && !single && (
-        <p className="mc-muted">
-          If this key was registered from a wallet app (merchant Xverse connect was removed), it keeps receiving, but withdrawals and
-          refunds from SatsLoom are not supported for it — never paste a wallet seed phrase here.
-          Switch to a vault key or the demo vault below; sats already settled stay on that key.
-        </p>
+        <>
+          <p className="mc-muted">{OWN_KEY_CAPABILITIES}</p>
+          <p className="mc-muted">{WALLET_KEY_LIMIT} Sats already settled stay on that key.</p>
+        </>
       )}
+      {demoActive && !single && <p className="mc-muted">{DEMO_VAULT_CAPABILITIES}</p>}
       {connected && !words && !single && (
         <button type="button" className="mc-text" disabled={busy} onClick={() => setShowOwnKey(!showOwnKey)}>
           {showOwnKey ? "Hide key options" : demoActive ? "Connect your own key instead (optional)" : "Connect a different key (optional)"}
@@ -264,7 +265,7 @@ export function VaultSettings({
             <button type="submit" className="mc-primary" disabled={busy || pasted.trim().length === 0}>{phase && spot === "paste" ? phase : "Connect key"}</button>
           </form>
           <button type="button" className="mc-secondary" disabled={busy} onClick={createOnDevice}>Create a vault on this device</button>
-          <p className="mc-muted">The words are made here and are not sent. Write them down. A saved copy stays in this browser, locked with a passphrase, and is gone if you clear site data.</p>
+          <p className="mc-muted">The words are made here and are not sent. Write them down — they sign on-chain deposit registration, refunds and withdrawals on this device. A saved copy stays in this browser, locked with a passphrase, and is gone if you clear site data. Pasting a public key instead only works for signing if it came from a SatsLoom vault whose words you kept.</p>
         </>
       )}
 
@@ -303,7 +304,7 @@ export function VaultSettings({
       {showDemo && (
         <>
           {!single && <h3>Demo vault</h3>}
-          <p className="mc-muted">Demo vault (SatsLoom holds keys, signet only). Pay-to-vault uses this, because registering a deposit needs the key.</p>
+          <p className="mc-muted">Demo vault (SatsLoom holds keys, signet only). {DEMO_VAULT_CAPABILITIES}</p>
           {feedback("demo")}
           <button type="button" className="mc-secondary" disabled={busy || demoActive} onClick={useDemo}>{phase && spot === "demo" ? phase : demoActive ? "Demo vault active" : "Use demo vault"}</button>
         </>

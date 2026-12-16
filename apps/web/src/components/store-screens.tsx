@@ -338,7 +338,7 @@ export function PayoutsScreen() {
     const [balanceBody, history, vaultBody] = await Promise.all([
       apiFetch<Balance>("/api/merchant/balance", { headers }),
       apiFetch<PayoutRow[]>("/api/merchant/payouts", { headers }),
-      apiFetch<{ custody?: string; xOnlyKey?: string }>("/api/tachi/merchant-vault").catch(() => ({ data: { custody: "", xOnlyKey: "" } })),
+      apiFetch<{ custody?: string; xOnlyKey?: string }>("/api/tachi/merchant-vault", { headers }).catch(() => ({ data: { custody: "", xOnlyKey: "" } })),
     ]);
     setBalance(balanceBody.data);
     setRows(history.data ?? []);
@@ -409,7 +409,7 @@ export function PayoutsScreen() {
         <article>
           <span>Not withdrawable</span>
           <strong>{balance?.lockedSats != null ? formatSats(balance.lockedSats) : "—"}</strong>
-          <small>in the vault, not sent from here</small>
+          <small>locked in the vault, not sent from here</small>
         </article>
       </section>
       <section className="mc-panel">
@@ -435,7 +435,7 @@ export function PayoutsScreen() {
           )}
           <button type="submit" className="mc-primary" disabled={busy}>{busy ? "Sending…" : "Withdraw"}</button>
         </form>
-        <p className="mc-muted">A public key is a Tachi transfer, signed on this device when you hold the key. A Bitcoin address is not paid. That balance is not an on-chain output.</p>
+        <p className="mc-muted">A public key is a Tachi transfer, signed on this device when you hold the key — registered on-chain deposits spend the same way. A Bitcoin address is not paid from here.</p>
         <h3>History</h3>
         {rows.length === 0 ? <EmptyNote>No withdrawals yet.</EmptyNote> : (
           <table className="mc-table">

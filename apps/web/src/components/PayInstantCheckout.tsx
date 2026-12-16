@@ -187,7 +187,7 @@ export function PayInstantCheckout({ onPaid }: Props) {
   return (
     <div className="live-panel panel rv d1" style={{ marginTop: 16 }}>
       <div className="live-panel-head">
-        <span className="live-tag"><i></i>INSTANT · TACHI</span>
+        <span className="live-tag"><i></i>INSTANT · DEMO POOL</span>
         <span className="live-net">Settles in seconds · no block wait</span>
       </div>
 
@@ -225,7 +225,7 @@ export function PayInstantCheckout({ onPaid }: Props) {
       </div>
 
       <div className="live-notes">
-        <span>Settles to the merchant's key instantly on Tachi — no block confirmations on the payment leg, and the merchant can re-spend it with their own signature.</span>
+        <span>Demo pool: SatsLoom's shared customer vault pays the merchant's key instantly — not a customer wallet. No block confirmations on the payment leg, and the merchant can re-spend it with their own signature.</span>
         <span>Customer vault: {customerVault ? `${customerVault.vaultAddress.slice(0, 12)}… · spendable ${spendableSats === null ? "…" : `${spendableSats.toString()} sats`}` : vaultError || "loading…"} {topUpRunning ? "· top-up running…" : ""}</span>
         <span>The transfer's change goes back to the customer vault's own key, so it funds the next payment — one top-up lasts until its balance runs out. Top up again when the spendable balance cannot cover the amount.</span>
       </div>
@@ -239,7 +239,7 @@ export function PayInstantCheckout({ onPaid }: Props) {
             <b>Top the customer vault up.</b> One L1 Bitcoin deposit (50,000 sats, ~10 minutes on signet) funds the vault with a spendable balance. That is the slow leg — it happens once per payment, not per payment attempt.
           </li>
           <li>
-            <b>Pay instantly.</b> The customer vault pays the invoice with an owner-signed Tachi transfer to the merchant's x-only key. The transfer commits on the Tachi ledger in seconds — no quorum cosign, no block confirmation.
+            <b>Pay instantly.</b> The demo customer vault (SatsLoom's finite pool, not the customer's wallet) pays the invoice with an owner-signed Tachi transfer to the merchant's x-only key. The transfer commits on the Tachi ledger in seconds — no quorum cosign, no block confirmation.
           </li>
           <li>
             <b>Verify on the Tachi Explorer.</b> The transfer hash, the merchant VTXO, and the epoch are shown below and link to the Tachi Explorer. The payment is a Tachi transaction, so there is no mempool link: the Explorer is the verification.

@@ -2,13 +2,20 @@ import { randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
-  PAY_VAULT_REQUIRES_DEMO,
   ensureMerchantVault,
   getMerchantVault,
   getMerchantVaultRuntime,
   isDepositConsumed,
   markDepositConsumed,
 } from "./tachi-merchant-vault.ts";
+import {
+  listOwnerVtxos,
+  prepareDepositRegistration,
+  scanConfirmedDeposits,
+  submitDepositRegistration,
+  type DerivedVaultAddress,
+  type PreparedDepositRegistration,
+} from "./deposit-registration.ts";
 import { satsloomDataDir } from "./data-dir.ts";
 import { scheduleDurableSync } from "./durable-sync.ts";
 import type { TachiAdapter } from "@satsloom/tachi-adapter";
@@ -87,6 +94,18 @@ import type { TachiAdapter } from "@satsloom/tachi-adapter";
  * records hold no mnemonic — the merchant vault file holds that. Callbacks
  * cannot be persisted, so restores re-attach the server's handlers.
  *
+ * Merchant-held keys compose with all of the above (should-fix tranche 2,
+ * item 4): the deposit address is derived from the public key and the live
+ * quorum, the watcher scans it without any key and claims deposits exactly
+ * as on the demo vault, and each claimed deposit pauses the payment at
+ * `awaiting-merchant-signature` until the merchant signs that deposit's
+ * TxDeposit registration in their browser with their SatsLoom vault words
+ * (see deposit-registration.ts). Partial top-ups therefore need one
+ * signature per claimed deposit, and the invoice is not Paid until the
+ * covering deposits are all registered. A key registered from a wallet
+ * app has no vault words and cannot sign; it stays instant-receive-only,
+ * and no seed phrase is ever asked for.
+ *
  * Failures are recorded verbatim and the payment stops — nothing is ever
  * faked, and a failed stage is never retried into looking like a success. A
  * failed payment can be retried explicitly (POST …/retry), which resumes
@@ -112,7 +131,7 @@ export function tachiPayVaultDeadlineMs(): number {
   return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_PAY_VAULT_DEADLINE_MS;
 }
 
-export type TachiPayVaultStage = "awaiting-payment" | "deposit-found" | "registering" | "paid";
+export type TachiPayVaultStage = "awaiting-payment" | "deposit-found" | "awaiting-merchant-signature" | "registering" | "paid";
 
 export type TachiPayVaultTxRecord = {
   txid: string;
@@ -138,6 +157,8 @@ export type TachiPayVaultClaimedDeposit = TachiPayVaultTxRecord & {
   registration: TachiPayVaultRegistration | null;
   /** Set when registration is blocked by an older same-amount VTXO. */
   registrationError?: string;
+  /** Merchant custody: VTXO ids for this amount seen before the pause. */
+  priorVtxoIds?: string[];
 };
 
 export type TachiPayVaultException = "partial" | "overpaid" | "late" | "registration-blocked";
@@ -161,6 +182,14 @@ export type TachiPayVaultPayment = {
   deposit: TachiPayVaultTxRecord | null;
   /** Every deposit claimed to this invoice, in claim order. */
   deposits: TachiPayVaultClaimedDeposit[];
+  /** First deposit's output index (compat; per-deposit vout is authoritative). */
+  depositVout?: number;
+  /** "server" = demo vault signs registration here; "merchant" = merchant signs in the browser. */
+  custody?: "server" | "merchant";
+  /** Merchant-held key that must sign registrations. Absent on the demo vault. */
+  merchantXOnlyKey?: string;
+  /** Quorum the deposit address was derived with, so it stays reconstructable. */
+  derivation?: DerivedVaultAddress;
   /**
    * Confirmed deposits seen in the vault but not claimed to this invoice
    * (pre-existing off-amount, or surplus beyond what this invoice needed).
@@ -455,6 +484,61 @@ async function registerClaimedDeposit(
   touch(payment);
 }
 
+/** Marks a fully-covered, fully-registered payment paid and notifies. */
+async function settleCoveredPayment(entry: PaymentEntry): Promise<void> {
+  const { payment } = entry;
+  payment.stage = "paid";
+  payment.status = "paid";
+  payment.error = null;
+  touch(payment);
+  // The money moved; the server now confirms the invoice and records
+  // the settlement (with excess/late). If that bookkeeping throws, the
+  // payment stays paid (the VTXOs are real) and the error is recorded.
+  if (isCurrent(entry) && entry.handlers.onSettled) {
+    try {
+      await entry.handlers.onSettled(publicTachiPayVaultPayment(payment));
+    } catch (error) {
+      payment.error = `Invoice bookkeeping failed after settlement: ${describeError(error)}`;
+      touch(payment);
+      console.error(`[tachi-pay-vault] payment ${payment.id} settled on-chain but the invoice was not confirmed:`, describeError(error));
+    }
+  }
+}
+
+function isCoveredAndRegistered(payment: TachiPayVaultPayment): boolean {
+  return payment.deposits.length > 0
+    && payment.deposits.every((deposit) => deposit.registration)
+    && BigInt(tachiPayVaultSummary(payment).amountRemainingSats) === 0n;
+}
+
+/**
+ * Merchant custody: pause on the first unregistered claimed deposit.
+ * Snapshots the owner's VTXOs for that deposit's amount first, so a
+ * registration that already existed before this deposit can never be
+ * credited to it. Status stays "watching" (in-flight) while paused;
+ * the summary still flags partial/overpaid/late.
+ */
+async function pauseForMerchantSignature(
+  entry: PaymentEntry,
+  deposit: TachiPayVaultClaimedDeposit,
+): Promise<void> {
+  const { payment } = entry;
+  if (!deposit.priorVtxoIds) {
+    const unspent = await listOwnerVtxos(payment.merchantXOnlyKey!);
+    const ownRegistered = new Set(
+      payment.deposits.flatMap((item) => item.registration ? [item.registration.vtxoId] : []),
+    );
+    deposit.priorVtxoIds = unspent
+      .filter((vtxo) => vtxo.amountSats === BigInt(deposit.amountSats) && !ownRegistered.has(vtxo.id))
+      .map((vtxo) => vtxo.id);
+  }
+  payment.stage = "awaiting-merchant-signature";
+  payment.status = "watching";
+  payment.error = null;
+  touch(payment);
+  await notifyUpdate(entry);
+}
+
 /**
  * Runs the payment to paid (or failed). Callers must not await this: it blocks
  * for however long signet takes to confirm deposits. Errors are recorded
@@ -463,9 +547,14 @@ async function registerClaimedDeposit(
 async function runTachiPayVaultPayment(entry: PaymentEntry): Promise<void> {
   const { payment } = entry;
   try {
-    const runtime = getMerchantVaultRuntime(payment.storeId);
-    if (!runtime) throw new Error("No merchant vault exists; create one first (POST /api/tachi/merchant-vault)");
-    const { adapter, vaultId } = runtime;
+    const merchantSigned = payment.custody === "merchant";
+    if (payment.stage === "awaiting-merchant-signature"
+      && payment.deposits.some((deposit) => !deposit.registration)) return; // paused for the merchant's signature
+    const runtime = merchantSigned ? null : getMerchantVaultRuntime(payment.storeId);
+    if (!merchantSigned && !runtime) throw new Error("No merchant vault exists; create one first (POST /api/tachi/merchant-vault)");
+    const adapter = runtime?.adapter;
+    const vaultId = runtime?.vaultId;
+    const explorerUrl = (txid: string) => adapter ? adapter.getExplorerUrl(txid) : `https://signet.tachibtcscan.com/tx/${txid}`;
     const deadline = Date.now() + tachiPayVaultDeadlineMs();
 
     for (;;) {
@@ -476,28 +565,17 @@ async function runTachiPayVaultPayment(entry: PaymentEntry): Promise<void> {
       for (const deposit of payment.deposits) {
         if (deposit.registration) continue;
         if (!isCurrent(entry)) return;
-        await registerClaimedDeposit(entry, adapter, vaultId, deposit);
+        if (merchantSigned) {
+          await pauseForMerchantSignature(entry, deposit);
+          return;
+        }
+        await registerClaimedDeposit(entry, adapter!, vaultId!, deposit);
         await notifyUpdate(entry);
       }
 
       const summary = tachiPayVaultSummary(payment);
-      if (BigInt(summary.amountRemainingSats) === 0n && payment.deposits.length > 0) {
-        payment.stage = "paid";
-        payment.status = "paid";
-        payment.error = null;
-        touch(payment);
-        // The money moved; the server now confirms the invoice and records
-        // the settlement (with excess/late). If that bookkeeping throws, the
-        // payment stays paid (the VTXOs are real) and the error is recorded.
-        if (isCurrent(entry) && entry.handlers.onSettled) {
-          try {
-            await entry.handlers.onSettled(publicTachiPayVaultPayment(payment));
-          } catch (error) {
-            payment.error = `Invoice bookkeeping failed after settlement: ${describeError(error)}`;
-            touch(payment);
-            console.error(`[tachi-pay-vault] payment ${payment.id} settled on-chain but the invoice was not confirmed:`, describeError(error));
-          }
-        }
+      if (isCoveredAndRegistered(payment)) {
+        await settleCoveredPayment(entry);
         return;
       }
 
@@ -532,7 +610,9 @@ async function runTachiPayVaultPayment(entry: PaymentEntry): Promise<void> {
       // The daemon's scantxoutset cannot see the mempool, so a deposit is
       // invisible until a block confirms it. Poll the vault address (daemon
       // RPC only — no mempool.space dependency).
-      const deposits = await adapter.listConfirmedVaultDeposits(vaultId);
+      const deposits = merchantSigned
+        ? await scanConfirmedDeposits(payment.vaultAddress)
+        : await adapter!.listConfirmedVaultDeposits(vaultId!);
       if (!isCurrent(entry)) return;
       if (entry.baselineTxids === null) {
         entry.baselineTxids = deposits.map((deposit) => deposit.txid.toLowerCase());
@@ -563,7 +643,7 @@ async function runTachiPayVaultPayment(entry: PaymentEntry): Promise<void> {
         .map((deposit) => ({
           txid: deposit.txid,
           vout: deposit.vout,
-          explorerUrl: adapter.getExplorerUrl(deposit.txid),
+          explorerUrl: explorerUrl(deposit.txid),
           bitcoinExplorerUrl: bitcoinExplorerUrl(deposit.txid, payment.network),
           amountSats: deposit.amountSats.toString(),
         }));
@@ -590,7 +670,7 @@ async function runTachiPayVaultPayment(entry: PaymentEntry): Promise<void> {
           // The deposit is an L1 Bitcoin transaction: the Tachi explorer
           // does not index L1 txs, so its link renders an empty page. The
           // mempool.space link is the verifiable one; both are recorded.
-          explorerUrl: adapter.getExplorerUrl(deposit.txid),
+          explorerUrl: explorerUrl(deposit.txid),
           bitcoinExplorerUrl: bitcoinExplorerUrl(deposit.txid, payment.network),
           amountSats: deposit.amountSats.toString(),
           claimedAt: new Date().toISOString(),
@@ -605,6 +685,7 @@ async function runTachiPayVaultPayment(entry: PaymentEntry): Promise<void> {
         continue;
       }
       payment.deposit = payment.deposits[0] ?? null;
+      payment.depositVout = payment.deposits[0]?.vout;
       const afterClaim = tachiPayVaultSummary(payment);
       payment.status = BigInt(afterClaim.amountRemainingSats) > 0n ? "partial" : "watching";
       payment.stage = "deposit-found";
@@ -636,8 +717,10 @@ export function startTachiPayVaultPayment(
   amountSats: bigint,
   handlers: TachiPayVaultSettledHandler | TachiPayVaultHandlers | null,
   storeId?: string,
-  invoiceExpiresAt?: string,
+  options?: string | { derived?: DerivedVaultAddress; invoiceExpiresAt?: string },
 ): PublicTachiPayVaultPayment {
+  const invoiceExpiresAt = typeof options === "string" ? options : options?.invoiceExpiresAt;
+  const derived = typeof options === "string" ? undefined : options?.derived;
   // In-flight guard: the invoice stays pending while the watcher waits, so
   // without this a second start would run a second watcher for the same
   // invoice and could settle it twice. The check and the payments.set below
@@ -653,7 +736,14 @@ export function startTachiPayVaultPayment(
   }
   const vault = getMerchantVault(storeId);
   if (!vault) throw new Error("No merchant vault exists; create one first (POST /api/tachi/merchant-vault)");
-  if (vault.custody !== "server" || !vault.vaultAddress) throw new Error(PAY_VAULT_REQUIRES_DEMO);
+  // Merchant-held key: the caller derived the deposit address from the
+  // public key + live quorum (async, so it happens before this sync
+  // start). The merchant signs each registration later in the console.
+  const merchantSigned = vault.custody === "merchant";
+  if (merchantSigned && (!derived?.vaultAddress || !vault.xOnlyKey)) {
+    throw new Error("The deposit address for your key could not be derived; on-chain pay is unavailable right now. Instant pay still works.");
+  }
+  if (!merchantSigned && !vault.vaultAddress) throw new Error("No merchant vault exists; create one first (POST /api/tachi/merchant-vault)");
   const now = new Date().toISOString();
   const payment: TachiPayVaultPayment = {
     id: randomUUID(),
@@ -661,7 +751,9 @@ export function startTachiPayVaultPayment(
     merchantId: vault.merchantId,
     storeId: vault.storeId,
     amountSats: amountSats.toString(),
-    vaultAddress: vault.vaultAddress,
+    vaultAddress: merchantSigned ? derived!.vaultAddress : vault.vaultAddress!,
+    custody: merchantSigned ? "merchant" : "server",
+    ...(merchantSigned ? { merchantXOnlyKey: vault.xOnlyKey, derivation: derived } : {}),
     status: "watching",
     stage: "awaiting-payment",
     network: vault.network,
@@ -725,6 +817,15 @@ export function retryTachiPayVaultPayment(
   entry.payment.error = null;
   const normalized = normalizeHandlers(handlers);
   if (normalized.onSettled || normalized.onUpdate) entry.handlers = normalized;
+  if (entry.payment.custody === "merchant"
+    && entry.payment.deposits.some((deposit) => !deposit.registration)) {
+    // A claimed deposit is still unregistered: back to waiting for the
+    // merchant's signature on it.
+    entry.payment.stage = "awaiting-merchant-signature";
+    entry.payment.status = "watching";
+    touch(entry.payment);
+    return publicTachiPayVaultPayment(entry.payment);
+  }
   entry.payment.status = entry.payment.deposits.length > 0 ? "partial" : "watching";
   touch(entry.payment);
   void runTachiPayVaultPayment(entry);
@@ -762,6 +863,7 @@ function normalizeRestoredPayment(payment: TachiPayVaultPayment): TachiPayVaultP
       : [];
   }
   if (!payment.deposit && payment.deposits.length > 0) payment.deposit = payment.deposits[0];
+  if (payment.depositVout === undefined) payment.depositVout = payment.deposits[0]?.vout;
   return payment;
 }
 
@@ -787,6 +889,12 @@ export function restoreTachiPayVaultPayments(
     }
     if (!record?.payment?.id || payments.has(record.payment.id)) continue;
     const payment = normalizeRestoredPayment(record.payment);
+    // Pre-lifecycle merchant records kept one prior-VTXO snapshot on the
+    // entry; it belongs to the first (only) claimed deposit.
+    const firstUnregistered = payment.deposits.find((deposit) => !deposit.registration);
+    if (firstUnregistered && !firstUnregistered.priorVtxoIds && record.priorVtxoIds) {
+      firstUnregistered.priorVtxoIds = record.priorVtxoIds;
+    }
     const entry: PaymentEntry = {
       payment,
       priorVtxoIdsByAmount: record.priorVtxoIdsByAmount ?? null,
@@ -796,9 +904,196 @@ export function restoreTachiPayVaultPayments(
     payments.set(payment.id, entry);
     restored.push(publicTachiPayVaultPayment(payment));
     if (!isTachiPayVaultInFlight(payment)) continue;
+    if (payment.stage === "awaiting-merchant-signature") continue; // paused for the merchant's signature
     void runTachiPayVaultPayment(entry);
   }
   return restored;
+}
+
+/** Payments paused for a merchant signature, for one store's console. */
+export function listAwaitingMerchantSignature(storeId?: string): PublicTachiPayVaultPayment[] {
+  return [...payments.values()]
+    .filter(({ payment }) => payment.stage === "awaiting-merchant-signature" && isTachiPayVaultInFlight(payment))
+    .filter(({ payment }) => storeId === undefined || (payment.storeId ?? "legacy") === storeId)
+    .map(({ payment }) => publicTachiPayVaultPayment(payment));
+}
+
+function awaitingEntry(id: string, storeId?: string): { entry: PaymentEntry; deposit: TachiPayVaultClaimedDeposit } {
+  const entry = payments.get(id);
+  if (!entry || (storeId !== undefined && (entry.payment.storeId ?? "legacy") !== storeId)) {
+    throw new Error("Deposit registration not found for this store.");
+  }
+  const deposit = entry.payment.deposits.find((item) => !item.registration);
+  if (entry.payment.stage !== "awaiting-merchant-signature" || !isTachiPayVaultInFlight(entry.payment) || !deposit) {
+    throw new Error(
+      entry.payment.status === "paid"
+        ? "This deposit is already registered and the invoice is paid."
+        : `This payment is ${entry.payment.status} (stage ${entry.payment.stage}); it is not waiting for your signature.`,
+    );
+  }
+  return { entry, deposit };
+}
+
+function mergeHandlers(
+  entry: PaymentEntry,
+  handlers: TachiPayVaultSettledHandler | TachiPayVaultHandlers | null,
+): void {
+  const normalized = normalizeHandlers(handlers);
+  if (normalized.onSettled) entry.handlers = { ...entry.handlers, onSettled: normalized.onSettled };
+  if (normalized.onUpdate) entry.handlers = { ...entry.handlers, onUpdate: normalized.onUpdate };
+}
+
+/**
+ * After one merchant-signed deposit registers: settle when the claimed
+ * total covers the invoice and every claim is registered; pause again
+ * when another claimed deposit still needs a signature; otherwise
+ * resume watching for the top-up.
+ */
+async function afterMerchantRegistration(entry: PaymentEntry): Promise<void> {
+  const { payment } = entry;
+  payment.registration = payment.deposits.filter((deposit) => deposit.registration).at(-1)?.registration ?? null;
+  await notifyUpdate(entry);
+  if (isCoveredAndRegistered(payment)) {
+    await settleCoveredPayment(entry);
+    return;
+  }
+  const next = payment.deposits.find((deposit) => !deposit.registration);
+  if (next) {
+    await pauseForMerchantSignature(entry, next);
+    return;
+  }
+  payment.status = payment.deposits.length > 0 ? "partial" : "watching";
+  payment.stage = payment.deposits.length > 0 ? "deposit-found" : "awaiting-payment";
+  touch(payment);
+  void runTachiPayVaultPayment(entry);
+}
+
+/**
+ * Prepares the unsigned registration for the merchant to sign, for the
+ * first unregistered claimed deposit (its amount — a partial top-up is
+ * registered for what arrived, not the invoice total). Fresh nonce +
+ * fee every time, so a stale preparation never blocks signing. If a
+ * VTXO for this amount already appeared after the deposit (the
+ * merchant registered outside SatsLoom, or a submit committed but its
+ * response was lost), it is reported instead of preparing a second
+ * registration that would mint a duplicate.
+ */
+export async function prepareMerchantRegistration(
+  id: string,
+  storeId?: string,
+): Promise<{ prepared: PreparedDepositRegistration } | { alreadyRegisteredVtxoId: string }> {
+  const { entry, deposit } = awaitingEntry(id, storeId);
+  const { payment } = entry;
+  const unspent = await listOwnerVtxos(payment.merchantXOnlyKey!);
+  const ownRegistered = new Set(
+    payment.deposits.flatMap((item) => item.registration ? [item.registration.vtxoId] : []),
+  );
+  const fresh = unspent.find(
+    (vtxo) => vtxo.amountSats === BigInt(deposit.amountSats)
+      && !(deposit.priorVtxoIds ?? []).includes(vtxo.id)
+      && !ownRegistered.has(vtxo.id),
+  );
+  if (fresh) return { alreadyRegisteredVtxoId: fresh.id };
+  const prepared = await prepareDepositRegistration({
+    merchantXOnlyKey: payment.merchantXOnlyKey!,
+    amountSats: BigInt(deposit.amountSats),
+    vaultAddress: payment.vaultAddress,
+  });
+  return { prepared };
+}
+
+/**
+ * Broadcasts the merchant-signed registration for the awaiting deposit
+ * and advances the payment (settle, next signature, or keep watching
+ * for a top-up). The prepared fields must match the payment record —
+ * a mismatch fails closed in the submitter's decode check.
+ * Attribution: a VTXO that already existed before the deposit is
+ * never credited to this payment.
+ */
+export async function submitMerchantRegistration(
+  id: string,
+  signedTxHex: string,
+  prepared: PreparedDepositRegistration,
+  handlers: TachiPayVaultSettledHandler | TachiPayVaultHandlers | null,
+  storeId?: string,
+): Promise<PublicTachiPayVaultPayment> {
+  const { entry, deposit } = awaitingEntry(id, storeId);
+  const { payment } = entry;
+  if (prepared.merchantXOnlyKey.toLowerCase() !== payment.merchantXOnlyKey?.toLowerCase()
+    || prepared.amountSats !== deposit.amountSats
+    || prepared.vaultAddress !== payment.vaultAddress) {
+    throw new Error("That signed registration does not match this deposit. Prepare it again from the console and sign the fresh one.");
+  }
+  const maxFeeSats = BigInt(process.env.TACHI_MAX_FEE_SATS ?? "1000");
+  if (!/^\d+$/.test(prepared.feeSats) || BigInt(prepared.feeSats) <= 0n || BigInt(prepared.feeSats) > maxFeeSats) {
+    throw new Error(`That registration fee is outside the allowed range (max ${maxFeeSats} sats). Prepare it again from the console.`);
+  }
+  mergeHandlers(entry, handlers);
+  payment.stage = "registering";
+  touch(payment);
+  try {
+    const result = await submitDepositRegistration(signedTxHex, prepared);
+    if ((deposit.priorVtxoIds ?? []).includes(result.vtxoId)) {
+      throw new Error(
+        `A VTXO for ${deposit.amountSats} sats was already registered before this deposit (${result.vtxoId}); it cannot be credited to this invoice. Settle the next invoice for a distinct amount, or spend the existing VTXO first.`,
+      );
+    }
+    deposit.registration = {
+      broadcastHash: result.broadcastHash,
+      explorerUrl: result.explorerUrl,
+      vtxoId: result.vtxoId,
+      feeSats: result.feeSats,
+    };
+    delete deposit.registrationError;
+    markDepositConsumed(deposit.txid, payment.storeId);
+    payment.error = null;
+    touch(payment);
+    await afterMerchantRegistration(entry);
+    return publicTachiPayVaultPayment(payment);
+  } catch (error) {
+    // Back to awaiting signature: the deposit is still real and the
+    // merchant can prepare a fresh registration and sign again. A
+    // broadcast that committed despite the error is caught by the
+    // already-registered check on the next prepare.
+    if (!deposit.registration) {
+      payment.stage = "awaiting-merchant-signature";
+      payment.status = "watching";
+      payment.error = describeError(error);
+      touch(payment);
+    }
+    throw error;
+  }
+}
+
+/**
+ * Registers the awaiting deposit from a registration that already
+ * exists on the ledger (see prepareMerchantRegistration). No
+ * broadcast hash is invented.
+ */
+export async function settleAlreadyRegistered(
+  id: string,
+  vtxoId: string,
+  handlers: TachiPayVaultSettledHandler | TachiPayVaultHandlers | null,
+  storeId?: string,
+): Promise<PublicTachiPayVaultPayment> {
+  const { entry, deposit } = awaitingEntry(id, storeId);
+  const { payment } = entry;
+  if ((deposit.priorVtxoIds ?? []).includes(vtxoId)) {
+    throw new Error("That VTXO existed before this deposit; it cannot be credited to this invoice.");
+  }
+  mergeHandlers(entry, handlers);
+  deposit.registration = {
+    broadcastHash: "",
+    explorerUrl: "https://signet.tachibtcscan.com",
+    vtxoId,
+    feeSats: "0",
+  };
+  delete deposit.registrationError;
+  markDepositConsumed(deposit.txid, payment.storeId);
+  payment.error = null;
+  touch(payment);
+  await afterMerchantRegistration(entry);
+  return publicTachiPayVaultPayment(payment);
 }
 
 // Re-exported so the server can ensure the vault before starting a payment.

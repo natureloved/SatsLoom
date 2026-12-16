@@ -211,8 +211,8 @@ test("merchant-custody key shows switch guidance and no Connect Xverse", async (
     await page.evaluate((value) => window.localStorage.setItem("satsloom-theme", value), theme);
     await page.reload();
     await expect(page.locator(".mc-vault")).toContainText("Your key is connected");
-    await expect(page.locator(".mc-vault")).toContainText("merchant Xverse connect was removed");
-    await expect(page.locator(".mc-vault")).toContainText("never paste a wallet seed phrase");
+    await expect(page.locator(".mc-vault")).toContainText("you register it by signing in the console");
+    await expect(page.locator(".mc-vault")).toContainText("Never paste a wallet seed phrase");
     await expect(page.getByRole("button", { name: /connect xverse/i })).toHaveCount(0);
     await expect(page.getByRole("link", { name: /open in xverse/i })).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Use demo vault" })).toBeVisible();

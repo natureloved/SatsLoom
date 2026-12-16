@@ -82,15 +82,22 @@ test("Xverse is the only connected wallet offered", async ({ page }) => {
   });
   expect(created.ok()).toBeTruthy();
   const { data } = await created.json();
-  // The wallet button only renders when the store is on the demo vault
-  // (custody "server"); the e2e fixture has no Tachi daemon to create
-  // one, so stub that one read, as receipt.spec.ts stubs its invoice.
-  await page.route("**/api/tachi/merchant-vault", (route) =>
-    route.fulfill({ json: { data: { custody: "server" } } }),
-  );
+  // Custody rides on the invoice view (its store), and on-chain pay
+  // composes with a merchant-held key: Xverse shows, with the honest
+  // term that the merchant registers by signing. The e2e fixture has
+  // no Tachi daemon, so stub those fields on the invoice read.
+  await page.route(`**/api/invoices/${data.id}`, async (route) => {
+    const response = await route.fetch();
+    const json = await response.json();
+    json.data.merchantCustody = "merchant";
+    json.data.payVault = { available: true, merchantMustSignRegistration: true };
+    await route.fulfill({ json });
+  });
   await page.goto(data.checkoutUrl);
   await expect(page.getByRole("button", { name: "Pay with Xverse" })).toBeVisible();
   await expect(page.getByText("Send exactly 5,000 sats.")).toBeVisible();
+  await expect(page.getByText(/demo pool pays instantly — not your wallet/i)).toBeVisible();
+  await expect(page.getByText(/merchant registers it by signing with their key/i)).toBeVisible();
   await expect(page.getByText(/unisat/i)).toHaveCount(0);
 
   // Hierarchy: pay-instant is the primary action, first and most
@@ -131,9 +138,6 @@ test("expired checkout offers no payment actions", async ({ page }) => {
     merchantStatus: "Expired",
     sandbox: false,
   };
-  await page.route("**/api/tachi/merchant-vault", (route) =>
-    route.fulfill({ json: { data: { custody: "server" } } }),
-  );
   await page.route(`**/api/invoices/${invoice.id}`, (route) =>
     route.fulfill({ json: { data: invoice } }),
   );

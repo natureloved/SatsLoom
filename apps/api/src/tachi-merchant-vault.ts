@@ -17,7 +17,11 @@ import { decryptMnemonic, encryptMnemonic } from "./vault-secret.ts";
  * The older server-held vault remains as an explicit demo. Its mnemonic is
  * still written to a mode-600 file, signet only, and the console labels it
  * "Demo vault (SatsLoom holds keys, signet only)". Pay-to-vault registration
- * signs a TxDeposit with that key, so it stays on the demo vault.
+ * signs a TxDeposit: on the demo vault this process signs it; on a
+ * merchant-held key the merchant signs it in their browser (see
+ * deposit-registration.ts) — the deposit address derives from the
+ * public key, so `vaultAddress` stays null here and is derived per
+ * payment, with the quorum recorded on the payment.
  *
  * Instant payments pay whichever key is active. A merchant-held key does not
  * need a loaded signer — the customer vault pays the public key.
@@ -35,9 +39,7 @@ export const MERCHANT_ID = "merchant-demo";
 export const MERCHANT_HOLDS_KEYS_LABEL = "You hold your keys";
 export const DEMO_VAULT_LABEL = "Demo vault (SatsLoom holds keys, signet only)";
 
-/** Why pay-to-vault cannot run against a key this process does not hold. */
-export const PAY_VAULT_REQUIRES_DEMO =
-  "Pay-to-vault is only on the demo vault (SatsLoom holds keys, signet only). Registering the deposit needs a signature from the vault key, and this service does not hold yours. Instant pay sends to your public key.";
+/** Merchant-held keys sign deposit registration in the browser; see deposit-registration.ts. */
 
 /** Env override for the vault file (tests point it at a temp dir). */
 export const TACHI_MERCHANT_VAULT_FILE_ENV = "SATSLOOM_TACHI_MERCHANT_VAULT_FILE";

@@ -1,5 +1,6 @@
 import { Psbt } from "bitcoinjs-lib";
 import {
+  buildTachiTxDeposit,
   buildTachiTxTransfer,
   createVault,
   encodeTachiTx,
@@ -111,6 +112,49 @@ export async function signPreparedTransfer(mnemonic: string, prepared: PreparedT
       feeSats,
       nonce: BigInt(prepared.nonce),
       psbt,
+    });
+    const signed = await signTachiTx(draft, signer);
+    if (signed.signature.length !== 64) throw new Error("The Tachi SDK did not attach a signature.");
+    return Buffer.from(encodeTachiTx(signed)).toString("hex");
+  } finally {
+    keystore.lock();
+  }
+}
+
+/** Matches the unsigned registration package from the API. Public fields only. */
+export type PreparedDepositRegistration = {
+  network: "signet" | "regtest";
+  merchantXOnlyKey: string;
+  amountSats: string;
+  feeSats: string;
+  nonce: string;
+  vaultAddress: string;
+};
+
+/**
+ * Signs a pay-to-vault deposit registration (TxDeposit) with the
+ * merchant's SatsLoom vault words, on this device. The envelope is
+ * amount + nonce + fee signed by the vault key — that signature is
+ * the proof the daemon checks; there is no message/BIP-322 step and
+ * no seed phrase is ever sent. Returns the signed transaction hex.
+ */
+export async function signDepositRegistration(
+  mnemonic: string,
+  prepared: PreparedDepositRegistration,
+): Promise<string> {
+  const network = getWalletNetwork(prepared.network);
+  const { keystore } = connectSeed(mnemonic.trim(), network);
+  try {
+    const signer = keystore.signerFor(false, 0);
+    const xOnlyKey = Buffer.from(signer.publicKey).subarray(1).toString("hex");
+    if (xOnlyKey !== prepared.merchantXOnlyKey.toLowerCase()) {
+      throw new Error("These words are for a different key.");
+    }
+    const draft = buildTachiTxDeposit({
+      userXOnly: Buffer.from(xOnlyKey, "hex"),
+      amountSats: BigInt(prepared.amountSats),
+      nonce: BigInt(prepared.nonce),
+      feeSats: BigInt(prepared.feeSats),
     });
     const signed = await signTachiTx(draft, signer);
     if (signed.signature.length !== 64) throw new Error("The Tachi SDK did not attach a signature.");
