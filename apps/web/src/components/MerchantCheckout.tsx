@@ -35,6 +35,7 @@ type InvoiceView = {
   sandbox?: boolean;
   payInstantDemo?: {
     capped: boolean;
+    approved?: boolean;
     perInvoiceCapSats: string | null;
     storeRemainingSats: string | null;
   } | null;
@@ -477,7 +478,7 @@ export function MerchantCheckout() {
                       Demo pool: this store can settle up to{" "}
                       {formatSats(invoice.payInstantDemo.storeRemainingSats ?? "0")} more sats instantly
                       (max {formatSats(invoice.payInstantDemo.perInvoiceCapSats ?? "0")} per invoice).
-                      Larger invoices pay with Xverse.
+                      {invoice.payInstantDemo.approved ? "Operator-approved allowance." : "Larger invoices pay with Xverse."}
                     </p>
                   )}
                 </div>

@@ -58,7 +58,12 @@ hand-off, and payment-link pages stay account-free.
   pay-to-vault still work. The legacy operator store is uncapped.
   Top-up is operator-only, and the pool balance shows only to the
   operator/demo overview. Per-store customer vaults are a later
-  stage, and the allowance goes away when they land.
+  stage, and the allowance goes away when they land. The operator can
+  approve a trusted store for a larger per-invoice/lifetime allowance
+  in Settings (operator token; GET/PUT/DELETE
+  /api/operator/pay-instant-allowances), counted against its own grant
+  instead of the shared combined cap, audited, and bounded by the
+  pool usable balance.
 - **One instance.** Accounts, sessions, and rate limits live in the same
   single-process JSON store as everything else. Two API instances would
   diverge; that was already true before accounts.

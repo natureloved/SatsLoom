@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { app } from "./server.js";
 import { LEGACY_STORE_ID, resetAccounts } from "./accounts.ts";
+import { listPayInstantGrantAudit, resetPayInstantGrants } from "./pay-instant-grants.ts";
 import { resetCommerce } from "./commerce.ts";
 import {
   CUSTOMER_VAULT_ADDRESS,
@@ -53,6 +54,7 @@ beforeEach(() => {
   clearTachiPayInstantPayments();
   resetAccounts();
   resetCommerce();
+  resetPayInstantGrants();
 });
 
 afterEach(() => {
@@ -63,6 +65,7 @@ afterEach(() => {
   clearTachiPayInstantPayments();
   resetAccounts();
   resetCommerce();
+  resetPayInstantGrants();
   delete process.env.SATSLOOM_TACHI_FUND_ENABLED;
   rmSync(tmpDir, { recursive: true, force: true });
 });
@@ -244,5 +247,131 @@ describe("pay-instant demo allowance", () => {
     // A restart-interrupted payment still counts: it may have committed.
     const uncertain = [payment("store-a", "2500", { status: "failed", poolSpendUncertain: true })];
     expect(payInstantDemoRefusal("store-a", 100n, uncertain)).toMatch(/used its 2,500-sat/);
+  });
+});
+
+describe("operator-approved pay-instant allowances", () => {
+  async function grant(storeId: string, perInvoiceCapSats: string, lifetimeCapSats: string, headers?: Record<string, string>) {
+    return app.inject({
+      method: "PUT",
+      url: `/api/operator/pay-instant-allowances/${storeId}`,
+      headers,
+      payload: { perInvoiceCapSats, lifetimeCapSats },
+    });
+  }
+
+  it("grant raises the cap, unapproved stores keep defaults, self-grant is refused", async () => {
+    setTachiMerchantVaultAdapterFactory(() => merchantAdapter());
+    await ensureMerchantVault();
+    await importCustomerVault();
+    const trusted = await registerStore("trusted@example.com");
+    const stranger = await registerStore("stranger@example.com");
+
+    // A merchant session cannot raise its own cap.
+    const selfGrant = await grant(trusted.storeId, "10000", "30000", trusted.headers);
+    expect(selfGrant.statusCode).toBe(403);
+    expect(selfGrant.json().error).toMatch(/cannot raise its own cap/);
+
+    // Operator grants the trusted store 10,000 per invoice / 30,000 lifetime
+    // (demo context is the local operator; production needs the token).
+    const granted = await grant(trusted.storeId, "10000", "30000");
+    expect(granted.statusCode).toBe(200);
+    const row = granted.json().data.stores.find((entry: any) => entry.store.id === trusted.storeId);
+    expect(row.allowance).toMatchObject({
+      capped: true,
+      approved: true,
+      perInvoiceCapSats: "10000",
+      storeAllowanceSats: "30000",
+      storeRemainingSats: "30000",
+      globalRemainingSats: null,
+    });
+    const strangerRow = granted.json().data.stores.find((entry: any) => entry.store.id === stranger.storeId);
+    expect(strangerRow.allowance).toMatchObject({
+      approved: false,
+      perInvoiceCapSats: "2500",
+      storeRemainingSats: "2500",
+      globalRemainingSats: "5000",
+    });
+
+    // The 10,000-sat invoice that the shared cap refused now settles.
+    const big = await createInvoice("10000", trusted.headers);
+    expect(big.payInstantDemo).toMatchObject({ approved: true, storeRemainingSats: "30000" });
+    const started = await payInstant(big);
+    expect(started.statusCode).toBe(202);
+    expect((await waitPaid(started.json().data.id))?.status).toBe("paid");
+
+    // Remaining allowance is visible to the merchant on overview.
+    const overview = await app.inject({ method: "GET", url: "/api/overview", headers: trusted.headers });
+    expect(overview.json().data.payInstantDemo).toMatchObject({
+      approved: true,
+      storeUsedSats: "10000",
+      storeRemainingSats: "20000",
+    });
+    expect(overview.json().data.payInstantPool).toBeNull();
+
+    // Audit records who/when/old/new.
+    const audit = listPayInstantGrantAudit();
+    expect(audit[0]).toMatchObject({
+      storeId: trusted.storeId,
+      actor: "operator",
+      previous: null,
+      next: { perInvoiceCapSats: "10000", lifetimeCapSats: "30000" },
+    });
+    expect(audit[0].at).toBeTruthy();
+  });
+
+  it("validates caps and never promises more than the pool holds", async () => {
+    await importCustomerVault(); // pool usable 50,000
+    const store = await registerStore("bounds@example.com");
+    expect((await grant(store.storeId, "0", "1000")).statusCode).toBe(400);
+    expect((await grant(store.storeId, "5000", "1000")).statusCode).toBe(400);
+    expect((await grant(store.storeId, "10000", "999999999")).statusCode).toBe(400);
+    const overPool = await grant(store.storeId, "10000", "60000");
+    expect(overPool.statusCode).toBe(400);
+    expect(overPool.json().error).toMatch(/50,000 sats usable/);
+    expect((await grant("store_missing", "1000", "1000")).statusCode).toBe(404);
+    expect((await grant(LEGACY_STORE_ID, "1000", "1000")).statusCode).toBe(400);
+  });
+
+  it("approved spend does not eat the shared cap, race holds, revoke restores defaults", async () => {
+    await importCustomerVault();
+    const trusted = await registerStore("approved-race@example.com");
+    const stranger = await registerStore("still-shared@example.com");
+    expect((await grant(trusted.storeId, "10000", "10000")).statusCode).toBe(200);
+
+    // Two concurrent 10,000 starts against a 10,000 lifetime grant:
+    // exactly one is recorded, the other refused in the same run.
+    const first = await createInvoice("10000", trusted.headers);
+    const second = await createInvoice("10000", trusted.headers);
+    const [a, b] = await Promise.all([payInstant(first), payInstant(second)]);
+    expect([a.statusCode, b.statusCode].sort()).toEqual([202, 403]);
+    const accepted = a.statusCode === 202 ? a : b;
+    expect((await waitPaid(accepted.json().data.id))?.status).toBe("paid");
+
+    // The stranger shared allowance is untouched by approved spend.
+    const strangerInvoice = await createInvoice("2500", stranger.headers);
+    expect(strangerInvoice.payInstantDemo).toMatchObject({
+      approved: false,
+      storeRemainingSats: "2500",
+      globalRemainingSats: "5000",
+    });
+
+    // Revoke returns the store to shared defaults, audited.
+    const revoked = await app.inject({
+      method: "DELETE",
+      url: `/api/operator/pay-instant-allowances/${trusted.storeId}`,
+    });
+    expect(revoked.statusCode).toBe(200);
+    const row = revoked.json().data.stores.find((entry: any) => entry.store.id === trusted.storeId);
+    expect(row.grant).toBeNull();
+    expect(row.allowance.approved).toBe(false);
+    expect(listPayInstantGrantAudit()[0].next).toBeNull();
+  });
+
+  it("pool protection refuses a payment the pool cannot cover", () => {
+    const payments = [] as TachiPayInstantPayment[];
+    // Grant exists via direct allowance math: unapproved store, pool 100.
+    expect(payInstantDemoRefusal("store-a", 1000n, payments, 100n)).toMatch(/pool has 100 sats usable/);
+    expect(payInstantDemoRefusal("store-a", 1000n, payments, 50000n)).toBeNull();
   });
 });

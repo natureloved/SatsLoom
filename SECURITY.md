@@ -98,7 +98,10 @@ Vercel-rewrite → Render chain is resolved and the residual risk) and
 errors are enumeration-safe. Registered stores may spend only a
 capped lifetime demo allowance from the operator-funded pay-instant
 pool (2,500 sats per invoice and per store, 5,000 across all
-registered stores); the legacy operator store is uncapped. Every merchant resource is store-scoped; cross-store
+registered stores); the operator may grant a trusted store a larger
+per-invoice/lifetime allowance (operator token only, audited, never
+promising more than the pool holds usable, and a store can never
+raise its own cap); the legacy operator store is uncapped. Every merchant resource is store-scoped; cross-store
 access answers 404. The operator token is admin of the pre-accounts
 legacy demo store only and cannot read merchant stores. Invoice
 creation requires a session or store key in production; customer

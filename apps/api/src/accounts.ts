@@ -160,6 +160,10 @@ export function ensureLegacyStore(name: string): StoreRecord {
   return legacy;
 }
 
+export function listStores(): StoreRecord[] {
+  return state.stores.map((store) => ({ ...store }));
+}
+
 export function getStore(storeId: string): StoreRecord | null {
   return state.stores.find((store) => store.id === storeId) ?? null;
 }

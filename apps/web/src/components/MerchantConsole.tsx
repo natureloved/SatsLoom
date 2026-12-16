@@ -15,6 +15,7 @@ import { QrCard } from "./QrCard";
 import { EmptyNote, WeaveMeter } from "./motifs";
 import { DeveloperScreen, ItemsScreen, PaymentLinksScreen, PayoutsScreen } from "./store-screens";
 import { VaultSettings } from "./VaultSettings";
+import { OperatorAllowances, type PayInstantAllowance } from "./OperatorAllowances";
 import { ThemeToggle, useTheme } from "./ThemeProvider";
 
 type InvoiceRow = {
@@ -54,6 +55,7 @@ type Overview = {
   pendingSats?: string;
   revenueSats?: string;
   payInstantPool?: PayInstantPool;
+  payInstantDemo?: PayInstantAllowance;
 };
 
 type StoreSettings = { currency?: "sats" | "USD" | "NGN"; sandbox?: boolean };
@@ -509,6 +511,20 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
               <p>{poolView.detail}</p>
             </section>
           )}
+          {overview?.payInstantDemo?.capped && (
+            <section className="mc-pool-card" aria-label="Your instant allowance">
+              <h2>Instant allowance — {formatSats(overview.payInstantDemo.storeRemainingSats ?? "0")} sats left</h2>
+              <p>
+                Customers can pay instantly from the demo pool up to{" "}
+                {formatSats(overview.payInstantDemo.perInvoiceCapSats ?? "0")} sats per invoice.
+                This store has used {formatSats(overview.payInstantDemo.storeUsedSats)} of{" "}
+                {formatSats(overview.payInstantDemo.storeAllowanceSats ?? "0")} sats
+                {overview.payInstantDemo.approved
+                  ? " under its operator-approved allowance."
+                  : " under the shared demo allowance. The operator can approve a larger allowance for trusted stores."}
+              </p>
+            </section>
+          )}
           {registrations.length > 0 && (
             <section className="mc-pool-card mc-pool-low" aria-label="Deposits waiting for your signature" role="alert">
               <h2>Deposit waiting for your signature</h2>
@@ -803,9 +819,9 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
               onConnected={() => { load().catch((cause) => setError(cause instanceof Error ? cause.message : String(cause))); }}
             />
             {auth.status === "signed-in" && <AccountSettings account={auth.account} store={auth.store} />}
-            {auth.status !== "signed-in" && (
+            {(
             <div className="mc-field-group">
-              <label>Operator token (legacy demo store admin)
+              <label>Operator token (legacy demo store admin and instant allowances)
                 <input type="password" value={tokenDraft} autoComplete="off" onChange={(event) => setTokenDraft(event.target.value)} />
               </label>
               {tokenMsg && <p className={tokenMsg.kind === "error" ? "mc-error" : "mc-notice"} role={tokenMsg.kind === "error" ? "alert" : "status"}>{tokenMsg.text}</p>}
@@ -817,11 +833,13 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
                 }
                 setError("");
                 setOperatorToken(token);
-                setTokenMsg({ kind: "notice", text: token ? "Operator token saved for this tab. Now tap Use this key or Use demo vault above." : "Operator token cleared." });
+                setOperatorTick((n) => n + 1);
+                setTokenMsg({ kind: "notice", text: token ? "Operator token saved for this tab. Instant allowances are below." : "Operator token cleared." });
                 load().catch((cause) => setTokenMsg({ kind: "error", text: `Token saved, but the store did not reload: ${friendlyActionError(cause)}` }));
               }}>Save</button>
             </div>
             )}
+            <OperatorAllowances key={operatorTick} />
             <section className="mc-more" aria-label="More">
               <h3>More</h3>
               <ul className="mc-more-list">

@@ -30,6 +30,7 @@ import {
   authRateLimited,
   changePassword,
   ensureLegacyStore,
+  listStores,
   loadAccounts,
   loginAccount,
   publicAccount,
@@ -39,6 +40,15 @@ import {
   revokeSession,
   storeNameOf,
 } from "./accounts.ts";
+import {
+  getPayInstantGrant,
+  listPayInstantGrantAudit,
+  listPayInstantGrants,
+  loadPayInstantGrants,
+  revokePayInstantGrant,
+  setPayInstantGrant,
+  validateGrantCaps,
+} from "./pay-instant-grants.ts";
 import { bearerTokenOf, resolveAuth, type AuthContext } from "./request-auth.ts";
 import {
   PAYOUT_PREPARE_TTL_MS,
@@ -160,6 +170,7 @@ if (databaseUrl()) {
   // pre-hydration snapshot.
   loadAccounts();
   loadCommerce();
+  loadPayInstantGrants();
 }
 const store = new PersistentStore(storeFile);
 const loaded = store.load();
@@ -663,6 +674,21 @@ function requireOperator(request: any, reply: any): boolean {
   if (authOf(request).kind === "admin") return true;
   if (authOf(request).kind === "session" || authOf(request).kind === "apiKey") {
     reply.code(403).send(envelope(request.id, null, { error: "That is operator-only. It is not part of a merchant store." }));
+    return false;
+  }
+  return requireAdmin(request, reply);
+}
+
+/**
+ * Operator-only allowance grants: the operator token, or the local
+ * demo. Unlike requireOperator there is no test bypass and a signed-in
+ * merchant is refused outright — a store must never raise its own cap.
+ */
+function requireOperatorStrict(request: any, reply: any): boolean {
+  if (authOf(request).kind === "admin") return true;
+  if (demoMode && authOf(request).kind === "demo") return true;
+  if (authOf(request).kind === "session" || authOf(request).kind === "apiKey") {
+    reply.code(403).send(envelope(request.id, null, { error: "Only the operator can change instant allowances. A store cannot raise its own cap." }));
     return false;
   }
   return requireAdmin(request, reply);
@@ -1737,7 +1763,7 @@ app.get("/api/tachi/telemetry", async (request) => envelope(request.id, {
     customerVault: "GET /api/tachi/customer-vault — the demo customer vault, its spendable balance, and its top-up state",
     pool: "GET /api/overview (operator token) — payInstantPool: usable sats in the finite demo pool pay-instant spends from, with a low-pool warning below 20,000 sats. Usable is the recorded funding VTXO, not the spendable total: refund VTXOs are not re-recorded, so pay-instant cannot spend them.",
     topUp: "POST /api/tachi/customer-vault/top-up (env-gated, admin token) — one 50,000-sat L1 deposit from the completed fund run, then register; yields one spendable VTXO",
-    start: "POST /api/tachi/invoices/:id/pay-instant (env-gated; checkout token for that invoice, or the operator token; registered stores share a capped lifetime demo allowance — 2,500 sats per invoice and per store, 5,000 across all registered stores — the legacy operator store is uncapped)",
+    start: "POST /api/tachi/invoices/:id/pay-instant (env-gated; checkout token for that invoice, or the operator token; registered stores share a capped lifetime demo allowance — 2,500 sats per invoice and per store, 5,000 across all registered stores — unless the operator grants a store a larger allowance (GET/PUT/DELETE /api/operator/pay-instant-allowances, operator token); the legacy operator store is uncapped)",
     status: "GET /api/tachi/invoices/:id/pay-instant/:paymentId",
     scope: "Instant merchant settlement: an owner-signed Tachi transfer from the funded customer vault to the merchant's x-only key, commit awaited, invoice marked paid. No block confirmation on the payment leg. The change VTXO is owned by the customer vault's own x-only key, so it becomes the next payment's input — one top-up funds payments until its balance runs out. The merchant VTXO is owned by the merchant's key, so the merchant can re-spend it with their own signature.",
   },
@@ -2139,10 +2165,12 @@ app.post("/api/tachi/invoices/:id/pay-instant", async (request: any, reply) => {
   // tachi-pay-instant.ts). Checked before the vault existence checks
   // so the refusal is deterministic, and again inside
   // startTachiPayInstantPayment as the race-proof backstop.
+  const poolStatus = getPayInstantPoolStatus();
   const demoRefusal = payInstantDemoRefusal(
     aggregateStoreId(aggregate),
     instantAmountSats,
     listTachiPayInstantPayments(),
+    poolStatus.usableSats === null ? null : BigInt(poolStatus.usableSats),
   );
   if (demoRefusal) {
     return reply.code(403).send(envelope(request.id, null, { error: demoRefusal }));
@@ -2180,6 +2208,78 @@ app.get("/api/tachi/invoices/:id/pay-instant/:paymentId", async (request: any, r
  * past payment is not counted, because the customer key cannot spend it),
  * and the top-up's last recorded state. No mnemonic, ever.
  */
+/* Operator-approved instant allowances: list every store with usage,
+   grant a trusted store a larger cap, or revoke back to defaults.
+   Operator token only (requireOperatorStrict); grants are audited and
+   can never promise more remaining sats than the pool holds usable. */
+function operatorAllowanceView() {
+  const payments = listTachiPayInstantPayments();
+  return {
+    pool: getPayInstantPoolStatus(),
+    stores: listStores()
+      .filter((store) => store.id !== LEGACY_STORE_ID)
+      .map((store) => ({
+        store: publicStore(store),
+        allowance: payInstantDemoAllowance(store.id, payments),
+        grant: getPayInstantGrant(store.id),
+      })),
+    audit: listPayInstantGrantAudit(20),
+  };
+}
+
+app.get("/api/operator/pay-instant-allowances", async (request: any, reply) => {
+  if (!requireOperatorStrict(request, reply)) return;
+  return envelope(request.id, operatorAllowanceView());
+});
+
+app.put("/api/operator/pay-instant-allowances/:storeId", async (request: any, reply) => {
+  if (!requireOperatorStrict(request, reply)) return;
+  const storeId = String(request.params.storeId);
+  if (storeId === LEGACY_STORE_ID) {
+    return reply.code(400).send(envelope(request.id, null, { error: "The legacy operator store is already uncapped; it needs no grant." }));
+  }
+  if (!listStores().some((store) => store.id === storeId)) {
+    return reply.code(404).send(envelope(request.id, null, { error: "store not found" }));
+  }
+  const body = (request.body ?? {}) as Record<string, unknown>;
+  const validation = validateGrantCaps(body.perInvoiceCapSats, body.lifetimeCapSats);
+  if (!validation.ok) {
+    return reply.code(400).send(envelope(request.id, null, { error: validation.error }));
+  }
+  // Pool protection at grant time: the remaining sats this grant
+  // promises, plus every other approved store's remaining promise,
+  // must fit inside the pool's usable balance when it is known.
+  const payments = listTachiPayInstantPayments();
+  const pool = getPayInstantPoolStatus();
+  if (pool.usableSats !== null) {
+    const usable = BigInt(pool.usableSats);
+    const own = payInstantDemoAllowance(storeId, payments);
+    const ownUsed = BigInt(own.storeUsedSats);
+    const ownRemaining = validation.lifetimeCapSats > ownUsed ? validation.lifetimeCapSats - ownUsed : 0n;
+    let otherRemaining = 0n;
+    for (const grant of listPayInstantGrants()) {
+      if (grant.storeId === storeId) continue;
+      otherRemaining += BigInt(payInstantDemoAllowance(grant.storeId, payments).storeRemainingSats ?? "0");
+    }
+    if (ownRemaining + otherRemaining > usable) {
+      return reply.code(400).send(envelope(request.id, null, {
+        error: `That grant promises ${ownRemaining.toLocaleString("en-US")} sats still to spend, but the demo pool has ${usable.toLocaleString("en-US")} sats usable${otherRemaining > 0n ? ` and ${otherRemaining.toLocaleString("en-US")} already promised to other approved stores` : ""}. Grant within the pool, or top the pool up first.`,
+      }));
+    }
+  }
+  const grant = setPayInstantGrant(storeId, validation.perInvoiceCapSats, validation.lifetimeCapSats);
+  return envelope(request.id, { grant, ...operatorAllowanceView() });
+});
+
+app.delete("/api/operator/pay-instant-allowances/:storeId", async (request: any, reply) => {
+  if (!requireOperatorStrict(request, reply)) return;
+  const storeId = String(request.params.storeId);
+  if (!revokePayInstantGrant(storeId)) {
+    return reply.code(404).send(envelope(request.id, null, { error: "That store has no operator-approved allowance to revoke." }));
+  }
+  return envelope(request.id, operatorAllowanceView());
+});
+
 app.get("/api/tachi/customer-vault", async (request: any, reply) => {
   const vault = getCustomerVault();
   if (!vault) return reply.code(404).send(envelope(request.id, null, { error: "No customer vault exists yet; import one first" }));
@@ -2267,6 +2367,9 @@ app.get("/api/overview", async (request: any) => {
     // infrastructure, not a merchant balance: only the operator (and the
     // local demo) sees its usable balance and low-pool warning.
     payInstantPool: auth.kind === "admin" || auth.kind === "demo" ? getPayInstantPoolStatus() : null,
+    // This store's own instant allowance and what is left of it, so a
+    // merchant sees the cap before a customer hits it at checkout.
+    payInstantDemo: payInstantDemoAllowance(storeId, listTachiPayInstantPayments()),
     routingLiquiditySats: 0n,
     simulatedRoutingLiquiditySats: 1_350_000n,
     reservedLiquiditySats: liquidity.reservedSats,

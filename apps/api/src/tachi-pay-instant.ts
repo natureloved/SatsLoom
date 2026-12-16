@@ -11,6 +11,7 @@ import { getMerchantReceivingKey, getMerchantVault } from "./tachi-merchant-vaul
 import { satsloomDataDir } from "./data-dir.ts";
 import { scheduleDurableSync } from "./durable-sync.ts";
 import { LEGACY_STORE_ID } from "./accounts.ts";
+import { getPayInstantGrant, listPayInstantGrants } from "./pay-instant-grants.ts";
 
 /**
  * Instant invoice settlement: the demo customer vault pays the invoice with
@@ -119,6 +120,13 @@ export type TachiPayInstantPayment = {
  * counted. Larger or later invoices can still be paid with Xverse or
  * the pay-to-vault route; only the operator-funded instant path is
  * capped.
+ *
+ * Operator-approved stores (pay-instant-grants.ts) replace the two
+ * per-store numbers with their grant and are counted against that
+ * grant instead of the shared combined cap; unapproved stores keep
+ * the defaults above. Either way a payment may never exceed the
+ * pool's usable balance, so grants cannot promise sats the pool
+ * does not hold.
  */
 export const PAY_INSTANT_DEMO_PER_INVOICE_CAP_SATS = 2_500n;
 export const PAY_INSTANT_DEMO_STORE_ALLOWANCE_SATS = 2_500n;
@@ -127,6 +135,8 @@ export const PAY_INSTANT_DEMO_GLOBAL_ALLOWANCE_SATS = 5_000n;
 export type PayInstantDemoAllowance = {
   /** False for the legacy operator store: no demo cap applies. */
   capped: boolean;
+  /** True when the operator granted this store a larger allowance. */
+  approved: boolean;
   perInvoiceCapSats: string | null;
   storeAllowanceSats: string | null;
   storeUsedSats: string;
@@ -145,6 +155,7 @@ export function payInstantDemoAllowance(
   payments: TachiPayInstantPayment[],
 ): PayInstantDemoAllowance {
   const effectiveStoreId = storeId ?? LEGACY_STORE_ID;
+  const approvedStoreIds = new Set(listPayInstantGrants().map((grant) => grant.storeId));
   let storeUsed = 0n;
   let globalUsed = 0n;
   for (const payment of payments) {
@@ -156,23 +167,27 @@ export function payInstantDemoAllowance(
     } catch {
       continue;
     }
-    globalUsed += amount;
+    // Approved stores spend against their own grant, not the shared
+    // combined cap that bounds unapproved registrations.
+    if (!approvedStoreIds.has(paymentStoreId)) globalUsed += amount;
     if (paymentStoreId === effectiveStoreId) storeUsed += amount;
   }
   const capped = effectiveStoreId !== LEGACY_STORE_ID;
-  const storeRemaining = PAY_INSTANT_DEMO_STORE_ALLOWANCE_SATS > storeUsed
-    ? PAY_INSTANT_DEMO_STORE_ALLOWANCE_SATS - storeUsed
-    : 0n;
+  const grant = capped ? getPayInstantGrant(effectiveStoreId) : null;
+  const perInvoiceCap = grant ? BigInt(grant.perInvoiceCapSats) : PAY_INSTANT_DEMO_PER_INVOICE_CAP_SATS;
+  const storeAllowance = grant ? BigInt(grant.lifetimeCapSats) : PAY_INSTANT_DEMO_STORE_ALLOWANCE_SATS;
+  const storeRemaining = storeAllowance > storeUsed ? storeAllowance - storeUsed : 0n;
   const globalRemaining = PAY_INSTANT_DEMO_GLOBAL_ALLOWANCE_SATS > globalUsed
     ? PAY_INSTANT_DEMO_GLOBAL_ALLOWANCE_SATS - globalUsed
     : 0n;
   return {
     capped,
-    perInvoiceCapSats: capped ? PAY_INSTANT_DEMO_PER_INVOICE_CAP_SATS.toString() : null,
-    storeAllowanceSats: capped ? PAY_INSTANT_DEMO_STORE_ALLOWANCE_SATS.toString() : null,
+    approved: grant !== null,
+    perInvoiceCapSats: capped ? perInvoiceCap.toString() : null,
+    storeAllowanceSats: capped ? storeAllowance.toString() : null,
     storeUsedSats: storeUsed.toString(),
     storeRemainingSats: capped ? storeRemaining.toString() : null,
-    globalRemainingSats: capped ? globalRemaining.toString() : null,
+    globalRemainingSats: capped && !grant ? globalRemaining.toString() : null,
   };
 }
 
@@ -185,22 +200,37 @@ export function payInstantDemoRefusal(
   storeId: string | undefined,
   amountSats: bigint,
   payments: TachiPayInstantPayment[],
+  poolUsableSats?: bigint | null,
 ): string | null {
   const allowance = payInstantDemoAllowance(storeId, payments);
   if (!allowance.capped) return null;
   const format = (sats: bigint) => sats.toLocaleString("en-US");
-  if (amountSats > PAY_INSTANT_DEMO_PER_INVOICE_CAP_SATS) {
-    return `Instant payment from the demo pool is capped at ${format(PAY_INSTANT_DEMO_PER_INVOICE_CAP_SATS)} sats per invoice for a registered store, and this invoice is ${format(amountSats)} sats. Pay with Xverse instead, or issue a smaller invoice.`;
+  const perInvoiceCap = BigInt(allowance.perInvoiceCapSats ?? "0");
+  const storeAllowance = BigInt(allowance.storeAllowanceSats ?? "0");
+  if (amountSats > perInvoiceCap) {
+    return allowance.approved
+      ? `Instant payment for this store is capped at ${format(perInvoiceCap)} sats per invoice by its operator-approved allowance, and this invoice is ${format(amountSats)} sats. Issue a smaller invoice, or ask the operator to raise the allowance.`
+      : `Instant payment from the demo pool is capped at ${format(perInvoiceCap)} sats per invoice for a registered store, and this invoice is ${format(amountSats)} sats. Pay with Xverse instead, or issue a smaller invoice.`;
   }
   const storeRemaining = BigInt(allowance.storeRemainingSats ?? "0");
   if (amountSats > storeRemaining) {
-    return storeRemaining === 0n
-      ? `This store has used its ${format(PAY_INSTANT_DEMO_STORE_ALLOWANCE_SATS)}-sat instant demo allowance, so the demo pool will not pay this invoice. Pay with Xverse instead.`
-      : `This store has ${format(storeRemaining)} sats of instant demo allowance left, less than this ${format(amountSats)}-sat invoice. Pay with Xverse instead, or issue a smaller invoice.`;
+    if (storeRemaining === 0n) {
+      return allowance.approved
+        ? `This store has used its ${format(storeAllowance)}-sat operator-approved instant allowance, so the demo pool will not pay this invoice. Ask the operator to raise the allowance.`
+        : `This store has used its ${format(storeAllowance)}-sat instant demo allowance, so the demo pool will not pay this invoice. Pay with Xverse instead.`;
+    }
+    return `This store has ${format(storeRemaining)} sats of instant ${allowance.approved ? "allowance" : "demo allowance"} left, less than this ${format(amountSats)}-sat invoice. Issue a smaller invoice${allowance.approved ? ", or ask the operator to raise the allowance" : ", or pay with Xverse instead"}.`;
   }
-  const globalRemaining = BigInt(allowance.globalRemainingSats ?? "0");
-  if (amountSats > globalRemaining) {
-    return "The shared instant demo allowance for registered stores is used up, so the demo pool will not pay this invoice. Pay with Xverse instead.";
+  if (allowance.globalRemainingSats !== null) {
+    const globalRemaining = BigInt(allowance.globalRemainingSats);
+    if (amountSats > globalRemaining) {
+      return "The shared instant demo allowance for registered stores is used up, so the demo pool will not pay this invoice. Pay with Xverse instead.";
+    }
+  }
+  // Pool protection: a grant can never spend sats the pool does not
+  // hold. One sat of fee rides on top of the invoice amount.
+  if (poolUsableSats !== undefined && poolUsableSats !== null && amountSats + 1n > poolUsableSats) {
+    return `The demo pay-instant pool has ${format(poolUsableSats)} sats usable, less than this ${format(amountSats)}-sat invoice plus its fee, so it cannot pay instantly right now. The operator needs to top the pool up first.`;
   }
   return null;
 }
@@ -393,10 +423,12 @@ export function startTachiPayInstantPayment(
   // payments.set below so concurrent starts cannot both pass a cap:
   // the first start is already recorded as paying when the second is
   // checked. The server pre-checks for a 403; this is the backstop.
+  const fundingNow = getCustomerVaultFunding();
   const refusal = payInstantDemoRefusal(
     merchantVault.storeId ?? storeId,
     amountSats,
     [...payments.values()].map((entry) => entry.payment),
+    fundingNow ? BigInt(fundingNow.amountSats) : 0n,
   );
   if (refusal) throw new Error(refusal);
   const now = new Date().toISOString();
