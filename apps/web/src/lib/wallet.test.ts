@@ -127,6 +127,15 @@ describe("Tachi signet network switch", () => {
     expect(request).toHaveBeenCalledWith("wallet_addNetwork", tachiSignetAddNetworkParams());
   });
 
+  it("explains the verified Xverse 404 as a missing Tachi wallet API", () => {
+    const message = walletErrorMessage(
+      new Error("Request failed with status code 404: 404 page not found"),
+    );
+    expect(message).toContain("cannot read the Tachi chain yet");
+    expect(message).toContain("Nothing was sent");
+    expect(message).toContain("Pay instantly");
+  });
+
   it("throws a loud wrong-chain warning when the wallet refuses", async () => {
     const refused = vi.fn(async () => ({ status: "error", error: { message: "unsupported" } }));
     await expect(switchXverseToTachiSignet(refused)).rejects.toThrow(/could not switch to Tachi signet/);

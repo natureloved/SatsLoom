@@ -20,9 +20,16 @@ forcing the patched release everywhere in the tree (`npm ls axios` shows
 `axios@1.22.0 overridden` under `@sats-connect/core`; the built bundle
 contains 1.22.0 and no 1.12.0). Typecheck, the unit suite, web build, and
 the Playwright browser suite all pass with the override in place.
-Remaining verification: wallet connect cannot be exercised in CI, so a
-manual Xverse connect-and-sign test on signet checkout is the last
-step. **Removal condition:** drop the override once sats-connect ships a
+Manual Xverse test result (16 Dec 2026): the real app adds and labels
+the Tachi signet network, then fails with a 404. Xverse expects the
+custom BTC URL to serve an Esplora-style REST API; the Tachi daemon at
+rpc-signet.tachibtc.com serves /tachi_* routes and a Bitcoin Core
+JSON-RPC proxy, and no Tachi endpoint serves Esplora paths, so there is
+no correct rpcUrl to pass today. Xverse checkout payment is therefore
+not proven and currently cannot complete; Pay instantly and manual
+vault-address payment are the working routes. Closing this needs an
+Esplora-compatible Tachi endpoint (theirs or a SatsLoom shim) plus a
+fresh real-app test. **Removal condition:** drop the override once sats-connect ships a
 release whose own axios is patched.
 
 **Remaining, deliberately not forced:**

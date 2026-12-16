@@ -161,10 +161,21 @@ export const TACHI_SIGNET_WARNING =
 
 /**
  * sats-connect wallet_addNetwork params that add Tachi signet as a custom
- * Bitcoin network and switch the wallet to it. Supported by the installed
- * sats-connect (AddNetworkParams bitcoin variant); whether a given wallet
- * build honours it can only be proven with the real wallet, so callers
- * must fail loudly — never silently send on whatever network is active.
+ * Bitcoin network and switch the wallet to it.
+ *
+ * Verified limitation (real Xverse app, 16 Dec 2026): the network is
+ * added and labelled "Tachi signet", then Xverse fails with
+ * "Invalid request — Request failed with status code 404: 404 page not
+ * found". Xverse treats the custom BTC URL as an Esplora-style REST API
+ * (GET /blocks/tip/height, /address/:addr/utxo, POST /tx), but
+ * rpc-signet.tachibtc.com is the Tachi daemon: /health and /tachi_*
+ * routes plus a Bitcoin Core JSON-RPC proxy at POST /. Every Esplora
+ * path returns the daemon's plain "404 page not found", and neither the
+ * explorer API (api-signet-explorer.tachibtc.com, /api/v1/tachi/*) nor
+ * the explorer site serves Esplora paths. There is no correct rpcUrl to
+ * pass until Tachi (or SatsLoom, as a shim) serves an Esplora-compatible
+ * endpoint. Callers must fail loudly — never silently send on whatever
+ * network is active — and point the customer at Pay instantly instead.
  */
 export function tachiSignetAddNetworkParams(): {
   chain: "bitcoin";
@@ -275,6 +286,9 @@ export function walletErrorMessage(error: unknown): string {
   }
   if (/not installed|no provider|provider not found|not detected/i.test(message)) {
     return "No wallet was found. Install Xverse and try again.";
+  }
+  if (/404|page not found/i.test(message)) {
+    return "Xverse added Tachi signet but cannot read the Tachi chain yet — Tachi does not serve the wallet API Xverse expects (404). Nothing was sent. Use Pay instantly above, or send the exact amount manually to the vault address from a wallet already on Tachi signet.";
   }
   return message || "The wallet request failed. Nothing was sent.";
 }
