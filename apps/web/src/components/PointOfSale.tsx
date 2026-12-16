@@ -46,6 +46,13 @@ export function PointOfSale() {
   const [invoiceId, setInvoiceId] = useState("");
   const [checkoutToken, setCheckoutToken] = useState("");
   const [invoiceStatus, setInvoiceStatus] = useState<PosInvoiceStatus | "">("");
+  const [addOpen, setAddOpen] = useState(false);
+  const [newName, setNewName] = useState("");
+  const [newPrice, setNewPrice] = useState("");
+  const [newCurrency, setNewCurrency] = useState<"sats" | "USD" | "NGN">("sats");
+  const [addBusy, setAddBusy] = useState(false);
+  const [addError, setAddError] = useState("");
+  const [addNotice, setAddNotice] = useState("");
   const fiat = settings.currency === "USD" || settings.currency === "NGN";
 
   useEffect(() => {
@@ -191,6 +198,62 @@ export function PointOfSale() {
     }
   };
 
+  const openAdd = () => {
+    setNewCurrency(settings.currency || "sats");
+    setAddError("");
+    setAddNotice("");
+    setAddOpen(true);
+  };
+
+  // Adding from the till itself: a merchant mid-sale should never have
+  // to leave POS, hunt through Settings, and come back. The new item
+  // lands in the grid immediately, ready to tap into the cart.
+  const createItem = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setAddBusy(true);
+    setAddError("");
+    try {
+      const body = await apiFetch<StoreItem>("/api/items", {
+        method: "POST",
+        headers: authHeaders(),
+        body: JSON.stringify({ name: newName.trim(), currency: newCurrency, price: newPrice.trim() }),
+      });
+      const created = body.data;
+      setItems((current) => [...current.filter((item) => item.id !== created.id), created]);
+      setSearch("");
+      setNewName("");
+      setNewPrice("");
+      setAddOpen(false);
+      setAddNotice(`${created.name} added — tap it to put it in the cart.`);
+    } catch (cause) {
+      setAddError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setAddBusy(false);
+    }
+  };
+
+  const addForm = addOpen && (
+    <form className="pos-add-form" onSubmit={createItem} aria-label="Add item">
+      <h2>Add item</h2>
+      {addError && <p className="mc-error" role="alert">{addError}</p>}
+      <label>Name<input value={newName} onChange={(event) => setNewName(event.target.value)} placeholder="Garri" required autoFocus /></label>
+      <div className="item-price-row">
+        <label>Price<input value={newPrice} onChange={(event) => setNewPrice(event.target.value)} inputMode={newCurrency === "sats" ? "numeric" : "decimal"} placeholder={newCurrency === "sats" ? "2100" : "10.00"} required /></label>
+        <label>Priced in
+          <select value={newCurrency} onChange={(event) => setNewCurrency(event.target.value as "sats" | "USD" | "NGN")}>
+            <option value="sats">Sats</option>
+            <option value="NGN">Nigerian naira (₦)</option>
+            <option value="USD">US dollars ($)</option>
+          </select>
+        </label>
+      </div>
+      <div className="pos-add-actions">
+        <button type="submit" className="mc-primary" disabled={addBusy}>{addBusy ? "Saving…" : "Add item"}</button>
+        <button type="button" className="mc-text" onClick={() => setAddOpen(false)}>Cancel</button>
+      </div>
+    </form>
+  );
+
   const reset = () => {
     setDigits("");
     setQuantities({});
@@ -296,20 +359,26 @@ export function PointOfSale() {
                 ) : !itemsLoaded ? (
                   <p className="mc-muted" role="status">Loading your items…</p>
                 ) : items.length === 0 ? (
-                  <section className="pos-empty">
-                    <h2>No items yet</h2>
-                    <p className="mc-muted">Add what you sell once, then tap items into a cart here instead of typing amounts.</p>
-                    <a className="mc-primary pos-empty-cta" href="#items">Add items</a>
-                    <button type="button" className="mc-text" onClick={() => pickMode("keypad")}>Use the keypad instead</button>
-                  </section>
+                  <>
+                    <section className="pos-empty">
+                      <h2>No items yet</h2>
+                      <p className="mc-muted">Add what you sell once, then tap items into a cart here instead of typing amounts.</p>
+                      <button type="button" className="mc-primary pos-empty-cta" onClick={openAdd}>+ Add item</button>
+                      <button type="button" className="mc-text" onClick={() => pickMode("keypad")}>Use the keypad instead</button>
+                    </section>
+                    {addForm}
+                  </>
                 ) : (
                   <>
+                    {addNotice && <p className="mc-notice" role="status">{addNotice}</p>}
+                    {addForm}
                     {items.length > 8 && (
                       <input className="pos-search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search items" aria-label="Search items" />
                     )}
-                    {visibleItems.length === 0 ? (
+                    {visibleItems.length === 0 && (
                       <p className="mc-muted">Nothing matches “{search}”.</p>
-                    ) : (
+                    )}
+                    {(
                       <div className="pos-item-grid">
                         {visibleItems.map((item) => {
                           const quantity = quantities[item.id] ?? 0;
@@ -334,6 +403,10 @@ export function PointOfSale() {
                             </div>
                           );
                         })}
+                        <button type="button" className="pos-add-tile" onClick={openAdd} aria-label="Add a new item">
+                          <span className="pos-add-tile-plus" aria-hidden="true">+</span>
+                          <span>Add item</span>
+                        </button>
                       </div>
                     )}
                     <section className="pos-cart" aria-label="Cart">

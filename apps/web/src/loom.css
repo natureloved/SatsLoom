@@ -3383,6 +3383,64 @@ html[data-theme="dark"] .entry-card.is-chosen .entry-card-state { color: var(--i
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
+.pos-add-tile {
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 2px;
+  min-height: 76px;
+  padding: 12px;
+  border: 1.5px dashed var(--indigo);
+  border-radius: 18px;
+  background: transparent;
+  color: var(--indigo);
+  font: 700 1rem/1.25 var(--font-ui);
+  cursor: pointer;
+  min-width: 0;
+}
+.pos-add-tile:active { background: var(--terra); color: #FFFFFF; }
+.pos-add-tile-plus { font-size: 1.6rem; line-height: 1; font-weight: 750; }
+.pos-add-form {
+  display: grid;
+  gap: 12px;
+  padding: 16px;
+  border: 1.5px solid var(--indigo);
+  border-radius: 20px;
+  background: var(--paper-raised);
+  box-shadow: var(--shadow);
+}
+.pos-add-form h2 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 1.35rem;
+  letter-spacing: -0.01em;
+}
+.pos-add-form label {
+  display: grid;
+  gap: 6px;
+  font-weight: 650;
+  color: var(--ink-soft);
+  min-width: 0;
+}
+.pos-add-form input,
+.pos-add-form select {
+  width: 100%;
+  min-height: 46px;
+  padding: 10px 12px;
+  border: 1.5px solid var(--line);
+  border-radius: 12px;
+  background: var(--paper);
+  color: var(--ink);
+  font: 500 1rem/1.3 var(--font-ui);
+  box-sizing: border-box;
+  min-width: 0;
+}
+.pos-add-actions {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+}
 .pos-stepper {
   display: grid;
   grid-template-columns: 40px minmax(0, 1fr) 40px;
