@@ -112,31 +112,36 @@ test("POS cart and Items have no overflow at 320/390/desktop, light and dark", a
 });
 
 test("add item inline at POS, tap into cart, charge", async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 844 });
-  const settings = await page.request.post("/api/store/settings", { data: { sandbox: true, currency: "NGN" } });
-  expect(settings.ok()).toBeTruthy();
-  const seed = await page.request.post("/api/items", {
-    data: { name: `Seed ${stamp}`, currency: "NGN", price: "1000" },
-  });
-  expect(seed.ok()).toBeTruthy();
-  const fresh = `Fresh ${stamp}`;
+  try {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const settings = await page.request.post("/api/store/settings", { data: { sandbox: true, currency: "NGN" } });
+    expect(settings.ok()).toBeTruthy();
+    const seed = await page.request.post("/api/items", {
+      data: { name: `Seed ${stamp}`, currency: "NGN", price: "1000" },
+    });
+    expect(seed.ok()).toBeTruthy();
+    const fresh = `Fresh ${stamp}`;
 
-  await page.goto("/#pos");
-  await expect(page.getByRole("tab", { name: /Items/ })).toHaveAttribute("aria-selected", "true");
-  // The dashed tile is the discoverable way in — no Settings hunt.
-  await page.getByRole("button", { name: "Add a new item" }).click();
-  await expect(page.getByRole("heading", { name: "Add item" })).toBeVisible();
-  await page.getByLabel("Name", { exact: true }).fill(fresh);
-  await page.getByLabel("Price", { exact: true }).fill("750");
-  await page.getByLabel("Priced in").selectOption("NGN");
-  expect(await overflow(page)).toBeLessThanOrEqual(0);
-  await page.getByRole("button", { name: "Add item", exact: true }).click();
+    await page.goto("/#pos");
+    await expect(page.getByRole("tab", { name: /Items/ })).toHaveAttribute("aria-selected", "true");
+    // The dashed tile is the discoverable way in — no Settings hunt.
+    await page.getByRole("button", { name: "Add a new item" }).click();
+    await expect(page.getByRole("heading", { name: "Add item" })).toBeVisible();
+    await page.getByLabel("Name", { exact: true }).fill(fresh);
+    await page.getByLabel("Price", { exact: true }).fill("750");
+    await page.getByLabel("Priced in").selectOption("NGN");
+    expect(await overflow(page)).toBeLessThanOrEqual(0);
+    await page.getByRole("button", { name: "Add item", exact: true }).click();
 
-  // It lands in the grid immediately and taps into the cart.
-  await expect(page.getByText(`${fresh} added`)).toBeVisible();
-  await page.getByRole("button", { name: `Add ${fresh}, ₦750.00` }).click();
-  await expect(page.getByText(`1× ${fresh}`)).toBeVisible();
-  await page.getByRole("button", { name: "Charge" }).click();
-  await expect(page.getByText("Waiting for payment…")).toBeVisible();
-  await expect(page.getByText(`1× ${fresh}`)).toBeVisible();
+    // It lands in the grid immediately and taps into the cart.
+    await expect(page.getByText(`${fresh} added`)).toBeVisible();
+    await page.getByRole("button", { name: `Add ${fresh}, ₦750.00` }).click();
+    await expect(page.getByText(`1× ${fresh}`)).toBeVisible();
+    await page.getByRole("button", { name: "Charge" }).click();
+    await expect(page.getByText("Waiting for payment…")).toBeVisible();
+    await expect(page.getByText(`1× ${fresh}`)).toBeVisible();
+  } finally {
+    // Serial suite, one shared store: do not leak NGN into later specs.
+    await page.request.post("/api/store/settings", { data: { sandbox: true, currency: "sats" } });
+  }
 });

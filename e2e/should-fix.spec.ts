@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 
 test("POS flips to Paid by itself when the customer settles", async ({ page, context }) => {
-  const settings = await page.request.post("/api/store/settings", { data: { sandbox: true } });
+  const settings = await page.request.post("/api/store/settings", { data: { sandbox: true, currency: "sats" } });
   expect(settings.ok()).toBeTruthy();
 
   await page.goto("/#pos");
