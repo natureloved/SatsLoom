@@ -3,6 +3,7 @@ import { apiFetch, authHeaders } from "../lib/api";
 import { hasLocalKey, loadLocalKey, sessionMnemonicFor } from "../lib/merchant-key-store";
 import type { PreparedTransfer } from "../lib/merchant-signer";
 import { formatFiat, formatSats } from "../lib/payment-label";
+import { formatPrice, type StoreItem } from "../lib/pos-cart";
 import { VAULT_WORDS_WARNING } from "../lib/custody-copy";
 import { EmptyNote } from "./motifs";
 
@@ -158,6 +159,157 @@ export function PaymentLinksScreen({ currency }: { currency: Currency }) {
                         .catch((cause) => setError(cause instanceof Error ? cause.message : String(cause)));
                     }}>Stop</button>
                   </span>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+    </main>
+  );
+}
+
+const CURRENCY_OPTIONS: Array<{ id: Currency; label: string }> = [
+  { id: "sats", label: "Sats" },
+  { id: "NGN", label: "Nigerian naira (₦)" },
+  { id: "USD", label: "US dollars ($)" },
+];
+
+/**
+ * The store's sellable list for the point of sale. Prices follow the
+ * store's pricing: sats, or fiat converted at the rate locked when the
+ * sale is charged. Hiding an item takes it off the till without
+ * deleting it; past sales keep the name and price they were sold at.
+ */
+export function ItemsScreen({ currency }: { currency: Currency }) {
+  const [items, setItems] = useState<StoreItem[]>([]);
+  const [name, setName] = useState("");
+  const [price, setPrice] = useState("");
+  const [itemCurrency, setItemCurrency] = useState<Currency>(currency);
+  const [editingId, setEditingId] = useState("");
+  const [editName, setEditName] = useState("");
+  const [editPrice, setEditPrice] = useState("");
+  const [editCurrency, setEditCurrency] = useState<Currency>("sats");
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const load = async () => {
+    setItems((await apiFetch<{ items: StoreItem[] }>("/api/items", { headers: authHeaders() })).data.items ?? []);
+  };
+
+  useEffect(() => {
+    load().catch((cause) => setError(cause instanceof Error ? cause.message : String(cause)));
+  }, []);
+
+  useEffect(() => { setItemCurrency(currency); }, [currency]);
+
+  const run = async (work: () => Promise<void>) => {
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      await work();
+      await load();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const create = (event: React.FormEvent) => {
+    event.preventDefault();
+    void run(async () => {
+      await apiFetch("/api/items", {
+        method: "POST",
+        headers: authHeaders(),
+        body: JSON.stringify({ name: name.trim(), currency: itemCurrency, price: price.trim() }),
+      });
+      setName("");
+      setPrice("");
+      setNotice("Item added. It is on the point of sale now.");
+    });
+  };
+
+  const startEdit = (item: StoreItem) => {
+    setEditingId(item.id);
+    setEditName(item.name);
+    setEditPrice(item.price);
+    setEditCurrency(item.currency);
+  };
+
+  const saveEdit = (event: React.FormEvent) => {
+    event.preventDefault();
+    void run(async () => {
+      await apiFetch(`/api/items/${editingId}`, {
+        method: "PATCH",
+        headers: authHeaders(),
+        body: JSON.stringify({ name: editName.trim(), currency: editCurrency, price: editPrice.trim() }),
+      });
+      setEditingId("");
+      setNotice("Item saved.");
+    });
+  };
+
+  return (
+    <main className="mc-narrow">
+      {error && <p className="mc-error" role="alert">{error}</p>}
+      {notice && <p className="mc-notice" role="status">{notice}</p>}
+      <section className="mc-panel">
+        <h2>Items</h2>
+        <p className="mc-muted">What you sell at the <a href="#pos">point of sale</a>. Tap items into a cart there and charge the total — no keypad maths at the till.</p>
+        <form className="mc-form" onSubmit={create}>
+          <label>Name<input value={name} onChange={(event) => setName(event.target.value)} placeholder="Coffee" required /></label>
+          <div className="item-price-row">
+            <label>Price<input value={price} onChange={(event) => setPrice(event.target.value)} inputMode={itemCurrency === "sats" ? "numeric" : "decimal"} placeholder={itemCurrency === "sats" ? "2100" : "10.00"} required /></label>
+            <label>Priced in
+              <select value={itemCurrency} onChange={(event) => setItemCurrency(event.target.value as Currency)}>
+                {CURRENCY_OPTIONS.map((option) => <option key={option.id} value={option.id}>{option.label}</option>)}
+              </select>
+            </label>
+          </div>
+          <button type="submit" className="mc-primary" disabled={busy}>{busy ? "Saving…" : "Add item"}</button>
+        </form>
+        {items.length === 0 ? <EmptyNote>No items yet — add your first one above.</EmptyNote> : (
+          <ul className="mc-list item-list">
+            {items.map((item) => (
+              <li key={item.id} className={item.active ? undefined : "mc-row-dim"}>
+                {editingId === item.id ? (
+                  <form className="mc-form item-edit" onSubmit={saveEdit}>
+                    <label>Name<input value={editName} onChange={(event) => setEditName(event.target.value)} required /></label>
+                    <div className="item-price-row">
+                      <label>Price<input value={editPrice} onChange={(event) => setEditPrice(event.target.value)} inputMode={editCurrency === "sats" ? "numeric" : "decimal"} required /></label>
+                      <label>Priced in
+                        <select value={editCurrency} onChange={(event) => setEditCurrency(event.target.value as Currency)}>
+                          {CURRENCY_OPTIONS.map((option) => <option key={option.id} value={option.id}>{option.label}</option>)}
+                        </select>
+                      </label>
+                    </div>
+                    <span className="mc-links">
+                      <button type="submit" className="mc-primary" disabled={busy}>Save</button>
+                      <button type="button" className="mc-text" onClick={() => setEditingId("")}>Cancel</button>
+                    </span>
+                  </form>
+                ) : (
+                  <>
+                    <strong className="item-name">{item.name}</strong>
+                    <span className="item-price">{formatPrice(item.currency, item.price)}{item.active ? "" : " · Hidden from till"}</span>
+                    <span className="mc-links item-actions">
+                      <button type="button" className="mc-text" onClick={() => startEdit(item)}>Edit</button>
+                      <button type="button" className="mc-text" disabled={busy} onClick={() => void run(async () => {
+                        await apiFetch(`/api/items/${item.id}`, {
+                          method: "PATCH",
+                          headers: authHeaders(),
+                          body: JSON.stringify({ active: !item.active }),
+                        });
+                      })}>{item.active ? "Hide" : "Show"}</button>
+                      <button type="button" className="mc-text mc-text-danger" disabled={busy} onClick={() => void run(async () => {
+                        await apiFetch(`/api/items/${item.id}`, { method: "DELETE", headers: authHeaders() });
+                        setNotice(`${item.name} deleted. Past sales keep their prices.`);
+                      })}>Delete</button>
+                    </span>
+                  </>
                 )}
               </li>
             ))}

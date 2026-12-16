@@ -63,6 +63,25 @@ export type PaymentLink = {
   createdAt: string;
 };
 
+/**
+ * A sellable thing on the point of sale. Priced in sats or in fiat
+ * (USD/NGN major units, canonical `10.00`), following the same pricing
+ * rules as invoices and payment links. Inactive items stay in the
+ * console but leave the till.
+ */
+export type StoreItem = {
+  id: string;
+  storeId?: string;
+  name: string;
+  currency: StoreCurrency;
+  price: string;
+  active: boolean;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export const MAX_STORE_ITEMS = 200;
+
 export type MerchantPayoutStatus = "sent" | "not-sent" | "failed" | "awaiting-signature" | "submitting" | "cancelled" | "expired";
 
 /** How long a prepared withdrawal holds its input while awaiting a signature. */
@@ -124,6 +143,7 @@ type CommerceState = {
   settingsByStore: Record<string, StoreSettings>;
   keys: ApiKeyRecord[];
   links: PaymentLink[];
+  items: StoreItem[];
   payouts: MerchantPayout[];
   /** Change outputs from a real withdrawal, spendable on the next one. */
   credits: SpendableCredit[];
@@ -136,7 +156,7 @@ type CommerceState = {
 const DEFAULT_SETTINGS: StoreSettings = { currency: "sats", sandbox: false };
 
 function emptyState(): CommerceState {
-  return { settings: { ...DEFAULT_SETTINGS }, settingsByStore: {}, keys: [], links: [], payouts: [], credits: [], spentVtxos: [], vtxoReservations: [] };
+  return { settings: { ...DEFAULT_SETTINGS }, settingsByStore: {}, keys: [], links: [], items: [], payouts: [], credits: [], spentVtxos: [], vtxoReservations: [] };
 }
 
 /** The store a record belongs to; pre-accounts records are the legacy store's. */
@@ -201,6 +221,12 @@ export function loadCommerce(): void {
       settingsByStore,
       keys: Array.isArray(parsed.keys) ? parsed.keys : [],
       links: Array.isArray(parsed.links) ? parsed.links : [],
+      items: Array.isArray(parsed.items)
+        ? parsed.items.filter((row): row is StoreItem =>
+            Boolean(row) && typeof row.id === "string" && typeof row.name === "string" &&
+            typeof row.price === "string" &&
+            (row.currency === "sats" || row.currency === "USD" || row.currency === "NGN"))
+        : [],
       payouts: Array.isArray(parsed.payouts) ? parsed.payouts : [],
       credits: Array.isArray(parsed.credits) ? parsed.credits : [],
       spentVtxos: Array.isArray(parsed.spentVtxos) ? parsed.spentVtxos : [],
@@ -352,6 +378,67 @@ export function disablePaymentLink(id: string, storeId: string = LEGACY_STORE_ID
   link.active = false;
   persist();
   return link;
+}
+
+/** Public item shape: the storeId is routing, not merchant data. */
+export type PublicStoreItem = Omit<StoreItem, "storeId">;
+
+function publicStoreItem(item: StoreItem): PublicStoreItem {
+  const { storeId: _storeId, ...rest } = item;
+  return rest;
+}
+
+/** Items in the order the merchant added them — the till keeps that order. */
+export function listStoreItems(storeId: string = LEGACY_STORE_ID): PublicStoreItem[] {
+  return state.items.filter((item) => recordStoreId(item) === storeId).map(publicStoreItem);
+}
+
+export function getStoreItem(id: string, storeId: string = LEGACY_STORE_ID): StoreItem | null {
+  return state.items.find((item) => item.id === id && recordStoreId(item) === storeId) ?? null;
+}
+
+export function createStoreItem(input: { name: string; currency: StoreCurrency; price: string; storeId?: string }): PublicStoreItem {
+  const storeId = input.storeId || LEGACY_STORE_ID;
+  const count = state.items.filter((item) => recordStoreId(item) === storeId).length;
+  if (count >= MAX_STORE_ITEMS) throw new Error(`This store already has ${MAX_STORE_ITEMS} items. Delete one first.`);
+  const now = new Date().toISOString();
+  const item: StoreItem = {
+    id: `item_${randomBytes(9).toString("base64url")}`,
+    storeId,
+    name: input.name,
+    currency: input.currency,
+    price: input.price,
+    active: true,
+    createdAt: now,
+    updatedAt: now,
+  };
+  state.items.push(item);
+  persist();
+  return publicStoreItem(item);
+}
+
+export function updateStoreItem(
+  id: string,
+  patch: Partial<Pick<StoreItem, "name" | "currency" | "price" | "active">>,
+  storeId: string = LEGACY_STORE_ID,
+): PublicStoreItem | null {
+  const item = getStoreItem(id, storeId);
+  if (!item) return null;
+  if (patch.name !== undefined) item.name = patch.name;
+  if (patch.currency !== undefined) item.currency = patch.currency;
+  if (patch.price !== undefined) item.price = patch.price;
+  if (typeof patch.active === "boolean") item.active = patch.active;
+  item.updatedAt = new Date().toISOString();
+  persist();
+  return publicStoreItem(item);
+}
+
+export function deleteStoreItem(id: string, storeId: string = LEGACY_STORE_ID): boolean {
+  const before = state.items.length;
+  state.items = state.items.filter((item) => !(item.id === id && recordStoreId(item) === storeId));
+  if (state.items.length === before) return false;
+  persist();
+  return true;
 }
 
 export function listMerchantPayouts(storeId: string = LEGACY_STORE_ID): MerchantPayout[] {

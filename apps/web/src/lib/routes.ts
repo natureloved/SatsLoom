@@ -1,5 +1,5 @@
 export type AppView = "landing" | "entry" | "signin" | "register" | "console" | "checkout" | "lab" | "pos" | "paylink";
-export type ConsoleSection = "dashboard" | "invoices" | "links" | "payouts" | "settings" | "developer";
+export type ConsoleSection = "dashboard" | "invoices" | "items" | "links" | "payouts" | "settings" | "developer";
 
 export function viewFromHash(hash: string): AppView {
   if (hash.startsWith("#checkout/")) return "checkout";
@@ -12,6 +12,7 @@ export function viewFromHash(hash: string): AppView {
   if (
     hash === "#dashboard" ||
     hash.startsWith("#invoices") ||
+    hash === "#items" ||
     hash === "#settings" ||
     hash === "#links" ||
     hash === "#payouts" ||
@@ -22,6 +23,7 @@ export function viewFromHash(hash: string): AppView {
 
 export function consoleSection(hash: string): ConsoleSection {
   if (hash.startsWith("#invoices")) return "invoices";
+  if (hash === "#items") return "items";
   if (hash === "#settings") return "settings";
   if (hash === "#links") return "links";
   if (hash === "#payouts") return "payouts";

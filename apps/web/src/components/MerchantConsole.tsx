@@ -12,7 +12,7 @@ import { AccountSettings, SignInGate } from "./AuthScreens";
 import { Logo } from "./Logo";
 import { QrCard } from "./QrCard";
 import { EmptyNote, WeaveMeter } from "./motifs";
-import { DeveloperScreen, PaymentLinksScreen, PayoutsScreen } from "./store-screens";
+import { DeveloperScreen, ItemsScreen, PaymentLinksScreen, PayoutsScreen } from "./store-screens";
 import { VaultSettings } from "./VaultSettings";
 import { ThemeToggle, useTheme } from "./ThemeProvider";
 
@@ -60,6 +60,7 @@ type StoreSettings = { currency?: "sats" | "USD" | "NGN"; sandbox?: boolean };
 const NAV: Array<{ href: string; id: ConsoleSection; label: string }> = [
   { href: "#dashboard", id: "dashboard", label: "Dashboard" },
   { href: "#invoices", id: "invoices", label: "Invoices" },
+  { href: "#items", id: "items", label: "Items" },
   { href: "#links", id: "links", label: "Payment links" },
   { href: "#payouts", id: "payouts", label: "Payouts" },
   { href: "#settings", id: "settings", label: "Settings" },
@@ -383,7 +384,7 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
           <SignInGate onOperatorSaved={() => setOperatorTick((n) => n + 1)} />
         </main>
       )}
-      {hasAccess && error && section !== "links" && section !== "payouts" && section !== "developer" && <p className="mc-error" role="alert">{error}</p>}
+      {hasAccess && error && section !== "links" && section !== "items" && section !== "payouts" && section !== "developer" && <p className="mc-error" role="alert">{error}</p>}
       {notice && <p className="mc-notice" role="status">{notice}</p>}
 
       {hasAccess && section === "dashboard" && (
@@ -669,23 +670,25 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
             <section className="mc-more" aria-label="More">
               <h3>More</h3>
               <ul className="mc-more-list">
+                <li><a href="#items">Items <span className="mc-more-chev" aria-hidden="true">›</span></a></li>
                 <li><a href="#links">Payment links <span className="mc-more-chev" aria-hidden="true">›</span></a></li>
                 <li><a href="#developer">API keys and webhooks <span className="mc-more-chev" aria-hidden="true">›</span></a></li>
                 <li><a href="#pos">Point of sale <span className="mc-more-chev" aria-hidden="true">›</span></a></li>
               </ul>
-              <p className="mc-muted">Payment links and API keys live here on mobile — they are on the side rail on desktop.</p>
+              <p className="mc-muted">Items, payment links and API keys live here on mobile — they are on the side rail on desktop.</p>
             </section>
           </section>
         </main>
       )}
 
+      {hasAccess && section === "items" && <ItemsScreen currency={settings.currency || "sats"} />}
       {hasAccess && section === "links" && <PaymentLinksScreen currency={settings.currency || "sats"} />}
       {hasAccess && section === "payouts" && <PayoutsScreen />}
       {hasAccess && section === "developer" && <DeveloperScreen />}
       </div>
       <nav className="mc-tabbar" aria-label="Merchant">
         {TABS.map((tab) => {
-          const active = section === tab.id || (tab.id === "settings" && (section === "links" || section === "developer"));
+          const active = section === tab.id || (tab.id === "settings" && (section === "items" || section === "links" || section === "developer"));
           return (
             <a key={tab.id} href={tab.href} className={tab.fab ? "mc-tab mc-tab-fab" : "mc-tab"} aria-current={active ? "page" : undefined} aria-label={tab.label}>
               {tab.icon}

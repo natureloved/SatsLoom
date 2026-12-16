@@ -39,7 +39,7 @@ Set `SATSLOOM_STORE_NAME="Acme Coffee"` before starting the API.
 Say each one in a sentence, then move on.
 
 1. **Payment links.** Create a fixed-price link and a “customer enters the amount” link. Open the fixed link. It starts a checkout.
-2. **Point of sale.** Open Point of sale, type an amount, charge. The customer scans the QR and pays; the till flips to **Paid** by itself — do not touch it, let the audience see it flip. Then **New sale**.
+2. **Point of sale.** Open Point of sale, tap items into the cart (or use the Keypad tab for a one-off amount), charge the total. The customer scans the QR and pays; the till flips to **Paid** by itself — do not touch it, let the audience see it flip. Then **New sale**.
 3. **Prices.** In Settings, choose Nigerian naira or US dollars. The next invoice shows that price and the sats, and says the rate is locked. If the price feed is down, the page says the rate is a stand-in.
 4. **Payouts.** Available, waiting, and not withdrawable. Withdrawing to a `tb1…` address stays **Not sent** — say that nothing was broadcast. A 64-character public key is a Tachi transfer only when a received instant payment can cover the amount and the fee.
 5. **Test mode.** Turn it on. The banner says practice payments only and nothing settles on Tachi signet. Mark a checkout paid with the test button. Turn it off before a real payment; the banner then reads "Live settlement on Tachi signet".

@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import type { FastifyInstance } from "fastify";
-import type { StoreCurrency, TachiCredit } from "@satsloom/domain";
+import type { PosCart, PosCartLine, StoreCurrency, TachiCredit } from "@satsloom/domain";
 import { canonicalFiat, currentPrices, fiatToSats, priceForCurrency, seedRateCache, type BtcPrices } from "./rates.ts";
 import {
   addExtraCredit,
@@ -17,7 +17,12 @@ import {
   updateMerchantPayout,
   createApiKey,
   createPaymentLink,
+  createStoreItem,
+  deleteStoreItem,
   disablePaymentLink,
+  getStoreItem,
+  listStoreItems,
+  updateStoreItem,
   extraCredits,
   getPaymentLink,
   getStoreSettings,
@@ -51,6 +56,7 @@ import { getMerchantVault, getMerchantVaultRuntime } from "./tachi-merchant-vaul
 export type IssuedInvoice = {
   error?: string;
   invoice?: { id: string; amountSats: bigint; [key: string]: unknown };
+  aggregate?: { pricing?: unknown; posCart?: PosCart };
   checkoutToken?: string;
 };
 
@@ -65,7 +71,7 @@ export type CommerceDeps = {
   optionalRedirect: (value: unknown) => string | undefined | null;
   validatedWebhookUrl: (value: string) => string | null;
   parseSats: (value: unknown) => bigint | null;
-  issueInvoice: (body: any, options?: { sandbox?: boolean; paymentLinkId?: string; storeId?: string }) => Promise<IssuedInvoice>;
+  issueInvoice: (body: any, options?: { sandbox?: boolean; paymentLinkId?: string; storeId?: string; posCart?: PosCart }) => Promise<IssuedInvoice>;
   checkoutPath: (invoiceId: string, token: string) => string;
   pendingSats: (storeId: string) => bigint;
   instantCredits: (storeId: string) => TachiCredit[];
@@ -230,6 +236,178 @@ export function registerCommerceRoutes(app: FastifyInstance, deps: CommerceDeps)
     const link = disablePaymentLink(request.params.id, storeId);
     if (!link) return reply.code(404).send(deps.envelope(request.id, null, { error: "Payment link not found." }));
     return deps.envelope(request.id, link);
+  });
+
+  // Point-of-sale items: the store's sellable list, priced in sats or
+  // fiat. Console-only — the till and the console are merchant surfaces,
+  // and a store API key has no item scope. Every read and write is
+  // scoped to the caller's store; another store's item answers 404.
+  app.get("/api/items", async (request: any, reply) => {
+    const storeId = guard(request, reply, { consoleOnly: true });
+    if (!storeId) return;
+    return deps.envelope(request.id, { items: listStoreItems(storeId) });
+  });
+
+  app.post("/api/items", async (request: any, reply) => {
+    const storeId = guard(request, reply, { consoleOnly: true });
+    if (!storeId) return;
+    const name = deps.optionalText(request.body?.name, 80);
+    if (!name) return reply.code(400).send(deps.envelope(request.id, null, { error: "Give the item a name." }));
+    if (request.body?.currency !== undefined && currencyOf(request.body.currency) === null) {
+      return reply.code(400).send(deps.envelope(request.id, null, { error: "currency must be sats, USD, or NGN" }));
+    }
+    const currency = currencyOf(request.body?.currency) ?? getStoreSettings(storeId).currency;
+    const price = itemPrice(request.body?.price, currency);
+    if (!price) return reply.code(400).send(deps.envelope(request.id, null, { error: currency === "sats" ? "Enter a price in sats." : "Enter a price like 10.00" }));
+    try {
+      return deps.envelope(request.id, createStoreItem({ name, currency, price, storeId }));
+    } catch (error) {
+      return reply.code(409).send(deps.envelope(request.id, null, { error: error instanceof Error ? error.message : String(error) }));
+    }
+  });
+
+  app.patch("/api/items/:id", async (request: any, reply) => {
+    const storeId = guard(request, reply, { consoleOnly: true });
+    if (!storeId) return;
+    const existing = getStoreItem(request.params.id, storeId);
+    if (!existing) return reply.code(404).send(deps.envelope(request.id, null, { error: "Item not found." }));
+    const body = request.body ?? {};
+    const patch: { name?: string; currency?: StoreCurrency; price?: string; active?: boolean } = {};
+    if (body.name !== undefined) {
+      const name = deps.optionalText(body.name, 80);
+      if (!name) return reply.code(400).send(deps.envelope(request.id, null, { error: "Give the item a name." }));
+      patch.name = name;
+    }
+    if (body.currency !== undefined) {
+      const currency = currencyOf(body.currency);
+      if (!currency) return reply.code(400).send(deps.envelope(request.id, null, { error: "currency must be sats, USD, or NGN" }));
+      // A price means different money in a different currency; never
+      // reinterpret the old number silently.
+      if (currency !== existing.currency && body.price === undefined) {
+        return reply.code(400).send(deps.envelope(request.id, null, { error: "Send the new price with the new currency." }));
+      }
+      patch.currency = currency;
+    }
+    if (body.price !== undefined) {
+      const price = itemPrice(body.price, patch.currency ?? existing.currency);
+      if (!price) return reply.code(400).send(deps.envelope(request.id, null, { error: (patch.currency ?? existing.currency) === "sats" ? "Enter a price in sats." : "Enter a price like 10.00" }));
+      patch.price = price;
+    }
+    if (body.active !== undefined) {
+      if (typeof body.active !== "boolean") return reply.code(400).send(deps.envelope(request.id, null, { error: "active must be true or false" }));
+      patch.active = body.active;
+    }
+    if (Object.keys(patch).length === 0) {
+      return reply.code(400).send(deps.envelope(request.id, null, { error: "Nothing to change." }));
+    }
+    return deps.envelope(request.id, updateStoreItem(existing.id, patch, storeId));
+  });
+
+  app.delete("/api/items/:id", async (request: any, reply) => {
+    const storeId = guard(request, reply, { consoleOnly: true });
+    if (!storeId) return;
+    if (!deleteStoreItem(request.params.id, storeId)) {
+      return reply.code(404).send(deps.envelope(request.id, null, { error: "Item not found." }));
+    }
+    return deps.envelope(request.id, { id: request.params.id, deleted: true });
+  });
+
+  /**
+   * Charge a cart. The client sends item ids and quantities only — the
+   * server re-reads this store's items, recomputes every line and the
+   * total, and snapshots names/prices onto the invoice, so a stale or
+   * tampered till can never charge a different amount than the items
+   * say. One currency charges in that currency (fiat locks its rate on
+   * the invoice, as everywhere else); a mixed cart converts each fiat
+   * subtotal at the current rate and settles in sats.
+   */
+  app.post("/api/pos/cart", async (request: any, reply) => {
+    const storeId = guard(request, reply, { consoleOnly: true });
+    if (!storeId) return;
+    if (deps.hasInvalidIdempotencyKey(request)) {
+      return reply.code(400).send(deps.envelope(request.id, null, { error: "Idempotency-Key must be 8-200 safe characters" }));
+    }
+    const outcome = await deps.withIdempotency(`pos.cart:${storeId}`, request, async () => {
+      const fail = (status: number, error: string) => ({
+        status,
+        remember: false,
+        body: deps.envelope(request.id, null, { error }),
+      });
+      const rawLines = request.body?.lines;
+      if (!Array.isArray(rawLines) || rawLines.length === 0) return fail(400, "Add at least one item to the cart.");
+      if (rawLines.length > 50) return fail(400, "That cart has too many lines.");
+      const note = deps.optionalText(request.body?.note, 120);
+      if (note === null) return fail(400, "note must be plain text");
+
+      // Merge repeated items so the snapshot has one line per item.
+      const quantities = new Map<string, number>();
+      for (const raw of rawLines) {
+        const itemId = typeof raw?.itemId === "string" ? raw.itemId : "";
+        const quantity = raw?.quantity;
+        if (!itemId || !Number.isInteger(quantity) || quantity < 1 || quantity > 999) {
+          return fail(400, "Each cart line needs an item and a quantity from 1 to 999.");
+        }
+        quantities.set(itemId, (quantities.get(itemId) ?? 0) + quantity);
+      }
+
+      const lines: PosCartLine[] = [];
+      for (const [itemId, quantity] of quantities) {
+        if (quantity > 999) return fail(400, "Each cart line needs an item and a quantity from 1 to 999.");
+        const item = getStoreItem(itemId, storeId);
+        if (!item) return fail(404, "An item in this cart is no longer on your list. Refresh the till and try again.");
+        if (!item.active) return fail(409, `${item.name} is hidden from the till. Show it in Items before selling it.`);
+        lines.push({
+          itemId: item.id,
+          name: item.name,
+          currency: item.currency,
+          unitPrice: item.price,
+          quantity,
+          lineTotal: lineTotal(item.currency, item.price, quantity),
+        });
+      }
+
+      const totals = cartTotals(lines);
+      const cart: PosCart = { lines, totals };
+      const memo = cartMemo(lines, note || undefined);
+
+      let body: Record<string, unknown>;
+      if (totals.length === 1 && totals[0].currency !== "sats") {
+        body = { currency: totals[0].currency, amount: totals[0].amount, memo };
+      } else if (totals.length === 1) {
+        body = { amountSats: totals[0].amount, memo };
+      } else {
+        let amountSats = 0n;
+        for (const total of totals) {
+          if (total.currency === "sats") {
+            amountSats += BigInt(total.amount);
+          } else {
+            const quoted = await quoteFiat(total.currency, total.amount);
+            if ("error" in quoted) return fail(400, quoted.error);
+            amountSats += quoted.sats;
+          }
+        }
+        body = { amountSats: amountSats.toString(), memo };
+      }
+
+      const issued = await deps.issueInvoice(body, { storeId, posCart: cart });
+      if (!issued.invoice || !issued.checkoutToken) {
+        return fail(400, issued.error ?? "Could not start this sale.");
+      }
+      return {
+        status: 200,
+        body: deps.envelope(request.id, {
+          id: issued.invoice.id,
+          amountSats: issued.invoice.amountSats.toString(),
+          memo,
+          merchantStatus: "New",
+          checkoutToken: issued.checkoutToken,
+          checkoutUrl: deps.checkoutPath(issued.invoice.id, issued.checkoutToken),
+          pricing: issued.aggregate?.pricing ?? null,
+          cart,
+        }),
+      };
+    });
+    return reply.code(outcome.status).send(outcome.body);
   });
 
   app.get("/api/pay/links/:id", async (request: any, reply) => {
@@ -673,6 +851,53 @@ export function registerCommerceRoutes(app: FastifyInstance, deps: CommerceDeps)
     if (!delivery) return reply.code(404).send(deps.envelope(request.id, null, { error: "Delivery not found, or it was recorded without a destination." }));
     return deps.envelope(request.id, delivery);
   });
+}
+
+/** A canonical item price, or null. Sats prices stay within the supply. */
+function itemPrice(value: unknown, currency: StoreCurrency): string | null {
+  const price = fixedAmount(value, currency);
+  if (!price) return null;
+  if (currency === "sats" && BigInt(price) > 21_000_000n * 100_000_000n) return null;
+  return price;
+}
+
+/** Exact money math in minor units — a cart total never floats. */
+function toMinor(currency: StoreCurrency, amount: string): bigint {
+  if (currency === "sats") return BigInt(amount);
+  const [whole, frac = ""] = amount.split(".");
+  return BigInt(whole) * 100n + BigInt((frac + "00").slice(0, 2));
+}
+
+function fromMinor(currency: StoreCurrency, minor: bigint): string {
+  if (currency === "sats") return minor.toString();
+  return `${minor / 100n}.${String(minor % 100n).padStart(2, "0")}`;
+}
+
+function lineTotal(currency: StoreCurrency, unitPrice: string, quantity: number): string {
+  return fromMinor(currency, toMinor(currency, unitPrice) * BigInt(quantity));
+}
+
+function cartTotals(lines: PosCartLine[]): Array<{ currency: StoreCurrency; amount: string }> {
+  const order: StoreCurrency[] = [];
+  const sums = new Map<StoreCurrency, bigint>();
+  for (const line of lines) {
+    if (!sums.has(line.currency)) order.push(line.currency);
+    sums.set(line.currency, (sums.get(line.currency) ?? 0n) + toMinor(line.currency, line.lineTotal));
+  }
+  return order.map((currency) => ({ currency, amount: fromMinor(currency, sums.get(currency)!) }));
+}
+
+/** "2× Coffee, 1× Cake" (+ the merchant's note), fitted to the memo cap. */
+function cartMemo(lines: PosCartLine[], note?: string): string {
+  const parts = lines.map((line) => `${line.quantity}× ${line.name}`);
+  let summary = parts.join(", ");
+  while (summary.length > 160 && parts.length > 1) {
+    parts.pop();
+    summary = `${parts.join(", ")} +${lines.length - parts.length} more`;
+  }
+  if (summary.length > 180) summary = `${summary.slice(0, 179)}…`;
+  const memo = note ? `${summary} — ${note}` : summary;
+  return memo.length > 200 ? `${memo.slice(0, 199)}…` : memo;
 }
 
 function fixedAmount(value: unknown, currency: StoreCurrency): string | null {

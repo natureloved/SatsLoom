@@ -15,6 +15,7 @@ import {
   settleInvoice,
   type InvoiceAggregate,
   type LockedPrice,
+  type PosCart,
 } from "@satsloom/domain";
 import {
   InvoiceWatcher,
@@ -1022,6 +1023,7 @@ function invoiceView(aggregate: InvoiceAggregate, detail = false) {
     pricing: aggregate.pricing,
     sandbox: aggregate.sandbox === true,
     paymentLinkId: aggregate.paymentLinkId,
+    posCart: aggregate.posCart,
     // Demo-pool allowance for this invoice's store, so checkout copy
     // can say honestly whether instant payment can cover it.
     payInstantDemo: payInstantDemoAllowance(aggregateStoreId(aggregate), listTachiPayInstantPayments()),
@@ -1060,6 +1062,7 @@ function publicInvoiceView(aggregate: InvoiceAggregate) {
     pricing: aggregate.pricing,
     sandbox: aggregate.sandbox === true,
     paymentLinkId: aggregate.paymentLinkId,
+    posCart: aggregate.posCart,
     payInstantDemo: payInstantDemoAllowance(aggregateStoreId(aggregate), listTachiPayInstantPayments()),
   };
 }
@@ -2140,7 +2143,7 @@ function optionalRedirect(value: unknown): string | undefined | null {
  * Issues a merchant invoice and a one-invoice checkout token.
  * The token is returned once, in this response. Reads of the invoice never include it.
  */
-async function issueMerchantInvoice(body: any, options?: { sandbox?: boolean; paymentLinkId?: string; storeId?: string }): Promise<{ error?: string; invoice?: Invoice; aggregate?: InvoiceAggregate; checkoutToken?: string; webhookUrl?: string | null }> {
+async function issueMerchantInvoice(body: any, options?: { sandbox?: boolean; paymentLinkId?: string; storeId?: string; posCart?: PosCart }): Promise<{ error?: string; invoice?: Invoice; aggregate?: InvoiceAggregate; checkoutToken?: string; webhookUrl?: string | null }> {
   if (body?.currency !== undefined && body?.currency !== "" && body?.currency !== "sats" && body?.currency !== "USD" && body?.currency !== "NGN") {
     return { error: "currency must be sats, USD, or NGN" };
   }
@@ -2207,6 +2210,7 @@ async function issueMerchantInvoice(body: any, options?: { sandbox?: boolean; pa
   aggregate.storeId = options?.storeId || LEGACY_STORE_ID;
   aggregate.sandbox = options?.sandbox ?? getStoreSettings(aggregate.storeId).sandbox;
   if (options?.paymentLinkId) aggregate.paymentLinkId = options.paymentLinkId;
+  if (options?.posCart) aggregate.posCart = options.posCart;
   aggregates.set(invoice.id, aggregate);
   quotes.set(invoice.id, createDemoQuote(invoice));
   if (webhookUrl) webhookUrls.set(invoice.id, webhookUrl);

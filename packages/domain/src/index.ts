@@ -55,6 +55,28 @@ export type LockedPrice = {
   lockedAt: string;
 };
 
+/** One line of a point-of-sale cart, snapshotted when the invoice is issued. */
+export type PosCartLine = {
+  itemId: string;
+  name: string;
+  currency: StoreCurrency;
+  /** Price of one, in `currency` (sats, or fiat major units like `10.00`). */
+  unitPrice: string;
+  quantity: number;
+  /** unitPrice × quantity, in `currency`. */
+  lineTotal: string;
+};
+
+/**
+ * The cart behind a POS invoice. Lines keep the name and price they were
+ * sold at, so editing or deleting the item later never rewrites the sale.
+ * `totals` is the per-currency subtotal; a mixed cart settles in sats.
+ */
+export type PosCart = {
+  lines: PosCartLine[];
+  totals: Array<{ currency: StoreCurrency; amount: string }>;
+};
+
 export type InvoiceAggregate = {
   invoice: Invoice;
   lifecycle: InvoiceLifecycle;
@@ -81,6 +103,8 @@ export type InvoiceAggregate = {
   sandbox?: boolean;
   /** Payment link that created this invoice, when it came from one. */
   paymentLinkId?: string;
+  /** Point-of-sale cart that created this invoice, when it came from one. */
+  posCart?: PosCart;
   /** Owning merchant store. Absent on pre-accounts invoices: the legacy store. */
   storeId?: string;
 };

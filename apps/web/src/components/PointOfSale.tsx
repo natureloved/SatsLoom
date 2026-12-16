@@ -1,6 +1,7 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { apiFetch, authHeaders } from "../lib/api";
 import { formatFiat, formatSats } from "../lib/payment-label";
+import { cartLines, cartTotals, formatCartTotal, formatPrice, type CartLine, type StoreItem } from "../lib/pos-cart";
 import { LIVE_MODE_BANNER, TEST_MODE_BANNER } from "../lib/mode-copy";
 import { Logo } from "./Logo";
 import { QrCard } from "./QrCard";
@@ -10,6 +11,16 @@ type Settings = { currency?: "sats" | "USD" | "NGN"; sandbox?: boolean; name?: s
 
 type PosInvoiceStatus = "New" | "Processing" | "Settled" | "Expired" | "Refunded" | "Invalid";
 
+type ChargeResult = {
+  id?: string;
+  checkoutToken?: string;
+  merchantStatus?: PosInvoiceStatus;
+  checkoutUrl?: string;
+  amountSats: string;
+  pricing?: { currency: string; amount: string } | null;
+  cart?: { lines: CartLine[] };
+};
+
 const TERMINAL: ReadonlySet<string> = new Set(["Settled", "Expired", "Refunded", "Invalid"]);
 
 const KEYS = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "00", "0"] as const;
@@ -17,11 +28,19 @@ const KEYS = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "00", "0"] as const;
 export function PointOfSale() {
   const { theme, toggle } = useTheme();
   const [settings, setSettings] = useState<Settings>({ currency: "sats" });
+  const [mode, setMode] = useState<"items" | "keypad">("keypad");
+  const modePicked = useRef(false);
+  const [items, setItems] = useState<StoreItem[]>([]);
+  const [itemsLoaded, setItemsLoaded] = useState(false);
+  const [itemsError, setItemsError] = useState("");
+  const [search, setSearch] = useState("");
+  const [quantities, setQuantities] = useState<Record<string, number>>({});
   const [digits, setDigits] = useState("");
   const [note, setNote] = useState("");
   const [showNote, setShowNote] = useState(false);
   const [link, setLink] = useState("");
   const [charged, setCharged] = useState("");
+  const [soldLines, setSoldLines] = useState<CartLine[]>([]);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [invoiceId, setInvoiceId] = useState("");
@@ -30,7 +49,17 @@ export function PointOfSale() {
   const fiat = settings.currency === "USD" || settings.currency === "NGN";
 
   useEffect(() => {
-    apiFetch<Settings>("/api/merchant").then((body) => setSettings(body.data)).catch(() => {});
+    apiFetch<Settings>("/api/merchant", { headers: authHeaders() }).then((body) => setSettings(body.data)).catch(() => {});
+    apiFetch<{ items: StoreItem[] }>("/api/items", { headers: authHeaders() })
+      .then((body) => {
+        const active = (body.data.items ?? []).filter((item) => item.active);
+        setItems(active);
+        // A store with items sells from the list; the keypad stays one
+        // tap away for anything not on it.
+        if (active.length > 0 && !modePicked.current) setMode("items");
+      })
+      .catch((cause) => setItemsError(cause instanceof Error ? cause.message : String(cause)))
+      .finally(() => setItemsLoaded(true));
   }, []);
 
   // The till must flip to Paid by itself when the customer settles —
@@ -63,6 +92,28 @@ export function PointOfSale() {
     };
   }, [invoiceId, checkoutToken, invoiceStatus]);
 
+  const lines = cartLines(items, quantities);
+  const totals = cartTotals(lines);
+  const cartCount = lines.reduce((sum, line) => sum + line.quantity, 0);
+  const visibleItems = search.trim()
+    ? items.filter((item) => item.name.toLowerCase().includes(search.trim().toLowerCase()))
+    : items;
+
+  const setQuantity = (itemId: string, quantity: number) => {
+    setQuantities((current) => {
+      const next = { ...current };
+      if (quantity <= 0) delete next[itemId];
+      else next[itemId] = Math.min(999, quantity);
+      return next;
+    });
+  };
+
+  const pickMode = (next: "items" | "keypad") => {
+    modePicked.current = true;
+    setMode(next);
+    setError("");
+  };
+
   const amountText = () => {
     if (!digits) return fiat ? "0.00" : "0";
     if (!fiat) return digits.replace(/^0+(?=\d)/, "");
@@ -78,6 +129,18 @@ export function PointOfSale() {
     });
   };
 
+  const finishCharge = (data: ChargeResult, fallbackLines: CartLine[]) => {
+    const href = data.checkoutUrl ? `${window.location.origin}/${data.checkoutUrl.replace(/^\//, "")}` : "";
+    setLink(href);
+    setInvoiceId(data.id ?? "");
+    setCheckoutToken(data.checkoutToken ?? "");
+    setInvoiceStatus(data.merchantStatus ?? "New");
+    setSoldLines(data.cart?.lines ?? fallbackLines);
+    setCharged(data.pricing && data.pricing.currency !== "sats"
+      ? `${formatFiat(data.pricing.currency, data.pricing.amount)} · ${formatSats(data.amountSats)} sats`
+      : `${formatSats(data.amountSats)} sats`);
+  };
+
   const charge = async () => {
     const amount = amountText();
     if (!digits || Number(amount) <= 0) {
@@ -87,21 +150,40 @@ export function PointOfSale() {
     setBusy(true);
     setError("");
     try {
-      const body = await apiFetch<{ id?: string; checkoutToken?: string; merchantStatus?: PosInvoiceStatus; checkoutUrl?: string; amountSats: string; pricing?: { currency: string; amount: string } }>("/api/invoices", {
+      const body = await apiFetch<ChargeResult>("/api/invoices", {
         method: "POST",
         headers: { ...authHeaders(), "idempotency-key": `pos-${crypto.randomUUID()}` },
         body: JSON.stringify(fiat
           ? { currency: settings.currency, amount, memo: note.trim() || "Point of sale" }
           : { amountSats: amount, memo: note.trim() || "Point of sale" }),
       });
-      const href = body.data.checkoutUrl ? `${window.location.origin}/${body.data.checkoutUrl.replace(/^\//, "")}` : "";
-      setLink(href);
-      setInvoiceId(body.data.id ?? "");
-      setCheckoutToken(body.data.checkoutToken ?? "");
-      setInvoiceStatus(body.data.merchantStatus ?? "New");
-      setCharged(body.data.pricing && body.data.pricing.currency !== "sats"
-        ? `${formatFiat(body.data.pricing.currency, body.data.pricing.amount)} · ${formatSats(body.data.amountSats)} sats`
-        : `${formatSats(body.data.amountSats)} sats`);
+      finishCharge(body.data, []);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // The till sends item ids and quantities only; the server recomputes
+  // the total from the store's items and snapshots it on the invoice.
+  const chargeCart = async () => {
+    if (lines.length === 0) {
+      setError("Add at least one item to the cart.");
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      const body = await apiFetch<ChargeResult>("/api/pos/cart", {
+        method: "POST",
+        headers: { ...authHeaders(), "idempotency-key": `pos-cart-${crypto.randomUUID()}` },
+        body: JSON.stringify({
+          lines: lines.map((line) => ({ itemId: line.itemId, quantity: line.quantity })),
+          note: note.trim() || undefined,
+        }),
+      });
+      finishCharge(body.data, lines);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
@@ -111,9 +193,12 @@ export function PointOfSale() {
 
   const reset = () => {
     setDigits("");
+    setQuantities({});
+    setSearch("");
     setNote("");
     setLink("");
     setCharged("");
+    setSoldLines([]);
     setError("");
     setInvoiceId("");
     setCheckoutToken("");
@@ -123,6 +208,17 @@ export function PointOfSale() {
   const display = fiat
     ? formatFiat(settings.currency || "USD", amountText())
     : `${formatSats(amountText())} sats`;
+
+  const soldList = soldLines.length > 0 && (
+    <ul className="pos-sold-lines">
+      {soldLines.map((line) => (
+        <li key={line.itemId}>
+          <span>{line.quantity}× {line.name}</span>
+          <strong>{formatPrice(line.currency, line.lineTotal)}</strong>
+        </li>
+      ))}
+    </ul>
+  );
 
   return (
     <div className="loom pos-page">
@@ -136,7 +232,7 @@ export function PointOfSale() {
       </header>
       {settings.sandbox === true && <p className="mc-banner pos-banner">{TEST_MODE_BANNER}</p>}
       {settings.sandbox === false && <p className="mc-banner mc-banner-live pos-banner">{LIVE_MODE_BANNER}</p>}
-      <main className="pos-main">
+      <main className={`pos-main${!link && mode === "items" ? " pos-main-items" : ""}`}>
         {link && invoiceStatus === "Settled" ? (
           <section className="pos-result pos-paid" aria-live="polite">
             <span className="pos-paid-mark" aria-hidden="true">
@@ -146,6 +242,7 @@ export function PointOfSale() {
             </span>
             <h2 className="pos-paid-title">Paid</h2>
             <p className="pos-amount">{charged}</p>
+            {soldList}
             {note && <p className="mc-muted">{note}</p>}
             <p className="mc-muted">{settings.sandbox ? "Test payment marked paid. Nothing settled on Tachi signet." : "Settled on Tachi signet."} The customer receipt is on their checkout page.</p>
             <button type="button" className="mc-primary" onClick={reset}>New sale</button>
@@ -154,6 +251,7 @@ export function PointOfSale() {
           <section className="pos-result" aria-live="polite">
             <h2 className="pos-paid-title">{invoiceStatus === "Refunded" ? "Refunded" : "Expired"}</h2>
             <p className="pos-amount">{charged}</p>
+            {soldList}
             <p className="mc-muted">
               {invoiceStatus === "Refunded"
                 ? "This sale was refunded. Start a new sale to charge again."
@@ -164,6 +262,7 @@ export function PointOfSale() {
         ) : link ? (
           <section className="pos-result">
             <p className="pos-amount">{charged}</p>
+            {soldList}
             {note && <p className="mc-muted">{note}</p>}
             <p className="pos-waiting" aria-live="polite">
               <span className="pos-waiting-dot" aria-hidden="true" />
@@ -181,24 +280,118 @@ export function PointOfSale() {
           </section>
         ) : (
           <>
-            <p className="pos-amount" aria-live="polite">{display}</p>
-            {showNote && <input className="pos-note" value={note} onChange={(event) => setNote(event.target.value)} placeholder="Note" aria-label="Note" />}
-            {error && <p className="mc-error" role="alert">{error}{/sign in/i.test(error) && <> <a href="#signin">Sign in</a> or <a href="#register">create your store</a>.</>}</p>}
-            <div className="pos-keys" role="group" aria-label="Amount">
-              {KEYS.map((key) => (
-                <button key={key} type="button" onClick={() => push(key)} aria-label={key === "00" ? "Double zero" : key}>{key}</button>
-              ))}
-              <button type="button" onClick={() => setDigits((current) => current.slice(0, -1))} aria-label="Backspace">
-                <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
-                  <path d="M8 5h12a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H8l-6-7 6-7z" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" />
-                  <path d="M11 9l5 6M16 9l-5 6" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
-                </svg>
+            <div className="pos-modes" role="tablist" aria-label="Sale type">
+              <button type="button" role="tab" aria-selected={mode === "items"} className={mode === "items" ? "is-active" : undefined} onClick={() => pickMode("items")}>
+                Items{cartCount > 0 ? ` · ${cartCount}` : ""}
+              </button>
+              <button type="button" role="tab" aria-selected={mode === "keypad"} className={mode === "keypad" ? "is-active" : undefined} onClick={() => pickMode("keypad")}>
+                Keypad
               </button>
             </div>
-            <div className="pos-actions">
-              <button type="button" className="mc-text" onClick={() => setShowNote((open) => !open)}>{showNote ? "Hide note" : "Add note"}</button>
-              <button type="button" className="pos-charge" disabled={busy} onClick={charge}>{busy ? "Starting…" : "Charge"}</button>
-            </div>
+            {error && <p className="mc-error" role="alert">{error}{/sign in/i.test(error) && <> <a href="#signin">Sign in</a> or <a href="#register">create your store</a>.</>}</p>}
+            {mode === "items" ? (
+              <>
+                {itemsError ? (
+                  <p className="mc-error" role="alert">{itemsError}{/sign in/i.test(itemsError) && <> <a href="#signin">Sign in</a> or <a href="#register">create your store</a>.</>}</p>
+                ) : !itemsLoaded ? (
+                  <p className="mc-muted" role="status">Loading your items…</p>
+                ) : items.length === 0 ? (
+                  <section className="pos-empty">
+                    <h2>No items yet</h2>
+                    <p className="mc-muted">Add what you sell once, then tap items into a cart here instead of typing amounts.</p>
+                    <a className="mc-primary pos-empty-cta" href="#items">Add items</a>
+                    <button type="button" className="mc-text" onClick={() => pickMode("keypad")}>Use the keypad instead</button>
+                  </section>
+                ) : (
+                  <>
+                    {items.length > 8 && (
+                      <input className="pos-search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search items" aria-label="Search items" />
+                    )}
+                    {visibleItems.length === 0 ? (
+                      <p className="mc-muted">Nothing matches “{search}”.</p>
+                    ) : (
+                      <div className="pos-item-grid">
+                        {visibleItems.map((item) => {
+                          const quantity = quantities[item.id] ?? 0;
+                          return (
+                            <div key={item.id} className={`pos-item${quantity > 0 ? " is-in-cart" : ""}`}>
+                              <button
+                                type="button"
+                                className="pos-item-add"
+                                aria-label={`Add ${item.name}, ${formatPrice(item.currency, item.price)}`}
+                                onClick={() => setQuantity(item.id, quantity + 1)}
+                              >
+                                <span className="pos-item-name">{item.name}</span>
+                                <span className="pos-item-price">{formatPrice(item.currency, item.price)}</span>
+                              </button>
+                              {quantity > 0 && (
+                                <div className="pos-stepper">
+                                  <button type="button" aria-label={`Remove one ${item.name}`} onClick={() => setQuantity(item.id, quantity - 1)}>−</button>
+                                  <span aria-label={`${quantity} in cart`}>{quantity}</span>
+                                  <button type="button" aria-label={`Add one ${item.name}`} onClick={() => setQuantity(item.id, quantity + 1)}>+</button>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                    <section className="pos-cart" aria-label="Cart">
+                      {lines.length === 0 ? (
+                        <p className="mc-muted pos-cart-empty">Tap an item to start the cart.</p>
+                      ) : (
+                        <>
+                          <ul className="pos-cart-lines">
+                            {lines.map((line) => (
+                              <li key={line.itemId}>
+                                <span className="pos-cart-line-name">{line.quantity}× {line.name}</span>
+                                <strong>{formatPrice(line.currency, line.lineTotal)}</strong>
+                              </li>
+                            ))}
+                          </ul>
+                          <input className="pos-note" value={note} onChange={(event) => setNote(event.target.value)} placeholder="Note (optional)" aria-label="Note" />
+                          {totals.some((total) => total.currency !== "sats") && (
+                            <p className="mc-muted pos-cart-hint">Fiat converts to sats at the rate locked when you charge.</p>
+                          )}
+                        </>
+                      )}
+                      <div className="pos-cart-bar">
+                        <div className="pos-cart-total">
+                          <span>Total</span>
+                          <strong aria-live="polite">{lines.length > 0 ? formatCartTotal(lines) : "—"}</strong>
+                        </div>
+                        {lines.length > 0 && (
+                          <button type="button" className="mc-text" onClick={() => { setQuantities({}); setNote(""); }}>Clear</button>
+                        )}
+                        <button type="button" className="pos-charge pos-cart-charge" disabled={busy || lines.length === 0} onClick={chargeCart}>
+                          {busy ? "Starting…" : "Charge"}
+                        </button>
+                      </div>
+                    </section>
+                  </>
+                )}
+              </>
+            ) : (
+              <>
+                <p className="pos-amount" aria-live="polite">{display}</p>
+                {showNote && <input className="pos-note" value={note} onChange={(event) => setNote(event.target.value)} placeholder="Note" aria-label="Note" />}
+                <div className="pos-keys" role="group" aria-label="Amount">
+                  {KEYS.map((key) => (
+                    <button key={key} type="button" onClick={() => push(key)} aria-label={key === "00" ? "Double zero" : key}>{key}</button>
+                  ))}
+                  <button type="button" onClick={() => setDigits((current) => current.slice(0, -1))} aria-label="Backspace">
+                    <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
+                      <path d="M8 5h12a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H8l-6-7 6-7z" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" />
+                      <path d="M11 9l5 6M16 9l-5 6" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
+                    </svg>
+                  </button>
+                </div>
+                <div className="pos-actions">
+                  <button type="button" className="mc-text" onClick={() => setShowNote((open) => !open)}>{showNote ? "Hide note" : "Add note"}</button>
+                  <button type="button" className="pos-charge" disabled={busy} onClick={charge}>{busy ? "Starting…" : "Charge"}</button>
+                </div>
+              </>
+            )}
           </>
         )}
       </main>

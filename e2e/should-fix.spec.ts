@@ -5,6 +5,8 @@ test("POS flips to Paid by itself when the customer settles", async ({ page, con
   expect(settings.ok()).toBeTruthy();
 
   await page.goto("/#pos");
+  // A store with items opens on the item list; the keypad is one tap away.
+  await page.getByRole("tab", { name: "Keypad" }).click();
   await page.getByRole("button", { name: "1", exact: true }).click();
   await page.getByRole("button", { name: "0", exact: true }).click();
   await page.getByRole("button", { name: "0", exact: true }).click();
