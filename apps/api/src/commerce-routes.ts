@@ -1023,6 +1023,8 @@ export async function quoteFiat(currency: "USD" | "NGN", amount: string): Promis
   const prices = await currentPrices();
   const sats = fiatToSats(canonical, priceForCurrency(prices, currency));
   if (sats === null) return { error: "That price does not convert to a payable amount of sats." };
-  if (!prices.fallback) rememberPrices(prices);
+  // Persist every real quote (rememberPrices refuses the stand-in), so the
+  // last-good price survives restarts via durable sync.
+  rememberPrices(prices);
   return { sats, prices, canonical };
 }
