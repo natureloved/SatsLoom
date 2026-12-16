@@ -24,9 +24,13 @@ never decorates; amber never marks a button.
 
 ## Type
 
-Fraunces for headlines (landing "Sats, woven live." at 84px desktop / 56px
-mobile, "live." highlighted terracotta), DM Sans for body and UI, DM Mono
-for figures, epochs, and hashes.
+Epilogue for everything (16 Dec 2026): one self-hosted variable family
+(400-800 used, latin + latin-ext woff2 in `apps/web/public/fonts/`,
+`font-display: swap`, preloaded). Headlines 800 tight-tracked (landing
+"Sats, woven live." at 84px desktop / 56px mobile, "live." highlighted
+terracotta), amounts large with tabular numerals, micro-labels uppercase
+muted, body calm. Latin-ext carries the naira glyph. Replaces Fraunces +
+DM Sans + DM Mono, which read text-filled at one volume.
 
 ## Mark
 

@@ -1,3 +1,23 @@
+/* Epilogue (16 Dec 2026): one self-hosted variable family replaces Fraunces +
+   DM Sans + DM Mono. Weight axis 100-900, used 400-800. Latin carries tabular
+   numerals; latin-ext carries the naira glyph (U+20A6). */
+@font-face {
+  font-family: "Epilogue";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("/fonts/epilogue-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "Epilogue";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("/fonts/epilogue-latin-ext.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
 /* SatsLoom loom. Warm cream, terracotta actions, sage Paid states (10 Dec 2026). */
 
 
@@ -20,9 +40,12 @@
   --warning: #CA8A04;
   --ok: #4D7C5F;
   --shadow: 0 1px 2px rgba(80, 50, 20, 0.06), 0 10px 30px rgba(80, 50, 20, 0.08);
+  --font-display: "Epilogue", system-ui, sans-serif;
+  --font-ui: "Epilogue", system-ui, sans-serif;
+  --font-figures: "Epilogue", system-ui, sans-serif;
   color: var(--ink);
   background: var(--paper);
-  font-family: "DM Sans", system-ui, sans-serif;
+  font-family: var(--font-ui);
   font-size: 1.0625rem;
   line-height: 1.5;
   color-scheme: light;
@@ -108,8 +131,8 @@ html[data-theme="dark"] .loom textarea {
   gap: 10px;
   color: inherit;
   text-decoration: none;
-  font-family: "Fraunces", Georgia, serif;
-  font-weight: 700;
+  font-family: var(--font-display);
+  font-weight: 800;
   letter-spacing: -0.03em;
   font-size: 1.25rem;
 }
@@ -135,7 +158,7 @@ html[data-theme="dark"] .loom textarea {
 
 .mc-stats strong {
   display: block;
-  font-family: "Fraunces", Georgia, serif;
+  font-family: var(--font-display);
   font-size: 1.8rem;
   line-height: 1;
   font-variant-numeric: tabular-nums lining-nums;
@@ -249,7 +272,7 @@ html[data-theme="dark"] .loom-warp-b { stroke: rgba(247, 147, 26, 0.8); }
 
 .lp-copy h1 {
   margin: 0;
-  font-family: "Fraunces", Georgia, serif;
+  font-family: var(--font-display);
   font-weight: 600;
   /* Headline (Option 4, 10 Dec 2026): "Sats, woven live." — 84px desktop,
      56px mobile. */
@@ -293,7 +316,7 @@ html[data-theme="dark"] .lp-copy h1 em { color: #E07840; }
   border-radius: 999px;
   background: #B9531F;
   color: #FFFFFF;
-  font: 600 1.05rem/1 "DM Sans", system-ui, sans-serif;
+  font: 600 1.05rem/1 var(--font-ui);
   text-decoration: none;
   cursor: pointer;
   width: fit-content;
@@ -332,7 +355,7 @@ html[data-theme="dark"] .lp-copy h1 em { color: #E07840; }
   border-radius: 999px;
   background: var(--paper-raised);
   color: var(--ink);
-  font: 600 1rem/1.2 "DM Sans", system-ui, sans-serif;
+  font: 600 1rem/1.2 var(--font-ui);
   cursor: pointer;
   width: fit-content;
 }
@@ -346,7 +369,7 @@ html[data-theme="dark"] .lp-copy h1 em { color: #E07840; }
   margin-top: 8px;
   padding: 2px 10px;
   border-radius: 999px;
-  font: 700 0.82rem/1.2 "DM Sans", system-ui, sans-serif;
+  font: 700 0.82rem/1.2 var(--font-ui);
 }
 
 .mc-pill-hold { background: #EEF3EC; color: #4D7C5F; }
@@ -370,7 +393,7 @@ html[data-theme="dark"] .mc-pill-demo { background: #3D2C16; color: #FFD7A8; }
   border: 1px solid var(--line);
   border-radius: 12px;
   background: var(--paper);
-  font-family: "DM Mono", ui-monospace, monospace;
+  font-family: var(--font-figures);
 }
 
 .mc-words span {
@@ -411,7 +434,7 @@ html[data-theme="dark"] .mc-pill-demo { background: #3D2C16; color: #FFD7A8; }
 .lp-steps h2,
 .lp-ways h2 {
   margin: 0 0 4px;
-  font-family: "Fraunces", Georgia, serif;
+  font-family: var(--font-display);
   font-size: clamp(1.5rem, 2.6vw, 1.75rem);
   font-weight: 600;
   letter-spacing: -0.03em;
@@ -437,7 +460,7 @@ html[data-theme="dark"] .mc-pill-demo { background: #3D2C16; color: #FFD7A8; }
 
 .lp-step-card h3 {
   margin: 0;
-  font-family: "Fraunces", Georgia, serif;
+  font-family: var(--font-display);
   font-size: 1.125rem;
   font-weight: 600;
 }
@@ -457,7 +480,7 @@ html[data-theme="dark"] .mc-pill-demo { background: #3D2C16; color: #FFD7A8; }
   color: #B9531F;
   display: grid;
   place-items: center;
-  font-family: "Fraunces", Georgia, serif;
+  font-family: var(--font-display);
   font-weight: 600;
   font-size: 1.05rem;
 }
@@ -498,7 +521,7 @@ html[data-theme="dark"] .mc-pill-demo { background: #3D2C16; color: #FFD7A8; }
 
 .lp-tool-card h3 {
   margin: 0;
-  font-family: "Fraunces", Georgia, serif;
+  font-family: var(--font-display);
   font-size: 1.25rem;
   font-weight: 600;
 }
@@ -596,7 +619,7 @@ html[data-theme="dark"] .loom-rail {
 }
 
 .mc-store {
-  font-family: "Fraunces", Georgia, serif;
+  font-family: var(--font-display);
   font-size: clamp(1.6rem, 2vw, 2rem);
   font-weight: 700;
   letter-spacing: -0.03em;
@@ -709,7 +732,7 @@ html[data-theme="dark"] .loom-rail {
 }
 
 .stat-side strong {
-  font-family: "Fraunces", Georgia, serif;
+  font-family: var(--font-display);
   font-variant-numeric: tabular-nums;
   font-size: 1.35rem;
   letter-spacing: -0.03em;
@@ -775,7 +798,7 @@ html[data-theme="dark"] .weave-wait {
 .co-receipt h2,
 .co-title {
   margin: 0 0 8px;
-  font-family: "Fraunces", Georgia, serif;
+  font-family: var(--font-display);
   font-size: 1.7rem;
   font-weight: 700;
   letter-spacing: -0.03em;
@@ -845,7 +868,7 @@ html[data-theme="dark"] .loom-main a {
   border-radius: 12px;
   background: var(--paper);
   color: var(--ink);
-  font: 500 1rem/1.3 "DM Sans", system-ui, sans-serif;
+  font: 500 1rem/1.3 var(--font-ui);
 }
 
 .mc-form {
@@ -969,7 +992,7 @@ html[data-theme="dark"] .pay-invalid { background: #3C1C1A; color: #FFC8C2; }
   border: 0;
   padding: 8px 0;
   color: var(--indigo);
-  font: 600 1rem/1.2 "DM Sans", system-ui, sans-serif;
+  font: 600 1rem/1.2 var(--font-ui);
   cursor: pointer;
   text-align: left;
 }
@@ -1017,7 +1040,7 @@ html[data-theme="dark"] .pay-invalid { background: #3C1C1A; color: #FFC8C2; }
 .inv-head h2 { margin: 0; }
 .inv-amount {
   margin: 10px 0 0;
-  font-family: "Fraunces", Georgia, serif;
+  font-family: var(--font-display);
   font-size: clamp(2rem, 8vw, 2.6rem);
   font-weight: 700;
   letter-spacing: -0.03em;
@@ -1091,7 +1114,7 @@ html[data-theme="dark"] .pay-invalid { background: #3C1C1A; color: #FFC8C2; }
   border-radius: 999px;
   padding: 4px 12px;
   color: var(--indigo);
-  font: 600 0.9rem/1.3 "DM Sans", system-ui, sans-serif;
+  font: 600 0.9rem/1.3 var(--font-ui);
   cursor: pointer;
 }
 .inv-actions {
@@ -1370,7 +1393,7 @@ label.mc-check,
   gap: 0.32em;
   max-width: 100%;
   white-space: nowrap;
-  font-family: "Fraunces", Georgia, serif;
+  font-family: var(--font-display);
   font-size: clamp(2.5rem, 11vw, 3.5rem);
   font-weight: 600;
   letter-spacing: -0.02em;
@@ -1382,7 +1405,7 @@ label.mc-check,
 .co-sats,
 .co-memo {
   color: var(--ink-soft);
-  font-family: "DM Sans", system-ui, sans-serif;
+  font-family: var(--font-ui);
   font-size: 1.05rem;
   font-weight: 500;
   letter-spacing: 0;
@@ -1526,7 +1549,7 @@ html[data-theme="dark"] .co-test {
 }
 
 .qr-copy-row code {
-  font-family: "DM Mono", ui-monospace, monospace;
+  font-family: var(--font-figures);
   font-size: 0.8rem;
   color: var(--ink);
   overflow: hidden;
@@ -1545,7 +1568,7 @@ html[data-theme="dark"] .co-test {
   background: transparent;
   border-radius: 999px;
   padding: 6px 13px;
-  font: 600 0.85rem/1.2 "DM Sans", system-ui, sans-serif;
+  font: 600 0.85rem/1.2 var(--font-ui);
   cursor: pointer;
 }
 
@@ -1659,7 +1682,7 @@ html[data-theme="dark"] .qr-copy:hover {
   border: 1.5px solid var(--line);
   background: transparent;
   color: var(--ink);
-  font: 600 1rem/1 "DM Sans", system-ui, sans-serif;
+  font: 600 1rem/1 var(--font-ui);
   text-decoration: none;
   cursor: pointer;
 }
@@ -1921,7 +1944,7 @@ html[data-theme="dark"] .rv-check { stroke: #FBF6EF; }
 
 .pos-top .mc-store {
   font-size: 1rem;
-  font-family: "DM Sans", system-ui, sans-serif;
+  font-family: var(--font-ui);
   font-weight: 600;
 }
 
@@ -1938,7 +1961,7 @@ html[data-theme="dark"] .rv-check { stroke: #FBF6EF; }
 .pos-amount {
   margin: 12px 0 0;
   text-align: center;
-  font-family: "Fraunces", Georgia, serif;
+  font-family: var(--font-display);
   font-size: clamp(2.6rem, 11vw, 3.8rem);
   font-weight: 600;
   letter-spacing: -0.02em;
@@ -1966,7 +1989,7 @@ html[data-theme="dark"] .rv-check { stroke: #FBF6EF; }
   border: 1px solid var(--line);
   background: var(--paper-raised);
   color: var(--ink);
-  font-family: "Fraunces", Georgia, serif;
+  font-family: var(--font-display);
   font-size: 1.8rem;
   font-weight: 600;
   box-shadow: 0 1px 0 rgba(22, 18, 28, 0.08);
@@ -2213,7 +2236,7 @@ html[data-theme="dark"] .pos-keys button:hover {
   margin-top: 6px;
 }
 .lp-proof span {
-  font-family: "DM Mono", ui-monospace, monospace;
+  font-family: var(--font-figures);
   font-size: 0.72rem;
   color: var(--ink-soft);
   border: 1px solid var(--line);
@@ -2228,7 +2251,7 @@ html[data-theme="dark"] .pos-keys button:hover {
 .lp-strands { width: min(100%, 560px); height: auto; margin-top: 10px; }
 
 /* Demo checkout card on the landing: white card on cream, QR on white,
-   big Fraunces amount, pill copy action. Static demo copy — no payment. */
+   big Epilogue amount, pill copy action. Static demo copy — no payment. */
 .lp-demo {
   max-width: 560px;
   margin: 40px 0 0;
@@ -2239,9 +2262,9 @@ html[data-theme="dark"] .pos-keys button:hover {
   box-shadow: var(--shadow);
 }
 .lp-demo-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
-.lp-demo-head h2 { margin: 0; font-family: "Fraunces", Georgia, serif; font-size: 1.25rem; font-weight: 600; }
+.lp-demo-head h2 { margin: 0; font-family: var(--font-display); font-size: 1.25rem; font-weight: 600; }
 .lp-demo-tag {
-  font-family: "DM Mono", ui-monospace, monospace;
+  font-family: var(--font-figures);
   font-size: 0.7rem;
   color: var(--ok);
   background: #EEF3EC;
@@ -2250,8 +2273,8 @@ html[data-theme="dark"] .pos-keys button:hover {
   border-radius: 999px;
 }
 .lp-demo p { margin: 8px 0 0; color: var(--ink-soft); font-size: 0.95rem; }
-.lp-demo-amount { font-family: "DM Mono", ui-monospace, monospace; font-size: 1.9rem; font-weight: 500; }
-.lp-demo-amount small { font-family: "DM Sans", system-ui, sans-serif; font-size: 0.9rem; color: var(--ink-soft); }
+.lp-demo-amount { font-family: var(--font-figures); font-size: 1.9rem; font-weight: 500; }
+.lp-demo-amount small { font-family: var(--font-ui); font-size: 0.9rem; color: var(--ink-soft); }
 .lp-demo-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; }
 .lp-demo-actions .mc-secondary { border-radius: 999px; }
 
@@ -2260,7 +2283,7 @@ html[data-theme="dark"] .pos-keys button:hover {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  font-family: "DM Mono", ui-monospace, monospace;
+  font-family: var(--font-figures);
   font-size: 0.72rem;
   color: var(--ok);
   background: #EEF3EC;
@@ -2286,13 +2309,13 @@ html[data-theme="dark"] .pos-keys button:hover {
   margin-top: 16px;
   box-shadow: var(--shadow);
 }
-.mc-vault-card h2 { font-family: "Fraunces", Georgia, serif; font-size: 1.25rem; font-weight: 600; color: #EFE7D3; margin: 0; }
-.mc-vault-card .mc-vault-balance { font-family: "Fraunces", Georgia, serif; font-size: 2.4rem; font-weight: 600; margin: 8px 0 2px; }
-.mc-vault-card .mc-vault-balance small { font-family: "DM Sans", system-ui, sans-serif; font-size: 1rem; color: #B8A88A; }
+.mc-vault-card h2 { font-family: var(--font-display); font-size: 1.25rem; font-weight: 600; color: #EFE7D3; margin: 0; }
+.mc-vault-card .mc-vault-balance { font-family: var(--font-display); font-size: 2.4rem; font-weight: 600; margin: 8px 0 2px; }
+.mc-vault-card .mc-vault-balance small { font-family: var(--font-ui); font-size: 1rem; color: #B8A88A; }
 .mc-vault-card p { color: #B8A88A; font-size: 0.95rem; margin: 0 0 12px; }
 .mc-vault-card .mc-vault-row {
   display: flex; justify-content: space-between; gap: 12px;
-  font-family: "DM Mono", ui-monospace, monospace;
+  font-family: var(--font-figures);
   font-size: 0.78rem; color: #B8A88A;
   padding: 8px 0; border-top: 1px solid #33291A;
 }
@@ -2426,7 +2449,7 @@ html[data-theme="light"] .pos-keys button:active { background: #B9531F; color: #
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  font-family: "DM Mono", ui-monospace, monospace;
+  font-family: var(--font-figures);
   font-size: 0.72rem;
   color: var(--ok);
   background: #EEF3EC;
@@ -2497,7 +2520,7 @@ html[data-theme="light"] .pos-keys button:active { background: #B9531F; color: #
 }
 .lp-way-card h3 {
   margin: 10px 0 0;
-  font-family: "Fraunces", Georgia, serif;
+  font-family: var(--font-display);
   font-size: 1.25rem;
   font-weight: 600;
 }
@@ -2507,7 +2530,7 @@ html[data-theme="light"] .pos-keys button:active { background: #B9531F; color: #
   font-size: 0.95rem;
 }
 .lp-tag-warn {
-  font-family: "DM Mono", ui-monospace, monospace;
+  font-family: var(--font-figures);
   font-size: 0.7rem;
   color: #8A6D00;
   background: #FDF6DD;
@@ -2594,7 +2617,7 @@ html[data-theme="light"] .pos-keys button:active { background: #B9531F; color: #
 }
 
 .mc-more h3 {
-  font-family: "Fraunces", Georgia, serif;
+  font-family: var(--font-display);
   font-size: 1.15rem;
   margin: 0 0 8px;
 }
@@ -2866,7 +2889,7 @@ html[data-theme="dark"] .mc-vault-card { border: 1px solid var(--line-strong); }
   background: var(--line-strong);
 }
 .inv-dot { position: relative; z-index: 1; box-shadow: 0 0 0 3px var(--paper-raised); }
-/* Fraunces naira: a hair of tracking so the glyph clears the digit. */
+/* Epilogue naira: a hair of tracking so the glyph clears the digit. */
 .pos-amount, .co-amount, .inv-amount { letter-spacing: -0.01em; }
 
 /* ============ Hero motion: The thread settles (15 Dec 2026) ============ */
@@ -3020,7 +3043,7 @@ html[data-theme="dark"] .mc-vault-card { border: 1px solid var(--line-strong); }
 .entry-head { max-width: 680px; display: grid; gap: 14px; justify-items: start; }
 .entry-head h1 {
   margin: 0;
-  font-family: "Fraunces", Georgia, serif;
+  font-family: var(--font-display);
   font-size: clamp(2.1rem, 6vw, 3.4rem);
   line-height: 1.04;
   letter-spacing: -0.03em;
@@ -3077,7 +3100,7 @@ html[data-theme="dark"] .mc-vault-card { border: 1px solid var(--line-strong); }
   color: var(--indigo);
 }
 .entry-card strong {
-  font-family: "Fraunces", Georgia, serif;
+  font-family: var(--font-display);
   font-size: 1.35rem;
   line-height: 1.12;
   letter-spacing: -0.02em;
@@ -3140,7 +3163,7 @@ html[data-theme="dark"] .entry-card.is-chosen .entry-card-state { color: var(--i
 }
 .pos-paid-title {
   margin: 0;
-  font-family: Fraunces, Georgia, serif;
+  font-family: var(--font-display);
   font-size: 2.2rem;
   line-height: 1.05;
 }
@@ -3300,7 +3323,7 @@ html[data-theme="dark"] .entry-card.is-chosen .entry-card-state { color: var(--i
   border-radius: 999px;
   background: transparent;
   color: var(--ink-soft);
-  font: 600 1rem/1.2 "DM Sans", system-ui, sans-serif;
+  font: 600 1rem/1.2 var(--font-ui);
   cursor: pointer;
 }
 .pos-modes button.is-active {
@@ -3316,7 +3339,7 @@ html[data-theme="dark"] .entry-card.is-chosen .entry-card-state { color: var(--i
   border-radius: 12px;
   background: var(--paper-raised);
   color: var(--ink);
-  font: 500 1rem/1.3 "DM Sans", system-ui, sans-serif;
+  font: 500 1rem/1.3 var(--font-ui);
   box-sizing: border-box;
 }
 .pos-item-grid {
@@ -3442,7 +3465,7 @@ html[data-theme="dark"] .entry-card.is-chosen .entry-card-state { color: var(--i
   letter-spacing: 0.06em;
 }
 .pos-cart-total strong {
-  font-family: "Fraunces", Georgia, serif;
+  font-family: var(--font-display);
   font-size: 1.3rem;
   line-height: 1.15;
   font-variant-numeric: tabular-nums;
@@ -3465,7 +3488,7 @@ html[data-theme="dark"] .entry-card.is-chosen .entry-card-state { color: var(--i
 }
 .pos-empty h2 {
   margin: 0;
-  font-family: "Fraunces", Georgia, serif;
+  font-family: var(--font-display);
   font-size: 1.6rem;
 }
 .pos-empty p { margin: 0; max-width: 38ch; }
@@ -3523,3 +3546,27 @@ html[data-theme="dark"] .entry-card.is-chosen .entry-card-state { color: var(--i
 /* Webhook endpoints (self-serve): long URLs wrap instead of overflowing
    the panel at phone widths; action rows already wrap via .mc-links. */
 .mc-endpoint-url { overflow-wrap: anywhere; }
+
+/* Epilogue hierarchy (16 Dec 2026): the old stack read text-filled because
+   labels, body and amounts shared one volume. Headlines go 800 tight, amounts
+   large tabular, micro-labels uppercase muted, body calm. */
+.loom h1, .loom h2, .loom h3 { font-family: var(--font-display); letter-spacing: -0.025em; }
+.loom h1 { font-weight: 800; line-height: 1.05; }
+.loom h2 { font-weight: 750; line-height: 1.12; }
+.loom h3 { font-weight: 700; line-height: 1.2; }
+.loom .num, .loom .mc-stats strong, .loom .pos-amount, .loom .co-amount,
+.loom .inv-amount, .loom .lp-demo-amount, .loom .mc-vault-balance,
+.loom table, .loom .amt, .loom [class*="amount"], .loom [class*="balance"] {
+  font-variant-numeric: tabular-nums lining-nums;
+  font-feature-settings: "tnum" 1, "lnum" 1;
+}
+.loom .pay-label, .loom .mc-stats article > span:first-child,
+.loom .lp-eyebrow, .loom .eyebrow, .loom .kicker, .loom .micro-label {
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--ink-soft);
+}
+.loom button, .loom .btn, .loom [class*="button"] { font-family: var(--font-ui); font-weight: 650; letter-spacing: -0.01em; }
+.loom input, .loom select, .loom textarea { font-family: var(--font-ui); }

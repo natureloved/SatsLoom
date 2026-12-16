@@ -1,3 +1,23 @@
+/* Epilogue (16 Dec 2026): one self-hosted variable family replaces Fraunces +
+   DM Sans + DM Mono. Weight axis 100-900, used 400-800. Latin carries tabular
+   numerals; latin-ext carries the naira glyph (U+20A6). */
+@font-face {
+  font-family: "Epilogue";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("/fonts/epilogue-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "Epilogue";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("/fonts/epilogue-latin-ext.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
 /* ============ TOKENS ============ */
 /* Dark is the default. Every palette value is a token, so a theme swap is a block of variable
    overrides below — components never reference a raw colour. */
@@ -32,9 +52,9 @@
   --avatar-b: #21180A;
   --glow-a: rgba(247, 147, 26, 0.09);
   --glow-b: rgba(247, 147, 26, 0.05);
-  --disp: "Fraunces", Georgia, serif;
-  --body: "DM Sans", system-ui, sans-serif;
-  --mono: "DM Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  --disp: "Epilogue", system-ui, sans-serif;
+  --body: "Epilogue", system-ui, sans-serif;
+  --mono: "Epilogue", system-ui, sans-serif;
 }
 
 /* Light theme: Warm (10 Dec 2026) — exact design-presets warm tokens.
@@ -4109,7 +4129,7 @@ html[data-theme="dark"] .timer-badge {
   border-radius: 9px;
   color: #100C05;
   background: var(--amber);
-  font-family: "DM Mono", var(--mono), monospace;
+  font-family: var(--mono);
   font-weight: 700;
   font-size: 17px;
   box-shadow: 0 0 24px rgba(247, 147, 26, 0.28);
@@ -4219,7 +4239,7 @@ html[data-theme="dark"] .timer-badge {
   color: #100C05;
   border-radius: 12px;
   background: var(--amber);
-  font-family: "DM Mono", monospace;
+  font-family: var(--mono);
   font-size: 10px;
   font-weight: 700;
 }
@@ -4310,7 +4330,7 @@ html[data-theme="dark"] .timer-badge {
 .eyebrow {
   margin-bottom: 4px;
   color: var(--amber);
-  font-family: "DM Mono", monospace;
+  font-family: var(--mono);
   font-size: 11px;
   letter-spacing: 0.08em;
   text-transform: uppercase;
@@ -4444,7 +4464,7 @@ html[data-theme="dark"] .timer-badge {
 }
 .balance-value {
   margin: 5px 0 5px;
-  font-family: "DM Mono", monospace;
+  font-family: var(--mono);
   font-size: clamp(25px, 2.8vw, 34px);
   letter-spacing: -0.5px;
   color: var(--txt);
@@ -4461,7 +4481,7 @@ html[data-theme="dark"] .timer-badge {
 }
 .balance-usd {
   color: var(--muted);
-  font-family: "DM Mono", monospace;
+  font-family: var(--mono);
   font-size: 12px;
 }
 .balance-up {
@@ -4565,13 +4585,13 @@ html[data-theme="dark"] .timer-badge {
 .stat-icon svg { width: 14px; }
 .stat-value {
   margin: 7px 0 3px;
-  font-family: "DM Mono", monospace;
+  font-family: var(--mono);
   font-size: 18px;
   letter-spacing: -0.6px;
   color: var(--txt);
   font-weight: 700;
 }
-.stat-change { color: var(--settled); font-family: "DM Mono", monospace; font-size: 10px; }
+.stat-change { color: var(--settled); font-family: var(--mono); font-size: 10px; }
 .stat-change span { color: var(--faint); }
 
 .main-grid {
@@ -4607,7 +4627,7 @@ html[data-theme="dark"] .timer-badge {
   border-radius: 5px;
   color: var(--faint);
   background: transparent;
-  font-family: "DM Mono", monospace;
+  font-family: var(--mono);
   font-size: 10px;
 }
 .periods button.active {
@@ -4619,7 +4639,7 @@ html[data-theme="dark"] .timer-badge {
 .chart-wrap { height: 190px; padding: 0 10px 8px 4px; }
 .chart-svg { width: 100%; height: 100%; overflow: visible; }
 .chart-gridline { stroke: #2B2415; stroke-width: 1; stroke-dasharray: 2 5; }
-.chart-label { fill: var(--faint); font-family: "DM Mono", monospace; font-size: 9px; }
+.chart-label { fill: var(--faint); font-family: var(--mono); font-size: 9px; }
 .chart-line {
   fill: none;
   stroke: var(--amber);
@@ -4656,7 +4676,7 @@ html[data-theme="dark"] .timer-badge {
   background: var(--panel);
 }
 .donut-center { position: absolute; text-align: center; }
-.donut-center strong { display: block; font-family: "DM Mono", monospace; font-size: 13px; color: var(--txt); }
+.donut-center strong { display: block; font-family: var(--mono); font-size: 13px; color: var(--txt); }
 .donut-center span { color: var(--faint); font-size: 9px; }
 .asset-list { width: 100%; }
 .asset {
@@ -4670,7 +4690,7 @@ html[data-theme="dark"] .timer-badge {
 .asset:last-child { border-bottom: 0; }
 .asset-name { display: flex; align-items: center; gap: 8px; color: var(--txt); font-weight: 700; }
 .asset-mark { width: 8px; height: 8px; border-radius: 50%; background: #5a574f; }
-.asset-value { color: var(--muted); font-family: "DM Mono", monospace; font-size: 10px; }
+.asset-value { color: var(--muted); font-family: var(--mono); font-size: 10px; }
 
 .activity { padding-bottom: 4px; }
 .activity-list { padding: 0 18px; }
@@ -4697,8 +4717,8 @@ html[data-theme="dark"] .timer-badge {
 }
 .activity-icon svg { width: 15px; }
 .activity-name { margin-bottom: 2px; font-size: 11px; font-weight: 800; color: var(--txt); }
-.activity-date { color: var(--faint); font-family: "DM Mono", monospace; font-size: 9px; }
-.activity-amount { text-align: right; font-family: "DM Mono", monospace; font-size: 11px; color: var(--txt); }
+.activity-date { color: var(--faint); font-family: var(--mono); font-size: 9px; }
+.activity-amount { text-align: right; font-family: var(--mono); font-size: 11px; color: var(--txt); }
 .activity-amount.in { color: var(--settled); }
 .activity-amount small { display: block; margin-top: 2px; color: var(--faint); font-family: Manrope, sans-serif; font-size: 9px; font-weight: 600; }
 .view-link {
@@ -4719,7 +4739,7 @@ html[data-theme="dark"] .timer-badge {
 }
 .goals-content { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; padding: 4px 16px 14px; }
 .goal-title { display: flex; justify-content: space-between; margin-bottom: 7px; font-size: 11px; font-weight: 700; color: var(--txt); }
-.goal-title span { color: var(--amber); font-family: "DM Mono", monospace; font-size: 10px; }
+.goal-title span { color: var(--amber); font-family: var(--mono); font-size: 10px; }
 .progress { height: 6px; overflow: hidden; border-radius: 5px; background: var(--track, #2B2415); }
 .progress span { display: block; height: 100%; border-radius: inherit; background: var(--amber); }
 .goal-caption { margin-top: 5px; color: var(--faint); font-size: 10px; }
@@ -4803,7 +4823,7 @@ html[data-theme="dark"] .timer-badge {
   gap: 7px;
   width: auto;
   padding: 0 12px;
-  font-family: "DM Mono", monospace;
+  font-family: var(--mono);
   font-size: 11px;
   color: var(--settled);
   border-color: rgba(184, 224, 105, 0.3);
@@ -4823,12 +4843,12 @@ html[data-theme="dark"] .timer-badge {
 
 .workspace-subaddress code {
   color: var(--faint);
-  font-family: "DM Mono", monospace;
+  font-family: var(--mono);
   font-size: 10px;
 }
 
 .copy-badge {
-  font-family: "DM Mono", monospace;
+  font-family: var(--mono);
   font-size: 9px;
   padding: 1px 5px;
   border-radius: 3px;
@@ -4883,7 +4903,7 @@ html[data-theme="dark"] .timer-badge {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  font-family: "DM Mono", monospace;
+  font-family: var(--mono);
   font-size: 11px;
   color: var(--faint);
   border-bottom: 1px solid var(--line);
@@ -4896,7 +4916,7 @@ html[data-theme="dark"] .timer-badge {
 .status-text.verified { color: var(--settled); }
 
 .drill-console {
-  font-family: "DM Mono", monospace;
+  font-family: var(--mono);
   font-size: 11px;
   color: var(--txt);
   min-height: 100px;
@@ -4942,7 +4962,7 @@ html[data-theme="dark"] .timer-badge {
   display: flex;
   flex-direction: column;
   align-items: flex-end;
-  font-family: "DM Mono", monospace;
+  font-family: var(--mono);
   font-size: 11px;
   color: var(--muted);
 }
@@ -4960,7 +4980,7 @@ html[data-theme="dark"] .timer-badge {
 }
 
 .mono-badge {
-  font-family: "DM Mono", monospace;
+  font-family: var(--mono);
   font-size: 10.5px;
   padding: 3px 8px;
   border-radius: 4px;
@@ -4979,7 +4999,7 @@ html[data-theme="dark"] .timer-badge {
 
 .lab-input-group label span {
   display: block;
-  font-family: "DM Mono", monospace;
+  font-family: var(--mono);
   font-size: 11.5px;
   color: var(--muted);
   margin-bottom: 8px;
@@ -4992,7 +5012,7 @@ html[data-theme="dark"] .timer-badge {
 
 .lab-priority-group span {
   display: block;
-  font-family: "DM Mono", monospace;
+  font-family: var(--mono);
   font-size: 11px;
   color: var(--faint);
   margin-bottom: 6px;
@@ -5013,7 +5033,7 @@ html[data-theme="dark"] .timer-badge {
   background: none;
   border: none;
   color: var(--muted);
-  font-family: "DM Mono", monospace;
+  font-family: var(--mono);
   font-size: 10.5px;
   cursor: pointer;
   transition: 0.2s;
@@ -5034,7 +5054,7 @@ html[data-theme="dark"] .timer-badge {
   display: flex;
   align-items: center;
   gap: 9px;
-  font-family: "DM Mono", monospace;
+  font-family: var(--mono);
   font-size: 11px;
   color: var(--settled);
 }
@@ -5077,7 +5097,7 @@ html[data-theme="dark"] .timer-badge {
 }
 
 .source-tag {
-  font-family: "DM Mono", monospace;
+  font-family: var(--mono);
   font-size: 9.5px;
   padding: 2px 6px;
   border-radius: 3px;
@@ -5087,7 +5107,7 @@ html[data-theme="dark"] .timer-badge {
 
 .route-title-badge h4 {
   margin: 0;
-  font-family: "DM Mono", monospace;
+  font-family: var(--mono);
   font-size: 13px;
   color: var(--txt);
 }
@@ -5097,14 +5117,14 @@ html[data-theme="dark"] .timer-badge {
 }
 
 .metric-label {
-  font-family: "DM Mono", monospace;
+  font-family: var(--mono);
   font-size: 10px;
   color: var(--faint);
   text-transform: uppercase;
 }
 
 .metric-val {
-  font-family: "DM Mono", monospace;
+  font-family: var(--mono);
   font-size: 12px;
   font-weight: 700;
   color: var(--txt);
@@ -5135,7 +5155,7 @@ html[data-theme="dark"] .timer-badge {
 .progress-bar-fill.slow { background: var(--alert); }
 
 .risk-tag {
-  font-family: "DM Mono", monospace;
+  font-family: var(--mono);
   font-size: 9.5px;
   padding: 1px 5px;
   border-radius: 3px;
@@ -5150,7 +5170,7 @@ html[data-theme="dark"] .timer-badge {
   padding-top: 8px;
   border-top: 1px solid var(--line);
   color: var(--amber);
-  font-family: "DM Mono", monospace;
+  font-family: var(--mono);
   font-size: 10.5px;
   font-weight: 700;
 }
@@ -5187,7 +5207,7 @@ html[data-theme="dark"] .timer-badge {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-family: "DM Mono", monospace;
+  font-family: var(--mono);
   font-size: 11px;
   padding: 4px 10px;
   border-radius: 12px;
@@ -5205,7 +5225,7 @@ html[data-theme="dark"] .timer-badge {
 }
 
 .net-pill {
-  font-family: "DM Mono", monospace;
+  font-family: var(--mono);
   font-size: 10.5px;
   text-transform: uppercase;
   padding: 4px 8px;
@@ -5223,7 +5243,7 @@ html[data-theme="dark"] .timer-badge {
 }
 
 .card-kicker {
-  font-family: "DM Mono", monospace;
+  font-family: var(--mono);
   font-size: 9.5px;
   color: var(--amber);
   letter-spacing: 0.08em;
@@ -5231,7 +5251,7 @@ html[data-theme="dark"] .timer-badge {
 }
 
 .telemetry-card h3 {
-  font-family: "DM Mono", monospace;
+  font-family: var(--mono);
   font-size: 22px;
   font-weight: 700;
   color: var(--txt);
@@ -5294,7 +5314,7 @@ html[data-theme="dark"] .timer-badge {
 }
 
 .leaf-tag {
-  font-family: "DM Mono", monospace;
+  font-family: var(--mono);
   font-size: 10px;
   font-weight: 700;
   letter-spacing: 0.06em;
@@ -5304,7 +5324,7 @@ html[data-theme="dark"] .timer-badge {
 .leaf-card.unilateral .leaf-tag { color: var(--amber); }
 
 .speed-tag {
-  font-family: "DM Mono", monospace;
+  font-family: var(--mono);
   font-size: 10px;
   color: var(--faint);
 }
@@ -5333,7 +5353,7 @@ html[data-theme="dark"] .timer-badge {
 
 .script-box code {
   color: var(--amber);
-  font-family: "DM Mono", monospace;
+  font-family: var(--mono);
   font-size: 11px;
 }
 
@@ -5357,12 +5377,12 @@ html[data-theme="dark"] .timer-badge {
 
 .detail-item span {
   color: var(--faint);
-  font-family: "DM Mono", monospace;
+  font-family: var(--mono);
 }
 
 .detail-item code, .detail-item a {
   color: var(--txt);
-  font-family: "DM Mono", monospace;
+  font-family: var(--mono);
 }
 
 .detail-item a {
@@ -5400,14 +5420,14 @@ html[data-theme="dark"] .timer-badge {
 }
 
 .val-icon {
-  font-family: "DM Mono", monospace;
+  font-family: var(--mono);
   font-size: 11px;
   font-weight: 700;
   color: var(--amber);
 }
 
 .val-pubkey {
-  font-family: "DM Mono", monospace;
+  font-family: var(--mono);
   font-size: 10.5px;
   color: var(--muted);
 }
@@ -5416,7 +5436,7 @@ html[data-theme="dark"] .timer-badge {
   display: flex;
   align-items: center;
   gap: 5px;
-  font-family: "DM Mono", monospace;
+  font-family: var(--mono);
   font-size: 10.5px;
   color: var(--settled);
 }
@@ -5437,7 +5457,7 @@ html[data-theme="dark"] .timer-badge {
 }
 
 .custody-tag {
-  font-family: "DM Mono", monospace;
+  font-family: var(--mono);
   font-size: 10.5px;
   padding: 4px 10px;
   border-radius: 4px;
@@ -5461,7 +5481,7 @@ html[data-theme="dark"] .timer-badge {
 
 .addr-meta span {
   display: block;
-  font-family: "DM Mono", monospace;
+  font-family: var(--mono);
   font-size: 10px;
   color: var(--faint);
   text-transform: uppercase;
@@ -5469,7 +5489,7 @@ html[data-theme="dark"] .timer-badge {
 
 .addr-meta code {
   display: block;
-  font-family: "DM Mono", monospace;
+  font-family: var(--mono);
   font-size: 13px;
   color: var(--amber);
   margin-top: 3px;
@@ -5491,7 +5511,7 @@ html[data-theme="dark"] .timer-badge {
 }
 
 .leaf-pill {
-  font-family: "DM Mono", monospace;
+  font-family: var(--mono);
   font-size: 10px;
   font-weight: 700;
   color: var(--settled);
@@ -5541,7 +5561,7 @@ html[data-theme="dark"] .timer-badge {
 
 .payout-inputs label span {
   display: block;
-  font-family: "DM Mono", monospace;
+  font-family: var(--mono);
   font-size: 11px;
   color: var(--muted);
   margin-bottom: 6px;
@@ -5552,7 +5572,7 @@ html[data-theme="dark"] .timer-badge {
   background: var(--ink);
   border: 1px solid var(--line);
   color: var(--txt);
-  font-family: "DM Mono", monospace;
+  font-family: var(--mono);
   font-size: 12.5px;
   padding: 10px 12px;
   border-radius: 6px;
@@ -5607,12 +5627,12 @@ html[data-theme="dark"] .timer-badge {
   color: var(--muted);
   text-transform: uppercase;
   letter-spacing: 0.06em;
-  font-family: "DM Mono", monospace;
+  font-family: var(--mono);
 }
 
 .t-card-badge {
   font-size: 11px;
-  font-family: "DM Mono", monospace;
+  font-family: var(--mono);
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -5665,7 +5685,7 @@ html[data-theme="dark"] .timer-badge {
   font-size: clamp(22px, 2.2vw, 28px);
   font-weight: 700;
   color: var(--txt);
-  font-family: "DM Mono", monospace;
+  font-family: var(--mono);
   letter-spacing: -0.8px;
   margin-bottom: 6px;
   line-height: 1.2;
@@ -5707,7 +5727,7 @@ html[data-theme="dark"] .timer-badge {
   background: var(--panel);
   border: 1px solid var(--line);
   color: var(--muted);
-  font-family: "DM Mono", monospace;
+  font-family: var(--mono);
   font-size: 12px;
   font-weight: 600;
   padding: 9px 16px;
@@ -5771,7 +5791,7 @@ html[data-theme="dark"] .timer-badge {
   background: var(--panel);
   border: 1px solid var(--line);
   color: var(--txt);
-  font-family: "DM Mono", monospace;
+  font-family: var(--mono);
   font-size: 12px;
   padding: 9px 32px 9px 34px;
   border-radius: 8px;
@@ -5841,7 +5861,7 @@ html[data-theme="dark"] .timer-badge {
   border: 1px solid rgba(247, 147, 26, 0.22);
   border-radius: 6px;
   padding: 6px 12px;
-  font-family: "DM Mono", monospace;
+  font-family: var(--mono);
   font-size: 11.5px;
   color: var(--muted);
   white-space: nowrap;
@@ -5876,7 +5896,7 @@ html[data-theme="dark"] .timer-badge {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  font-family: "DM Mono", monospace;
+  font-family: var(--mono);
   font-size: 11.5px;
   font-weight: 600;
   color: var(--muted);
@@ -5898,7 +5918,7 @@ html[data-theme="dark"] .timer-badge {
 .input-unit {
   position: absolute;
   right: 14px;
-  font-family: "DM Mono", monospace;
+  font-family: var(--mono);
   font-size: 11px;
   font-weight: 700;
   color: var(--amber);
@@ -5911,7 +5931,7 @@ html[data-theme="dark"] .timer-badge {
   background: var(--ink);
   border: 1px solid var(--line);
   color: var(--txt);
-  font-family: "DM Mono", monospace;
+  font-family: var(--mono);
   font-size: 13px;
   padding: 10px 14px;
   border-radius: 8px;
@@ -5926,7 +5946,7 @@ html[data-theme="dark"] .timer-badge {
 }
 
 .form-input.mono {
-  font-family: "DM Mono", monospace;
+  font-family: var(--mono);
   font-size: 12px;
 }
 
@@ -5940,7 +5960,7 @@ html[data-theme="dark"] .timer-badge {
   background: var(--panel2);
   border: 1px solid var(--line);
   color: var(--muted);
-  font-family: "DM Mono", monospace;
+  font-family: var(--mono);
   font-size: 10.5px;
   padding: 3px 8px;
   border-radius: 4px;
@@ -5992,7 +6012,7 @@ html[data-theme="dark"] .timer-badge {
 .ledger-table {
   width: 100%;
   border-collapse: collapse;
-  font-family: "DM Mono", monospace;
+  font-family: var(--mono);
   font-size: 12px;
   min-width: 650px;
 }
@@ -6038,13 +6058,13 @@ html[data-theme="dark"] .timer-badge {
   border-radius: 5px;
   color: var(--gold);
   font-size: 11.5px;
-  font-family: "DM Mono", monospace;
+  font-family: var(--mono);
 }
 
 .code-faint {
   color: var(--muted);
   font-size: 11.5px;
-  font-family: "DM Mono", monospace;
+  font-family: var(--mono);
 }
 
 .cell-copy-btn {
@@ -6084,7 +6104,7 @@ html[data-theme="dark"] .timer-badge {
 }
 
 .mono-addr {
-  font-family: "DM Mono", monospace;
+  font-family: var(--mono);
   color: var(--muted);
   font-size: 11.5px;
 }
@@ -6201,7 +6221,7 @@ html[data-theme="dark"] .timer-badge {
   color: var(--amber);
   padding: 5px 12px;
   border-radius: 6px;
-  font-family: "DM Mono", monospace;
+  font-family: var(--mono);
   font-size: 11.5px;
   font-weight: 600;
   cursor: pointer;
@@ -6287,7 +6307,7 @@ html[data-theme="dark"] .timer-badge {
   border: 1px solid var(--line);
   border-radius: 8px;
   padding: 14px;
-  font-family: "DM Mono", monospace;
+  font-family: var(--mono);
   font-size: 11px;
   color: var(--amber);
   max-height: 350px;
@@ -6339,7 +6359,7 @@ html[data-theme="dark"] .timer-badge {
 
 /* x402 playground step label: plain text, no fill (the filled badge is .step-num in the flow list). */
 .sandbox-step-num {
-  font-family: "DM Mono", monospace;
+  font-family: var(--mono);
   font-size: 10px;
   color: var(--amber);
   font-weight: 700;
@@ -6387,7 +6407,7 @@ html[data-theme="dark"] .timer-badge {
   min-height: 220px;
   max-height: 320px;
   overflow-y: auto;
-  font-family: "DM Mono", monospace;
+  font-family: var(--mono);
   font-size: 11px;
   display: flex;
   flex-direction: column;
@@ -6408,7 +6428,7 @@ html[data-theme="dark"] .timer-badge {
   border: 1px solid var(--line);
   border-radius: 6px;
   padding: 12px;
-  font-family: "DM Mono", monospace;
+  font-family: var(--mono);
   font-size: 10.5px;
   color: var(--txt);
   max-height: 220px;
@@ -6418,7 +6438,7 @@ html[data-theme="dark"] .timer-badge {
 
 .badge-warning {
   display: inline-block;
-  font-family: "DM Mono", monospace;
+  font-family: var(--mono);
   font-size: 10px;
   padding: 2px 7px;
   border-radius: 3px;
@@ -6428,7 +6448,7 @@ html[data-theme="dark"] .timer-badge {
 
 .badge-success {
   display: inline-block;
-  font-family: "DM Mono", monospace;
+  font-family: var(--mono);
   font-size: 10px;
   padding: 2px 7px;
   border-radius: 3px;
@@ -7538,7 +7558,7 @@ html[data-theme="light"] .btn.primary,
 html[data-theme="light"] .step-num {
   color: #FFFFFF;
 }
-/* Checkout modal: big Fraunces amount, pill actions. */
+/* Checkout modal: big Epilogue amount, pill actions. */
 html[data-theme="light"] .checkout-modal .amount-number {
   font-family: var(--disp);
   font-weight: 600;
@@ -7553,3 +7573,7 @@ html[data-theme="light"] .checkout-modal .btn-pay-simulate {
 .route-strand-lightning { background: #B9531F; }
 .route-strand-tachi { background: #5B8A72; }
 .route-strand-onchain { background: #DCCAB4; }
+
+/* Epilogue hierarchy for lab surfaces. */
+h1, h2, h3 { letter-spacing: -0.025em; }
+.mono, table, [class*="amount"], [class*="balance"] { font-variant-numeric: tabular-nums lining-nums; font-feature-settings: "tnum" 1, "lnum" 1; }

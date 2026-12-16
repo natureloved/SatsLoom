@@ -10,7 +10,7 @@ export function WovenStrands() {
         <path d="M10 75 C 140 75, 200 75, 260 75 S 400 75, 510 75" stroke="#5B8A72" />
         <path d="M10 130 C 140 130, 200 75, 260 75 S 400 20, 510 20" stroke="#F7931A" />
       </g>
-      <g fontFamily="DM Mono, monospace" fontSize="10" fill="#7A6753">
+      <g fontFamily="Epilogue, sans-serif" fontSize="10" fill="#7A6753">
         <text x="10" y="12">CUSTOMER</text>
         <text x="225" y="68">LOOM</text>
         <text x="430" y="145">VAULT</text>
