@@ -68,16 +68,23 @@ hand-off, and payment-link pages stay account-free.
 - Rate limiting is in memory, keyed on the resolved client chain
   (`apps/api/src/client-ip.ts`): 10 auth attempts per 15 minutes per
   candidate IP + connecting IP + email, plus per-IP-only ceilings
-  (30 per candidate IP, 60 per connecting IP) so rotating emails
-  cannot bypass them. On the Vercel-rewrite → Render path the
-  candidate is the browser IP Vercel wrote into X-Forwarded-For and
-  the connecting IP is Render's unforgeable CF-Connecting-IP (the
-  Vercel egress); direct to Render the connecting IP is the real
-  caller, so spoofed XFF cannot burn a victim's bucket or rotate
-  past the connecting ceiling. Residual risk: a direct caller can
-  rotate candidate IPs up to the connecting ceiling, and users
-  sharing a Vercel egress IP share that ceiling; closing that needs
-  a shared-secret header injected by the rewrite (infra change).
+  (30 per candidate+connecting pair, 60 per connecting IP) so
+  rotating emails cannot bypass them. The candidate ceiling keys on
+  the pair, never the candidate alone, because the candidate is
+  forgeable direct to Render. Buckets are peeked before bumping, so
+  an attempt already over the email/candidate budget does not burn
+  the shared connecting ceiling for other users on the same egress.
+  On the Vercel-rewrite → Render path the candidate is the browser IP
+  Vercel wrote into X-Forwarded-For and the connecting IP is Render's
+  unforgeable CF-Connecting-IP (the Vercel egress); direct to Render
+  the connecting IP is the real caller, so spoofed XFF cannot burn a
+  victim's bucket or rotate past the connecting ceiling. Residual
+  risk: a direct caller can rotate candidate IPs up to the
+  connecting ceiling, Vercel egress rotation multiplies the
+  candidate-pair bound (each egress is a new pair), and users
+  sharing a Vercel egress IP share the connecting ceiling; closing
+  that needs a shared-secret header injected by the rewrite (infra
+  change).
 
 ## Rollback
 

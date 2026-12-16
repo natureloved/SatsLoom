@@ -31,14 +31,19 @@ import { isIP } from "node:net";
  * Rate-limit buckets key on the pair, so a direct caller spoofing a
  * victim's candidate IP lands in a different bucket than the victim
  * arriving through Vercel (different connectingIp) and cannot burn the
- * victim's budget. Per-IP ceilings on each address separately bound
- * mass registration: rotating the candidate direct-to-Render still
- * hits the connectingIp ceiling, and rotating Vercel egress still
- * hits the candidateIp ceiling. Residual risk, stated plainly: a
+ * victim's budget — including the candidate ceiling, which keys on
+ * the candidate+connecting pair, never the forgeable candidate alone.
+ * The connectingIp ceiling bounds mass registration: rotating the
+ * candidate direct-to-Render still hits it. Buckets are peeked
+ * before bumping, so attempts already over the email/candidate
+ * budget do not keep burning the shared connecting ceiling for other
+ * users on the same Vercel egress. Residual risk, stated plainly: a
  * direct caller can rotate candidate IPs up to the connectingIp
- * ceiling, and users sharing one Vercel egress IP share that ceiling;
- * a shared secret header injected by the Vercel rewrite would be
- * needed to do better, and that is an infra change.
+ * ceiling; Vercel egress rotation multiplies the candidate-pair
+ * bound (each egress forms a new pair); and users sharing one Vercel
+ * egress IP share the connecting ceiling. A shared secret header
+ * injected by the Vercel rewrite would be needed to do better, and
+ * that is an infra change.
  */
 
 export type ClientIpIdentity = {

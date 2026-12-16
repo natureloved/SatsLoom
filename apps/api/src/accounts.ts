@@ -26,15 +26,20 @@ const SESSION_TTL_MS = 30 * 24 * 60 * 60_000;
 /** Auth attempts allowed per client identity + email inside the window, then 429. */
 export const AUTH_RATE_LIMIT = 10;
 /**
- * Per-IP-only auth ceiling inside the same window, applied to the
- * candidate client IP and to the connecting IP separately (see
- * client-ip.ts). Rotating emails cannot bypass it, so mass
- * registration and credential stuffing from one address stop here
- * even when every attempt names a different account. The connecting
+ * Per-IP-only auth ceilings inside the same window (see client-ip.ts):
+ * one keyed on the candidate+connecting pair, one on the connecting
+ * IP alone. Rotating emails cannot bypass them, so mass registration
+ * and credential stuffing from one address stop here even when every
+ * attempt names a different account. The candidate ceiling keys on
+ * the pair, never the candidate alone, because the candidate is
+ * forgeable direct to Render: keyed alone, spoofed attempts naming a
+ * victim's IP would burn the victim's ceiling. The connecting
  * ceiling is higher because on the Vercel-rewrite path that address
- * is a shared Vercel egress IP; the candidate ceiling is the tighter
- * bound on the real client there, and the connecting ceiling is the
- * bound a direct-to-Render caller cannot rotate away.
+ * is a shared Vercel egress IP; the candidate-pair ceiling is the
+ * tighter bound on the real client there (Vercel egress rotation
+ * multiplies it, since each egress forms a new pair), and the
+ * connecting ceiling is the bound a direct-to-Render caller cannot
+ * rotate away.
  */
 export const AUTH_IP_RATE_LIMIT = 30;
 export const AUTH_CONNECTING_IP_RATE_LIMIT = 60;
@@ -405,6 +410,13 @@ function bumpAuthBucket(key: string, now: number): number {
   return bucket.count;
 }
 
+/** Current count without recording an attempt; expired windows read 0. */
+function peekAuthBucket(key: string, now: number): number {
+  const bucket = authAttempts.get(key);
+  if (!bucket || now - bucket.startedAt >= AUTH_RATE_WINDOW_MS) return 0;
+  return bucket.count;
+}
+
 /**
  * Auth attempt budgets for register/login/change-password. Returns
  * true when the attempt is over any budget (caller answers 429).
@@ -415,28 +427,45 @@ function bumpAuthBucket(key: string, now: number): number {
  * (client-ip.ts): two clients behind different proxy chains get
  * independent buckets, and a direct-to-Render caller spoofing a
  * victim's candidate IP cannot burn the victim's budget because the
- * connecting IP differs. The per-IP-only ceilings key on each address
- * alone, so rotating emails does not bypass them.
+ * connecting IP differs. The candidate ceiling keys on the
+ * candidate+connecting pair for the same reason — the candidate
+ * alone is forgeable direct to Render, so keying on it alone would
+ * let spoofed attempts lock the named victim out via Vercel. The
+ * connecting ceiling keys on the connecting IP alone, so rotating
+ * emails or candidate IPs does not bypass it. Vercel egress rotation
+ * multiplies the candidate-pair bound (each egress is a new pair);
+ * the connecting ceiling still bounds direct-to-Render rotation.
+ *
+ * Buckets are peeked before any is bumped: an attempt already over
+ * the email or candidate budget records nothing, so it cannot keep
+ * bumping the shared connecting bucket and burn the connecting
+ * ceiling for every other user on the same Vercel egress.
  */
 export function authRateLimited(
   identity: { candidateIp: string; connectingIp: string },
   emailKey: string,
   now = Date.now(),
 ): boolean {
-  const emailCount = bumpAuthBucket(
-    `email:${identity.connectingIp}|${identity.candidateIp}:${emailKey.toLowerCase()}`,
-    now,
-  );
-  const candidateCount = bumpAuthBucket(`ip:${identity.candidateIp}`, now);
-  const connectingCount = bumpAuthBucket(`connecting:${identity.connectingIp}`, now);
+  const emailBucket =
+    `email:${identity.connectingIp}|${identity.candidateIp}:${emailKey.toLowerCase()}`;
+  const candidateBucket = `ip:${identity.connectingIp}|${identity.candidateIp}`;
+  const connectingBucket = `connecting:${identity.connectingIp}`;
   if (authAttempts.size > 5_000) {
     for (const [bucketKey, value] of authAttempts) {
       if (now - value.startedAt >= AUTH_RATE_WINDOW_MS) authAttempts.delete(bucketKey);
     }
   }
-  return emailCount > AUTH_RATE_LIMIT ||
-    candidateCount > AUTH_IP_RATE_LIMIT ||
-    connectingCount > AUTH_CONNECTING_IP_RATE_LIMIT;
+  if (
+    peekAuthBucket(emailBucket, now) >= AUTH_RATE_LIMIT ||
+    peekAuthBucket(candidateBucket, now) >= AUTH_IP_RATE_LIMIT ||
+    peekAuthBucket(connectingBucket, now) >= AUTH_CONNECTING_IP_RATE_LIMIT
+  ) {
+    return true;
+  }
+  bumpAuthBucket(emailBucket, now);
+  bumpAuthBucket(candidateBucket, now);
+  bumpAuthBucket(connectingBucket, now);
+  return false;
 }
 
 loadAccounts();

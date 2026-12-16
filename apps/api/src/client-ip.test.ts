@@ -125,6 +125,40 @@ describe("auth rate limit buckets", () => {
     expect(authRateLimited(identity, "rotating-next@example.com")).toBe(true);
   });
 
+  it("does not let spoofed attempts naming the victim IP burn the victim candidate ceiling", () => {
+    resetAccounts();
+    const spoofing = directToRender([VICTIM]);
+    const victim = viaVercel(VICTIM);
+    // Past the candidate ceiling, rotating emails so only the
+    // candidate-pair ceiling can bite. The spoofed pair is
+    // (attacker connecting, victim candidate); the victim arriving
+    // via Vercel is (egress connecting, victim candidate).
+    for (let attempt = 0; attempt < AUTH_IP_RATE_LIMIT; attempt += 1) {
+      expect(authRateLimited(spoofing, `spoof-${attempt}@example.com`)).toBe(false);
+    }
+    for (let attempt = 0; attempt < 11; attempt += 1) {
+      expect(authRateLimited(spoofing, `spoof-over-${attempt}@example.com`)).toBe(true);
+    }
+    expect(authRateLimited(victim, "victim@example.com")).toBe(false);
+  });
+
+  it("does not let one candidate burn the shared connecting ceiling past its own cap", () => {
+    resetAccounts();
+    const attacker = viaVercel(ATTACKER);
+    const bystander = viaVercel(VICTIM);
+    // 61 attempts from one candidate on the shared Vercel egress,
+    // rotating emails. Only the first 30 are under the candidate
+    // budget; the rest must not bump the connecting bucket.
+    for (let attempt = 0; attempt < AUTH_IP_RATE_LIMIT; attempt += 1) {
+      expect(authRateLimited(attacker, `burn-${attempt}@example.com`)).toBe(false);
+    }
+    for (let attempt = 0; attempt < 31; attempt += 1) {
+      expect(authRateLimited(attacker, `burn-over-${attempt}@example.com`)).toBe(true);
+    }
+    // A second candidate sharing the egress is not rate-limited.
+    expect(authRateLimited(bystander, "bystander@example.com")).toBe(false);
+  });
+
   it("bounds candidate-IP rotation direct to Render by the connecting ceiling", () => {
     resetAccounts();
     for (let attempt = 0; attempt < AUTH_CONNECTING_IP_RATE_LIMIT; attempt += 1) {
