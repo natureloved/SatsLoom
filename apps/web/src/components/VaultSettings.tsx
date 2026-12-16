@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { apiFetch, operatorHeaders, operatorToken } from "../lib/api";
+import { apiFetch, authHeaders, operatorToken, sessionToken } from "../lib/api";
 import { friendlyActionError } from "../lib/action-error";
 import { rememberSessionMnemonic, saveLocalKey } from "../lib/merchant-key-store";
 import { xOnlyKeyProblem } from "../lib/xonly-key";
@@ -114,7 +114,7 @@ export function VaultSettings({
     try {
       await apiFetch("/api/tachi/merchant-vault/connect", {
         method: "POST",
-        headers: operatorHeaders(),
+        headers: authHeaders(),
         body: JSON.stringify({ xOnlyKey }),
         timeoutMs: VAULT_ACTION_TIMEOUT_MS,
       });
@@ -194,7 +194,7 @@ export function VaultSettings({
     setNotice("");
     apiFetch("/api/tachi/merchant-vault", {
       method: "POST",
-      headers: operatorHeaders(),
+      headers: authHeaders(),
       body: "{}",
       timeoutMs: VAULT_ACTION_TIMEOUT_MS,
     })
@@ -250,8 +250,8 @@ export function VaultSettings({
           {showOwnKey ? "Hide key options" : demoActive ? "Connect your own key instead (optional)" : "Connect a different key (optional)"}
         </button>
       )}
-      {!hideTokenHint && !operatorToken() && (
-        <p className="mc-muted">On the live store, saving a key needs the operator token: paste it in the Operator token field and tap Save first.</p>
+      {!hideTokenHint && !operatorToken() && !sessionToken() && (
+        <p className="mc-muted">On the live store, saving a key needs your merchant sign-in (or the operator token for the legacy demo store).</p>
       )}
 
       {showKey && !words && (ownKeyFormOpen || single) && (

@@ -1,4 +1,5 @@
 import React, { useEffect, useRef } from "react";
+import { useAuth } from "../lib/auth";
 import { Logo } from "./Logo";
 import { ThemeToggle, useTheme } from "./ThemeProvider";
 
@@ -173,6 +174,7 @@ function useThreadSettlesMotion() {
 
 export function Landing() {
   const { theme, toggle } = useTheme();
+  const auth = useAuth();
   const motion = useThreadSettlesMotion();
   return (
     <div className="loom landing">
@@ -192,6 +194,9 @@ export function Landing() {
           <span className="lp-dot" aria-hidden="true" />
           Signet · no mainnet funds
         </span>
+        {auth.status === "signed-in"
+          ? <a className="lp-nav-signin" href="#dashboard">{auth.store.name}</a>
+          : <a className="lp-nav-signin" href="#signin">Sign in</a>}
         <a className="lp-nav-demo" href="#start">
           <span className="lp-cta-full">Start as merchant</span>
           <span className="lp-cta-short">Start</span>

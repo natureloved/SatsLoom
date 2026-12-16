@@ -3134,3 +3134,13 @@ html[data-theme="dark"] .entry-card.is-chosen .entry-card-state { color: var(--i
 .mc-panel-head .mc-links { gap: 8px; }
 .mc-panel-head .mc-links .mc-primary,
 .mc-panel-head .mc-links .mc-secondary { white-space: nowrap; }
+
+/* Merchant accounts (16 Dec 2026) */
+.auth-main { max-width: 560px; }
+.auth-panel .mc-form { display: grid; gap: 14px; }
+.auth-gate { display: grid; gap: 12px; }
+.auth-gate .mc-actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.auth-gate a.mc-primary, .auth-gate a.mc-secondary { text-decoration: none; display: inline-flex; align-items: center; }
+.mc-account-chip { display: inline-flex; align-items: center; gap: 8px; font-size: 0.85rem; color: var(--ink-soft, inherit); max-width: 46vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lp-nav-signin { color: var(--ink); text-decoration: none; font-weight: 600; white-space: nowrap; }
+@media (max-width: 640px) { .lp-nav-signin { display: none; } .mc-account-chip { max-width: 34vw; } }

@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from "react";
-import { apiFetch, isHeaderSafeCredential, operatorToken, setOperatorToken } from "../lib/api";
+import { apiFetch, authHeaders, isHeaderSafeCredential, operatorToken, setOperatorToken } from "../lib/api";
+import { isDemoApi, useAuth } from "../lib/auth";
+import { SignInGate } from "./AuthScreens";
 import { friendlyActionError } from "../lib/action-error";
 import { Logo } from "./Logo";
 import { ThemeToggle, useTheme } from "./ThemeProvider";
@@ -46,6 +48,12 @@ const CHOICES: Array<{
  */
 export function MerchantEntry() {
   const { theme, toggle } = useTheme();
+  const auth = useAuth();
+  const [demo, setDemo] = useState<boolean | null>(null);
+  const [operatorTick, setOperatorTick] = useState(0);
+  useEffect(() => { void isDemoApi().then(setDemo); }, []);
+  const hasAccess = auth.status === "signed-in" || Boolean(operatorToken()) || demo === true;
+  const gateChecking = auth.status === "checking" || (auth.status === "signed-out" && !operatorToken() && demo === null);
   const [choice, setChoice] = useState<VaultSection>("key");
   const [vault, setVault] = useState<Vault>(null);
   const [vaultKnown, setVaultKnown] = useState(false);
@@ -56,7 +64,7 @@ export function MerchantEntry() {
 
   const loadVault = async () => {
     try {
-      setVault((await apiFetch("/api/tachi/merchant-vault")).data);
+      setVault((await apiFetch("/api/tachi/merchant-vault", { headers: authHeaders() })).data);
     } catch {
       setVault(null);
     } finally {
@@ -65,8 +73,9 @@ export function MerchantEntry() {
   };
 
   useEffect(() => {
-    void loadVault();
-  }, []);
+    if (hasAccess) void loadVault();
+    else setVaultKnown(true);
+  }, [hasAccess, operatorTick, auth.status]);
 
   const connected = Boolean(vault?.custody);
 
@@ -96,7 +105,7 @@ export function MerchantEntry() {
             <span className="lp-dot" aria-hidden="true" />
             Merchant entry
           </span>
-          <h1>Where should settled sats land?</h1>
+          <h1>{auth.status === "signed-in" ? `${auth.store.name}: where should settled sats land?` : "Where should settled sats land?"}</h1>
           <p>
             Pick how your store receives. Customers never need an account — they just open your
             checkout link and pay. This choice is only about your receiving key.
@@ -116,6 +125,13 @@ export function MerchantEntry() {
           </section>
         )}
 
+        {gateChecking && <p className="mc-muted" role="status">Checking your session…</p>}
+        {!gateChecking && !hasAccess && (
+          <>
+            <p className="mc-muted">First, your store account — then pick the receiving key below.</p>
+            <SignInGate onOperatorSaved={() => setOperatorTick((n) => n + 1)} />
+          </>
+        )}
         <div className="entry-grid" role="radiogroup" aria-label="Receiving key choice">
           {CHOICES.map((item) => (
             <button
@@ -143,7 +159,9 @@ export function MerchantEntry() {
           ))}
         </div>
 
+        {hasAccess && (
         <section className="entry-panel" aria-label={CHOICES.find((item) => item.id === choice)?.title}>
+          {auth.status !== "signed-in" && (
           <div className="mc-field-group entry-token">
             <label>Operator token
               <input
@@ -184,6 +202,7 @@ export function MerchantEntry() {
               Save token
             </button>
           </div>
+          )}
 
           {error && <p className="mc-error" role="alert">{error}</p>}
           <VaultSettings
@@ -204,6 +223,7 @@ export function MerchantEntry() {
             </p>
           )}
         </section>
+        )}
       </main>
       <footer className="lp-footer">
         <span>SatsLoom · Live settlement on Tachi signet · customers pay without an account</span>

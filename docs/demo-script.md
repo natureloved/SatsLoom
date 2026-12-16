@@ -8,7 +8,7 @@ Set `SATSLOOM_STORE_NAME="Acme Coffee"` before starting the API.
 
 1. `npm ci`, then `npm run dev`.
 2. Open `http://localhost:5174`. The landing headline is "Sats, woven live." with **Start as merchant** and **See point of sale**.
-3. The console is Dashboard, Invoices, Payment links, Payouts, Settings, and API keys. On the live site, paste the operator token in Settings so console reads work; customers are never asked for it.
+3. Register the store first: **Start as merchant** → **Create your store** (store name, email, password) → receiving-key choice. The console is Dashboard, Invoices, Payment links, Payouts, Settings, and API keys, scoped to your store; customers are never asked for an account. (The operator token now only opens the pre-accounts legacy demo store.)
 4. Merchant receiving key: **Start as merchant** offers a Tachi vault key (recommended) or the demo vault. Xverse is the customer's checkout wallet only — there is no merchant wallet connect.
 
 ## 1. Merchant creates Order #1042 (45 seconds)

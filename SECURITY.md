@@ -78,3 +78,24 @@ carries a checkout token or hash. Buyer email is stored for merchant
 records and that export only — no mail provider is configured and no
 receipt is emailed; the checkout page is the receipt, and the UI says
 so at both ends.
+
+## Merchant accounts (16 Dec 2026)
+
+Email + password accounts, one store per merchant. Passwords are
+scrypt-hashed with per-user salt and constant-time compare; session
+tokens are 32-byte random, stored only as sha256, 30-day expiry,
+revoked on sign-out and password change. Auth endpoints are rate
+limited (10 per 15 minutes per IP+email) and errors are
+enumeration-safe. Every merchant resource is store-scoped; cross-store
+access answers 404. The operator token is admin of the pre-accounts
+legacy demo store only and cannot read merchant stores. Invoice
+creation requires a session or store key in production; customer
+checkout stays account-free with its per-invoice checkout token.
+
+The web app holds the session bearer in localStorage so a merchant
+stays signed in on their phone. That is XSS-exposed, like the
+browser-held merchant key copies already noted; an httpOnly cookie
+would need a new API cookie + CSRF contract (the backend contract is
+bearer-only) and is the right upgrade before mainnet. The operator
+token stays tab-scoped in sessionStorage. No email verification or
+password reset exists yet — the register screen says so.

@@ -6,6 +6,8 @@ export function apiBase(): string {
 
 export type ApiEnvelope<T = any> = {
   data: T;
+  mode?: string;
+  demo?: boolean;
   simulation?: boolean;
   error?: string;
   idempotent?: boolean;
@@ -142,4 +144,44 @@ export function setOperatorToken(token: string) {
 export function operatorHeaders(): Record<string, string> {
   const token = operatorToken().trim();
   return token && isHeaderSafeCredential(token) ? { authorization: `Bearer ${token}` } : {};
+}
+
+const SESSION_KEY = "satsloom-session-token";
+
+/**
+ * Merchant session bearer (30-day, hashed at rest server-side). Stored in
+ * localStorage so a merchant stays signed in on their phone; the operator
+ * token stays tab-scoped sessionStorage because it is the admin credential
+ * for the legacy store. An httpOnly cookie would need a new API cookie +
+ * CSRF contract; the backend contract is bearer-only, and checkout tokens
+ * already ride Authorization headers the same way. See SECURITY.md.
+ */
+export function sessionToken(): string {
+  try {
+    return localStorage.getItem(SESSION_KEY) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+export function setSessionToken(token: string) {
+  const trimmed = token.trim();
+  try {
+    if (trimmed && isHeaderSafeCredential(trimmed)) localStorage.setItem(SESSION_KEY, trimmed);
+    else localStorage.removeItem(SESSION_KEY);
+  } catch {
+    // localStorage can be blocked; the session then lasts only in memory of callers.
+  }
+  window.dispatchEvent(new Event("satsloom-auth-changed"));
+}
+
+export function sessionHeaders(): Record<string, string> {
+  const token = sessionToken().trim();
+  return token && isHeaderSafeCredential(token) ? { authorization: `Bearer ${token}` } : {};
+}
+
+/** Merchant-console credential: signed-in session first, operator admin fallback. */
+export function authHeaders(): Record<string, string> {
+  const session = sessionHeaders();
+  return session.authorization ? session : operatorHeaders();
 }

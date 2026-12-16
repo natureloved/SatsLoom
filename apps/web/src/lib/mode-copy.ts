@@ -21,4 +21,4 @@ export const TEST_PAYMENT_NOTE =
   "Test payment — practice only. Nothing settles on Tachi signet.";
 
 export const TEST_MODE_SETTING_HELP =
-  "On: new invoices are practice and nothing settles. Off: payments settle live on Tachi signet with test coins. The store name is set on the API.";
+  "On: new invoices are practice and nothing settles. Off: payments settle live on Tachi signet with test coins.";

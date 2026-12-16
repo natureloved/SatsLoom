@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { apiFetch, operatorHeaders } from "../lib/api";
+import { apiFetch, authHeaders } from "../lib/api";
 import { hasLocalKey, loadLocalKey, sessionMnemonicFor } from "../lib/merchant-key-store";
 import type { PreparedTransfer } from "../lib/merchant-signer";
 import { formatFiat, formatSats } from "../lib/payment-label";
@@ -95,7 +95,7 @@ export function PaymentLinksScreen({ currency }: { currency: Currency }) {
   const [busy, setBusy] = useState(false);
 
   const load = async () => {
-    setLinks((await apiFetch<{ links: LinkRow[] }>("/api/payment-links", { headers: operatorHeaders() })).data.links ?? []);
+    setLinks((await apiFetch<{ links: LinkRow[] }>("/api/payment-links", { headers: authHeaders() })).data.links ?? []);
   };
 
   useEffect(() => {
@@ -109,7 +109,7 @@ export function PaymentLinksScreen({ currency }: { currency: Currency }) {
     try {
       await apiFetch("/api/payment-links", {
         method: "POST",
-        headers: operatorHeaders(),
+        headers: authHeaders(),
         body: JSON.stringify({ title, kind, currency, amount: kind === "fixed" ? amount : undefined, note: note || undefined }),
       });
       setTitle("");
@@ -153,7 +153,7 @@ export function PaymentLinksScreen({ currency }: { currency: Currency }) {
                   <span className="mc-links">
                     <button type="button" className="mc-text" onClick={() => navigator.clipboard.writeText(share(link.id))}>Copy link</button>
                     <button type="button" className="mc-text mc-text-danger" onClick={() => {
-                      apiFetch(`/api/payment-links/${link.id}/disable`, { method: "POST", headers: operatorHeaders(), body: "{}" })
+                      apiFetch(`/api/payment-links/${link.id}/disable`, { method: "POST", headers: authHeaders(), body: "{}" })
                         .then(() => load())
                         .catch((cause) => setError(cause instanceof Error ? cause.message : String(cause)));
                     }}>Stop</button>
@@ -182,7 +182,7 @@ export function PayoutsScreen() {
   const [passphrase, setPassphrase] = useState("");
 
   const load = async () => {
-    const headers = operatorHeaders();
+    const headers = authHeaders();
     const [balanceBody, history, vaultBody] = await Promise.all([
       apiFetch<Balance>("/api/merchant/balance", { headers }),
       apiFetch<PayoutRow[]>("/api/merchant/payouts", { headers }),
@@ -206,7 +206,7 @@ export function PayoutsScreen() {
     try {
       const body = await apiFetch<PayoutRow>("/api/merchant/payouts", {
         method: "POST",
-        headers: operatorHeaders(),
+        headers: authHeaders(),
         body: JSON.stringify({ amountSats: amount.trim(), destination: destination.trim() }),
       });
       if (body.data.status === "awaiting-signature" && body.data.prepared) {
@@ -221,7 +221,7 @@ export function PayoutsScreen() {
         const signedTxHex = await signPreparedTransfer(mnemonic, body.data.prepared);
         const sent = await apiFetch<PayoutRow>(`/api/merchant/payouts/${body.data.id}/submit`, {
           method: "POST",
-          headers: operatorHeaders(),
+          headers: authHeaders(),
           body: JSON.stringify({ signedTxHex }),
         });
         setNotice(sent.data.status === "sent" ? "Sent." : sent.data.note);
@@ -315,7 +315,7 @@ export function DeveloperScreen() {
   const [busy, setBusy] = useState(false);
 
   const load = async () => {
-    const headers = operatorHeaders();
+    const headers = authHeaders();
     const [keyBody, hookBody, settings] = await Promise.all([
       apiFetch<{ keys: ApiKey[] }>("/api/keys", { headers }),
       apiFetch<Delivery[]>("/api/webhooks", { headers }),
@@ -341,7 +341,7 @@ export function DeveloperScreen() {
     try {
       const body = await apiFetch<ApiKey & { secret: string }>("/api/keys", {
         method: "POST",
-        headers: operatorHeaders(),
+        headers: authHeaders(),
         body: JSON.stringify({ label, scopes }),
       });
       setSecret(body.data.secret);
@@ -390,7 +390,7 @@ export function DeveloperScreen() {
               <span>{key.prefix}… · {key.sandbox ? "Test" : "Live"}{key.revokedAt ? " · Revoked" : ""}</span>
               {!key.revokedAt && (
                 <button type="button" className="mc-text mc-text-danger" onClick={() => {
-                  apiFetch(`/api/keys/${key.id}/revoke`, { method: "POST", headers: operatorHeaders(), body: "{}" })
+                  apiFetch(`/api/keys/${key.id}/revoke`, { method: "POST", headers: authHeaders(), body: "{}" })
                     .then(() => load())
                     .catch((cause) => setError(cause instanceof Error ? cause.message : String(cause)));
                 }}>Revoke</button>
@@ -407,7 +407,7 @@ export function DeveloperScreen() {
           setError("");
           apiFetch("/api/store/settings", {
             method: "POST",
-            headers: operatorHeaders(),
+            headers: authHeaders(),
             body: JSON.stringify({ webhookUrl: webhookUrl.trim() }),
           }).then(() => load()).catch((cause) => setError(cause instanceof Error ? cause.message : String(cause))).finally(() => setBusy(false));
         }}>
@@ -422,7 +422,7 @@ export function DeveloperScreen() {
                 <strong>{row.event}</strong>
                 <span><span className={typeof row.status === "number" && row.status >= 200 && row.status < 300 ? "mc-delivery-ok" : "mc-delivery-bad"}>{String(row.status)}</span> · {new Date(row.timestamp).toLocaleString()}</span>
                 <button type="button" className="mc-text" onClick={() => {
-                  apiFetch(`/api/webhooks/${row.id}/redeliver`, { method: "POST", headers: operatorHeaders(), body: "{}" })
+                  apiFetch(`/api/webhooks/${row.id}/redeliver`, { method: "POST", headers: authHeaders(), body: "{}" })
                     .then(() => load())
                     .catch((cause) => setError(cause instanceof Error ? cause.message : String(cause)));
                 }}>Send again</button>

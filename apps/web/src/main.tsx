@@ -3,6 +3,7 @@ import React, { useEffect, useState } from "react";
 
 if (!globalThis.Buffer) globalThis.Buffer = Buffer;
 import { createRoot } from "react-dom/client";
+import { RegisterScreen, SignInScreen } from "./components/AuthScreens";
 import { DeveloperLab } from "./components/DeveloperLab";
 import { Landing } from "./components/Landing";
 import { MerchantCheckout } from "./components/MerchantCheckout";
@@ -27,6 +28,8 @@ export function App() {
   if (view === "paylink") return <PayLinkPage />;
   if (view === "pos") return <PointOfSale />;
   if (view === "lab") return <DeveloperLab />;
+  if (view === "signin") return <SignInScreen />;
+  if (view === "register") return <RegisterScreen />;
   if (view === "entry") return <MerchantEntry />;
   if (view === "console") return <MerchantConsole section={consoleSection(hash)} />;
   return <Landing />;

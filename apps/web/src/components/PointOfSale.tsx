@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { apiFetch, operatorHeaders } from "../lib/api";
+import { apiFetch, authHeaders } from "../lib/api";
 import { formatFiat, formatSats } from "../lib/payment-label";
 import { LIVE_MODE_BANNER, TEST_MODE_BANNER } from "../lib/mode-copy";
 import { Logo } from "./Logo";
@@ -44,7 +44,7 @@ export function PointOfSale() {
       try {
         const headers: Record<string, string> = checkoutToken
           ? { authorization: `Checkout ${checkoutToken}` }
-          : operatorHeaders();
+          : authHeaders();
         const body = await apiFetch<{ merchantStatus?: PosInvoiceStatus }>(
           `/api/invoices/${invoiceId}`,
           { headers, timeoutMs: 15_000 },
@@ -89,7 +89,7 @@ export function PointOfSale() {
     try {
       const body = await apiFetch<{ id?: string; checkoutToken?: string; merchantStatus?: PosInvoiceStatus; checkoutUrl?: string; amountSats: string; pricing?: { currency: string; amount: string } }>("/api/invoices", {
         method: "POST",
-        headers: { ...operatorHeaders(), "idempotency-key": `pos-${crypto.randomUUID()}` },
+        headers: { ...authHeaders(), "idempotency-key": `pos-${crypto.randomUUID()}` },
         body: JSON.stringify(fiat
           ? { currency: settings.currency, amount, memo: note.trim() || "Point of sale" }
           : { amountSats: amount, memo: note.trim() || "Point of sale" }),
@@ -183,7 +183,7 @@ export function PointOfSale() {
           <>
             <p className="pos-amount" aria-live="polite">{display}</p>
             {showNote && <input className="pos-note" value={note} onChange={(event) => setNote(event.target.value)} placeholder="Note" aria-label="Note" />}
-            {error && <p className="mc-error" role="alert">{error}</p>}
+            {error && <p className="mc-error" role="alert">{error}{/sign in/i.test(error) && <> <a href="#signin">Sign in</a> or <a href="#register">create your store</a>.</>}</p>}
             <div className="pos-keys" role="group" aria-label="Amount">
               {KEYS.map((key) => (
                 <button key={key} type="button" onClick={() => push(key)} aria-label={key === "00" ? "Double zero" : key}>{key}</button>

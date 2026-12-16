@@ -1,11 +1,13 @@
 import React, { useEffect, useRef, useState } from "react";
-import { apiBase, apiFetch, isHeaderSafeCredential, operatorHeaders, operatorToken, setOperatorToken } from "../lib/api";
+import { apiBase, apiFetch, isHeaderSafeCredential, authHeaders, operatorToken, setOperatorToken } from "../lib/api";
 import { formatFiat, formatSats, paymentLabel } from "../lib/payment-label";
 import { friendlyActionError } from "../lib/action-error";
 import { dashboardVaultCopy } from "../lib/custody-copy";
 import { LIVE_MODE_BANNER, TEST_MODE_BANNER, TEST_MODE_SETTING_HELP } from "../lib/mode-copy";
 import { payInstantPoolView, type PayInstantPool } from "../lib/pay-instant-pool";
 import type { ConsoleSection } from "../lib/routes";
+import { isDemoApi, signOut, useAuth } from "../lib/auth";
+import { AccountSettings, SignInGate } from "./AuthScreens";
 import { Logo } from "./Logo";
 import { QrCard } from "./QrCard";
 import { EmptyNote, WeaveMeter } from "./motifs";
@@ -99,6 +101,12 @@ function when(iso?: string): string {
 
 export function MerchantConsole({ section }: { section: ConsoleSection }) {
   const { theme, toggle } = useTheme();
+  const auth = useAuth();
+  const [demo, setDemo] = useState<boolean | null>(null);
+  const [operatorTick, setOperatorTick] = useState(0);
+  useEffect(() => { void isDemoApi().then(setDemo); }, []);
+  const hasAccess = auth.status === "signed-in" || Boolean(operatorToken()) || demo === true;
+  const gateChecking = auth.status === "checking" || (auth.status === "signed-out" && !operatorToken() && demo === null);
   const [overview, setOverview] = useState<Overview | null>(null);
   const [invoices, setInvoices] = useState<InvoiceRow[]>([]);
   const [vault, setVault] = useState<{ vaultAddress?: string | null; keyAddress?: string; xOnlyKey?: string; custody?: string; custodyLabel?: string; spendableSats?: string | null } | null>(null);
@@ -125,7 +133,7 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
   const [fresh, setFresh] = useState<string[]>([]);
 
   const load = async (search = query, filter = status) => {
-    const headers = operatorHeaders();
+    const headers = authHeaders();
     const apiStatus = filter === "waiting" ? "" : filter;
     const [overviewBody, listBody] = await Promise.all([
       apiFetch<Overview>("/api/overview", { headers }),
@@ -135,7 +143,7 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
     const rows = listBody.data.invoices ?? [];
     setInvoices(filter === "waiting" ? rows.filter((row) => row.merchantStatus === "New" || row.merchantStatus === "Processing") : rows);
     try {
-      setVault((await apiFetch("/api/tachi/merchant-vault")).data);
+      setVault((await apiFetch("/api/tachi/merchant-vault", { headers })).data);
     } catch {
       setVault(null);
     }
@@ -166,18 +174,19 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
   }, [invoices]);
 
   useEffect(() => {
+    if (!hasAccess) return;
     const search = section === "invoices" ? query : "";
     const filter = section === "invoices" ? status : "";
     const handle = window.setTimeout(() => {
       load(search, filter).catch((cause) => setError(cause instanceof Error ? cause.message : String(cause)));
     }, 150);
     return () => window.clearTimeout(handle);
-  }, [section, status, query]);
+  }, [section, status, query, hasAccess, operatorTick, auth.status]);
 
   const openDetail = async (id: string) => {
     setError("");
     try {
-      setDetail((await apiFetch<InvoiceRow>(`/api/invoices/${id}`, { headers: operatorHeaders() })).data);
+      setDetail((await apiFetch<InvoiceRow>(`/api/invoices/${id}`, { headers: authHeaders() })).data);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     }
@@ -190,7 +199,7 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
     try {
       const body = await apiFetch<InvoiceRow>("/api/invoices", {
         method: "POST",
-        headers: { ...operatorHeaders(), "idempotency-key": `invoice:${crypto.randomUUID()}` },
+        headers: { ...authHeaders(), "idempotency-key": `invoice:${crypto.randomUUID()}` },
         body: JSON.stringify({
           ...(settings.currency === "sats" || !settings.currency
             ? { amountSats: amount.trim() }
@@ -225,7 +234,7 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
       if (query.trim()) params.set("q", query.trim());
       const suffix = params.toString() ? `?${params.toString()}` : "";
       const response = await fetch(`${apiBase()}/api/invoices/export.csv${suffix}`, {
-        headers: operatorHeaders(),
+        headers: authHeaders(),
       });
       if (!response.ok) {
         let message = `Export failed (${response.status})`;
@@ -259,7 +268,7 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
     try {
       await apiFetch(`/api/invoices/${detail.id}/refund`, {
         method: "POST",
-        headers: operatorHeaders(),
+        headers: authHeaders(),
         body: JSON.stringify({ reason: "Merchant refund" }),
       });
       setNotice("Refunded.");
@@ -278,7 +287,7 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
     try {
       const saved = await apiFetch<StoreSettings>("/api/store/settings", {
         method: "POST",
-        headers: operatorHeaders(),
+        headers: authHeaders(),
         body: JSON.stringify({ currency: next.currency, sandbox: next.sandbox }),
       });
       setSettings(saved.data);
@@ -289,7 +298,7 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
     }
   };
 
-  const store = overview?.storeName || invoices[0]?.storeName || "SatsLoom";
+  const store = (auth.status === "signed-in" ? auth.store.name : undefined) || overview?.storeName || invoices[0]?.storeName || "SatsLoom";
   const recent = invoices.slice(0, 5);
   const priceUnit = settings.currency === "USD" ? "US dollars" : settings.currency === "NGN" ? "naira" : "sats";
 
@@ -320,6 +329,11 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
           {vault?.custody === "merchant" && (
             <span className="mc-wallet-pill">Vault key connected · signet</span>
           )}
+          {auth.status === "signed-in" && (
+            <span className="mc-account-chip">{auth.account.email}
+              <button type="button" className="mc-text" onClick={() => { void signOut().then(() => { window.location.hash = "signin"; }); }}>Sign out</button>
+            </span>
+          )}
           <ThemeToggle theme={theme} onToggle={toggle} className="mc-top-toggle" />
         </span>
       </header>
@@ -327,10 +341,16 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
         ? <p className="mc-banner">{TEST_MODE_BANNER}</p>
         : <p className="mc-banner mc-banner-live">{LIVE_MODE_BANNER}</p>)}
 
-      {error && section !== "links" && section !== "payouts" && section !== "developer" && <p className="mc-error" role="alert">{error}</p>}
+      {gateChecking && <main className="mc-narrow"><p className="mc-muted" role="status">Checking your session…</p></main>}
+      {!gateChecking && !hasAccess && (
+        <main className="mc-narrow">
+          <SignInGate onOperatorSaved={() => setOperatorTick((n) => n + 1)} />
+        </main>
+      )}
+      {hasAccess && error && section !== "links" && section !== "payouts" && section !== "developer" && <p className="mc-error" role="alert">{error}</p>}
       {notice && <p className="mc-notice" role="status">{notice}</p>}
 
-      {section === "dashboard" && (
+      {hasAccess && section === "dashboard" && (
         <main className="mc-narrow">
           <section className="stat-band" aria-label="Store totals">
             <div className="stat-lead">
@@ -412,7 +432,7 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
         </main>
       )}
 
-      {section === "invoices" && (
+      {hasAccess && section === "invoices" && (
         <main className="mc-narrow">
           {!detail && (
             <section className="mc-panel">
@@ -526,7 +546,7 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
         </main>
       )}
 
-      {section === "settings" && (
+      {hasAccess && section === "settings" && (
         <main className="mc-narrow">
           <section className="mc-panel mc-settings">
             <div className="mc-settings-head">
@@ -554,8 +574,10 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
               onError={setError}
               onConnected={() => { load().catch((cause) => setError(cause instanceof Error ? cause.message : String(cause))); }}
             />
+            {auth.status === "signed-in" && <AccountSettings account={auth.account} store={auth.store} />}
+            {auth.status !== "signed-in" && (
             <div className="mc-field-group">
-              <label>Operator token
+              <label>Operator token (legacy demo store admin)
                 <input type="password" value={tokenDraft} autoComplete="off" onChange={(event) => setTokenDraft(event.target.value)} />
               </label>
               {tokenMsg && <p className={tokenMsg.kind === "error" ? "mc-error" : "mc-notice"} role={tokenMsg.kind === "error" ? "alert" : "status"}>{tokenMsg.text}</p>}
@@ -571,6 +593,7 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
                 load().catch((cause) => setTokenMsg({ kind: "error", text: `Token saved, but the store did not reload: ${friendlyActionError(cause)}` }));
               }}>Save</button>
             </div>
+            )}
             <section className="mc-more" aria-label="More">
               <h3>More</h3>
               <ul className="mc-more-list">
@@ -584,9 +607,9 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
         </main>
       )}
 
-      {section === "links" && <PaymentLinksScreen currency={settings.currency || "sats"} />}
-      {section === "payouts" && <PayoutsScreen />}
-      {section === "developer" && <DeveloperScreen />}
+      {hasAccess && section === "links" && <PaymentLinksScreen currency={settings.currency || "sats"} />}
+      {hasAccess && section === "payouts" && <PayoutsScreen />}
+      {hasAccess && section === "developer" && <DeveloperScreen />}
       </div>
       <nav className="mc-tabbar" aria-label="Merchant">
         {TABS.map((tab) => {
