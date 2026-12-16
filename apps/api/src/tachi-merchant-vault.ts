@@ -311,24 +311,41 @@ export function getMerchantVaultRuntime(storeId: string = LEGACY_STORE_ID): { ad
   return entry.runtime ? { adapter: entry.runtime.adapter, vaultId: entry.runtime.vaultId } : null;
 }
 
-export function isDepositConsumed(txid: string, storeId: string = LEGACY_STORE_ID): boolean {
-  return entryOf(storeId)?.consumedDepositTxids.includes(txid.toLowerCase()) ?? false;
+/**
+ * Deposit identity is the outpoint, not the txid: one transaction can pay
+ * the shared vault address in several outputs (two invoices, or a partial
+ * plus its top-up), and each output is claimed and consumed separately.
+ * Entries are `txid:vout`. A legacy entry is a bare txid written before
+ * vout keying; it cannot say which output was consumed, so it wildcards
+ * every output of that txid (fail closed, the old behaviour).
+ */
+export function isDepositConsumed(txid: string, storeId: string = LEGACY_STORE_ID, vout?: number): boolean {
+  const consumed = entryOf(storeId)?.consumedDepositTxids ?? [];
+  const normalized = txid.toLowerCase();
+  if (consumed.includes(normalized)) return true; // legacy wildcard
+  if (vout == null) {
+    // Unknown output: any consumed output of this txid blocks the claim,
+    // because the candidate cannot be told apart from the consumed one.
+    return consumed.some((entry) => entry.startsWith(`${normalized}:`));
+  }
+  return consumed.includes(`${normalized}:${vout}`);
 }
 
 /**
- * Marks a deposit txid as settled, so a later invoice of the same amount
- * cannot re-match it. Persisted immediately: the L1 output stays unspent
- * after registration, so this list is the only thing stopping a double credit.
+ * Marks a deposit output as settled, so a later invoice cannot re-match
+ * it. Persisted immediately: the L1 output stays unspent after
+ * registration, so this list is the only thing stopping a double credit.
+ * Without a vout (legacy records) the bare txid is stored, wildcarding
+ * the whole transaction exactly as before.
  */
-export function markDepositConsumed(txid: string, storeId: string = LEGACY_STORE_ID): void {
+export function markDepositConsumed(txid: string, storeId: string = LEGACY_STORE_ID, vout?: number): void {
   const entry = entryOf(storeId);
   if (!entry) return;
+  if (isDepositConsumed(txid, storeId, vout)) return;
   const normalized = txid.toLowerCase();
-  if (!entry.consumedDepositTxids.includes(normalized)) {
-    entry.consumedDepositTxids.push(normalized);
-    entry.vault.updatedAt = new Date().toISOString();
-    persist(false);
-  }
+  entry.consumedDepositTxids.push(vout == null ? normalized : `${normalized}:${vout}`);
+  entry.vault.updatedAt = new Date().toISOString();
+  persist(false);
 }
 
 /**

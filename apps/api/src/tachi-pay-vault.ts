@@ -16,6 +16,7 @@ import {
   type DerivedVaultAddress,
   type PreparedDepositRegistration,
 } from "./deposit-registration.ts";
+import { addExtraCredit } from "./commerce.ts";
 import { satsloomDataDir } from "./data-dir.ts";
 import { scheduleDurableSync } from "./durable-sync.ts";
 import type { TachiAdapter } from "@satsloom/tachi-adapter";
@@ -64,6 +65,19 @@ import type { TachiAdapter } from "@satsloom/tachi-adapter";
  *   exact-covering subset, then the smallest single deposit that covers the
  *   remainder, then every partial (see selectDepositsToClaim). Surplus
  *   deposits stay unclaimed and visible as unmatched.
+ * - Deposit identity is the outpoint (`txid:vout`) everywhere — baseline,
+ *   claimed registry and the consumed list — because one transaction can
+ *   pay the shared vault in several outputs (two invoices, or a partial
+ *   plus its top-up as two outputs). Legacy bare-txid entries (baseline
+ *   or consumed, written before vout keying) wildcard the whole txid:
+ *   they cannot say which output they meant, so they fail closed.
+ * - Every registered deposit is recorded as a spendable extra credit
+ *   (store-scoped, deduped by VTXO id) the moment it registers, not only
+ *   the largest at settlement: a partial plus top-up settles into two
+ *   VTXOs and both must fund refund/payout selection, and a partial that
+ *   never settles is still the merchant's spendable balance. The largest
+ *   deposit is additionally the invoice's recorded credit at settlement;
+ *   selection dedupes by VTXO id so it is never counted twice.
  *
  * Registration is per claimed deposit, for that deposit's amount:
  * - `registerDeposit` returns an already-registered VTXO (empty broadcast
@@ -270,7 +284,11 @@ type PaymentEntry = {
   payment: TachiPayVaultPayment;
   /** Unspent VTXO ids per amount seen before registering (attribution check). */
   priorVtxoIdsByAmount: Record<string, string[]> | null;
-  /** Deposit txids already in the vault at first scan. Null until scanned. */
+  /**
+   * Deposit outpoint keys (`txid:vout`) already in the vault at first
+   * scan. Null until scanned. Persisted under the legacy field name;
+   * pre-vout entries are bare txids and wildcard their transaction.
+   */
   baselineTxids: string[] | null;
   handlers: TachiPayVaultHandlers;
 };
@@ -365,13 +383,54 @@ function isCurrent(entry: PaymentEntry): boolean {
   return payments.get(entry.payment.id) === entry && entry.payment.status !== "cancelled";
 }
 
-/** Txids claimed by any payment (including this one) — the claim registry. */
-function claimedTxids(): Set<string> {
+/**
+ * Outpoint key for a deposit. A missing vout (legacy records, stub
+ * scanners) keys as `txid:*`: the output is unknown, so it wildcards
+ * every output of that txid rather than guessing one.
+ */
+function depositKey(txid: string, vout?: number): string {
+  return vout == null ? `${txid.toLowerCase()}:*` : `${txid.toLowerCase()}:${vout}`;
+}
+
+/** True when a key set (claimed/baseline) covers this deposit output. */
+function keySetCovers(keys: Set<string>, txid: string, vout?: number): boolean {
+  if (keys.has(depositKey(txid, vout))) return true;
+  if (keys.has(`${txid.toLowerCase()}:*`)) return true;
+  // Legacy baseline entries are bare txids: wildcard, as above.
+  return keys.has(txid.toLowerCase());
+}
+
+/** Outpoints claimed by any payment (including this one) — the claim registry. */
+function claimedDepositKeys(): Set<string> {
   const claimed = new Set<string>();
   for (const { payment } of payments.values()) {
-    for (const deposit of payment.deposits ?? []) claimed.add(deposit.txid.toLowerCase());
+    for (const deposit of payment.deposits ?? []) claimed.add(depositKey(deposit.txid, deposit.vout));
   }
   return claimed;
+}
+
+/**
+ * Records every registered deposit of a payment as a spendable extra
+ * credit, store-scoped and deduped by VTXO id (addExtraCredit is
+ * idempotent). Called at registration, at settlement, and on restore,
+ * so deposits registered before this recording existed are backfilled
+ * instead of staying orphaned from refund/payout selection. A deposit
+ * with no vout has no known funding outpoint and cannot be spent as a
+ * credit; the real scanner always returns the vout.
+ */
+export function recordRegisteredDepositCredits(
+  payment: Pick<TachiPayVaultPayment, "storeId" | "deposits">,
+): void {
+  for (const deposit of payment.deposits ?? []) {
+    if (!deposit.registration || deposit.vout == null) continue;
+    addExtraCredit({
+      storeId: payment.storeId,
+      vtxoId: deposit.registration.vtxoId,
+      fundingTxid: deposit.txid,
+      fundingVout: deposit.vout,
+      amountSats: deposit.amountSats,
+    });
+  }
 }
 
 export type VaultDepositCandidate = { txid: string; vout?: number; amountSats: bigint };
@@ -480,7 +539,10 @@ async function registerClaimedDeposit(
   payment.registration = deposit.registration;
   // The deposit is settled into a VTXO: mark it consumed before anything
   // else, so a restart from here cannot credit the same deposit twice.
-  markDepositConsumed(deposit.txid, payment.storeId);
+  markDepositConsumed(deposit.txid, payment.storeId, deposit.vout);
+  // And record it as spendable now, not at settlement: every registered
+  // deposit funds refund/payout selection, settled invoice or not.
+  recordRegisteredDepositCredits(payment);
   touch(payment);
 }
 
@@ -615,30 +677,31 @@ async function runTachiPayVaultPayment(entry: PaymentEntry): Promise<void> {
         : await adapter!.listConfirmedVaultDeposits(vaultId!);
       if (!isCurrent(entry)) return;
       if (entry.baselineTxids === null) {
-        entry.baselineTxids = deposits.map((deposit) => deposit.txid.toLowerCase());
+        entry.baselineTxids = deposits.map((deposit) => depositKey(deposit.txid, deposit.vout));
         persistEntry(entry, false);
       }
       const baseline = new Set(entry.baselineTxids);
-      const claimed = claimedTxids();
+      const claimed = claimedDepositKeys();
       const remaining = BigInt(summary.amountRemainingSats);
       const candidates = deposits.filter((deposit) => {
-        const txid = deposit.txid.toLowerCase();
-        if (claimed.has(txid) || isDepositConsumed(deposit.txid, payment.storeId)) return false;
+        if (keySetCovers(claimed, deposit.txid, deposit.vout)) return false;
+        if (isDepositConsumed(deposit.txid, payment.storeId, deposit.vout)) return false;
         // Pre-existing deposits: only an exact cover of what is still owed
         // is attributable (paid-before-intent / recovery). Off-amount money
         // that was already in the vault belongs to something else.
-        if (baseline.has(txid)) return deposit.amountSats === remaining;
+        if (keySetCovers(baseline, deposit.txid, deposit.vout)) return deposit.amountSats === remaining;
         return true;
       });
       const toClaim = selectDepositsToClaim(candidates, remaining);
 
       // Record everything visible but not claimed, so no deposit in the
       // vault is silently invisible to the merchant.
-      const claimedNow = new Set(toClaim.map((deposit) => deposit.txid.toLowerCase()));
+      const claimedNow = new Set(toClaim.map((deposit) => depositKey(deposit.txid, deposit.vout)));
       const unmatched = deposits
         .filter((deposit) => {
-          const txid = deposit.txid.toLowerCase();
-          return !claimed.has(txid) && !claimedNow.has(txid) && !isDepositConsumed(deposit.txid, payment.storeId);
+          return !keySetCovers(claimed, deposit.txid, deposit.vout)
+            && !keySetCovers(claimedNow, deposit.txid, deposit.vout)
+            && !isDepositConsumed(deposit.txid, payment.storeId, deposit.vout);
         })
         .map((deposit) => ({
           txid: deposit.txid,
@@ -659,11 +722,13 @@ async function runTachiPayVaultPayment(entry: PaymentEntry): Promise<void> {
 
       // Claim synchronously, before any await: this is the check-and-record
       // that stops a second watcher (same amount or not) taking the same
-      // deposit. Persist before registering so a crash cannot lose the claim.
-      const stillClaimed = claimedTxids();
+      // deposit output, while a second output of the same txid stays
+      // claimable. Persist before registering so a crash cannot lose the claim.
+      const stillClaimed = claimedDepositKeys();
       let claimedAny = false;
       for (const deposit of toClaim) {
-        if (stillClaimed.has(deposit.txid.toLowerCase())) continue;
+        if (keySetCovers(stillClaimed, deposit.txid, deposit.vout)) continue;
+        if (isDepositConsumed(deposit.txid, payment.storeId, deposit.vout)) continue;
         const record: TachiPayVaultClaimedDeposit = {
           txid: deposit.txid,
           vout: deposit.vout,
@@ -677,7 +742,7 @@ async function runTachiPayVaultPayment(entry: PaymentEntry): Promise<void> {
           registration: null,
         };
         payment.deposits.push(record);
-        stillClaimed.add(deposit.txid.toLowerCase());
+        stillClaimed.add(depositKey(deposit.txid, deposit.vout));
         claimedAny = true;
       }
       if (!claimedAny) {
@@ -902,6 +967,11 @@ export function restoreTachiPayVaultPayments(
       handlers: normalizeHandlers(handlers),
     };
     payments.set(payment.id, entry);
+    // Backfill spendable credits for deposits registered before every
+    // deposit was recorded (multi-deposit settlements orphaned all but
+    // the largest). Deduped by VTXO id; spent VTXOs stay filtered out
+    // of selection, so re-recording one is harmless.
+    recordRegisteredDepositCredits(payment);
     restored.push(publicTachiPayVaultPayment(payment));
     if (!isTachiPayVaultInFlight(payment)) continue;
     if (payment.stage === "awaiting-merchant-signature") continue; // paused for the merchant's signature
@@ -1045,7 +1115,8 @@ export async function submitMerchantRegistration(
       feeSats: result.feeSats,
     };
     delete deposit.registrationError;
-    markDepositConsumed(deposit.txid, payment.storeId);
+    markDepositConsumed(deposit.txid, payment.storeId, deposit.vout);
+    recordRegisteredDepositCredits(payment);
     payment.error = null;
     touch(payment);
     await afterMerchantRegistration(entry);
@@ -1089,7 +1160,8 @@ export async function settleAlreadyRegistered(
     feeSats: "0",
   };
   delete deposit.registrationError;
-  markDepositConsumed(deposit.txid, payment.storeId);
+  markDepositConsumed(deposit.txid, payment.storeId, deposit.vout);
+  recordRegisteredDepositCredits(payment);
   payment.error = null;
   touch(payment);
   await afterMerchantRegistration(entry);

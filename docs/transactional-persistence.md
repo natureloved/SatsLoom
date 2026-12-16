@@ -78,7 +78,7 @@ flush on SIGTERM/SIGINT. The pool is `max: 1`.
 |---|---|---|---|
 | Main store | `satsloom.json` (`SATSLOOM_DATA_FILE`) | `PersistentStore` (`apps/api/src/storage.ts`), driven by `persist()`/`persistNow()` in `server.ts` | See 1.2 — eleven collections in one document |
 | Commerce | `commerce.json` (`SATSLOOM_COMMERCE_FILE`) | `persist()` in `apps/api/src/commerce.ts`, called by every mutator there; routes in `commerce-routes.ts` | Settings, API keys, payment links, merchant payouts, change credits, spent VTXOs, last prices |
-| Merchant vault | `tachi-merchant-vault.json` | `persist()` in `apps/api/src/tachi-merchant-vault.ts` | Public key / demo vault record, mnemonic (plaintext or `enc:v1:`), consumed deposit txids |
+| Merchant vault | `tachi-merchant-vault.json` | `persist()` in `apps/api/src/tachi-merchant-vault.ts` | Public key / demo vault record, mnemonic (plaintext or `enc:v1:`), consumed deposit outpoints (`txid:vout`; legacy bare txids wildcard) |
 | Customer vault | `tachi-customer-vault.json` | `persist()` in `apps/api/src/tachi-customer-vault.ts` | Vault record, mnemonic, funding outpoint mapping, top-up state |
 | Fund jobs | `tachi-fund-jobs/<jobId>.json` | `persistEntry()` in `apps/api/src/tachi-fund.ts` | One disposable vault per job: stage, tx records, mnemonic |
 | Pay-to-vault payments | `tachi-payments/<paymentId>.json` | `persistEntry()` in `apps/api/src/tachi-pay-vault.ts` | Deposit watch state, registration, prior-VTXO snapshot. No mnemonic |
@@ -152,8 +152,9 @@ minus `spentVtxoIds()`, and the payout routes union that with
 
 - **Merchant vault** (`tachi-merchant-vault.ts`): singleton. Either a
   merchant-held x-only public key (no secret) or the server-held demo vault
-  (mnemonic, signet only). Also carries `consumedDepositTxids` — the list that
-  stops a pay-to-vault deposit being matched to a second same-amount invoice.
+  (mnemonic, signet only). Also carries `consumedDepositTxids` — `txid:vout` entries (legacy bare
+  txids wildcard the transaction) stopping a pay-to-vault deposit output
+  being matched to a second invoice.
   That list is a money invariant living inside a secret-bearing document.
 - **Customer vault** (`tachi-customer-vault.ts`): singleton demo vault with
   mnemonic, plus the `funding` outpoint mapping (the one spendable VTXO) and
@@ -179,7 +180,7 @@ does not lose its last debounced writes. None survives a second instance.
 |---|---|---|
 | Exactly-once Lightning credit per payment hash | Lifecycle check (`SETTLED` → no-op), rail-level duplicate verdict, `payouts.set(invoiceId, …)` overwrite | `onRailObservation` in `server.ts`; `packages/rails` |
 | Exactly-once Tachi settle per invoice | Lifecycle check in `markTachiInvoiceSettled`; one in-flight payment per invoice across both rails | `server.ts` (`inFlightTachiPayment`), start guards in `tachi-pay-instant.ts` / `tachi-pay-vault.ts` |
-| Deposit txid credited once | `consumedDepositTxids` array check + exact-amount match + prior-VTXO snapshot attribution | `tachi-merchant-vault.ts`, `tachi-pay-vault.ts` |
+| Deposit outpoint credited once | `consumedDepositTxids` array check + exact-amount match + prior-VTXO snapshot attribution | `tachi-merchant-vault.ts`, `tachi-pay-vault.ts` |
 | Idempotent creation (concurrent) | Synchronous in-memory reservation map; joiners await the one outcome; different body → 409 | `apps/api/src/idempotency.ts`, `withIdempotency` in `server.ts` |
 | Idempotent replay (sequential) | Persisted record cache, 24 h | `cachedIdempotentResponse` in `server.ts` |
 | Webhook delivery dedupe | Array scan on `(eventId, deliveryUrl)` | `WebhookOutbox.enqueue` |

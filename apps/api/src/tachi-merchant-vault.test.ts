@@ -86,6 +86,28 @@ describe("merchant Tachi vault", () => {
     expect(isDepositConsumed("b".repeat(64))).toBe(false);
   });
 
+  it("keys consumed deposits on txid:vout, with legacy bare txids wildcarding the tx", async () => {
+    setTachiMerchantVaultAdapterFactory(() => stubAdapter());
+    await ensureMerchantVault();
+    // One output consumed: the sibling output of the same tx stays claimable.
+    markDepositConsumed("a".repeat(64), undefined, 0);
+    expect(isDepositConsumed("a".repeat(64), undefined, 0)).toBe(true);
+    expect(isDepositConsumed("a".repeat(64), undefined, 1)).toBe(false);
+    // Unknown output cannot be told apart from the consumed one.
+    expect(isDepositConsumed("a".repeat(64))).toBe(true);
+    // Legacy bare-txid entry: every output of that tx is consumed.
+    markDepositConsumed("b".repeat(64));
+    expect(isDepositConsumed("b".repeat(64), undefined, 0)).toBe(true);
+    expect(isDepositConsumed("b".repeat(64), undefined, 1)).toBe(true);
+    expect(isDepositConsumed("c".repeat(64), undefined, 0)).toBe(false);
+
+    clearMerchantVault();
+    await restoreMerchantVault();
+    expect(isDepositConsumed("a".repeat(64), undefined, 0)).toBe(true);
+    expect(isDepositConsumed("a".repeat(64), undefined, 1)).toBe(false);
+    expect(isDepositConsumed("b".repeat(64), undefined, 1)).toBe(true);
+  });
+
   it("returns null when no merchant vault was ever created", async () => {
     setTachiMerchantVaultAdapterFactory(() => stubAdapter());
     expect(await restoreMerchantVault()).toBeNull();

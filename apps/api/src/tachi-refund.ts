@@ -71,6 +71,14 @@ export async function executeTachiRefund(
   candidateCredits: TachiCredit[] = [],
   storeId?: string,
   destinationXOnly?: string,
+  /**
+   * What the customer is owed: the invoice amount. The recorded credit is
+   * only the preferred input — for a partial plus top-up it is the
+   * largest deposit, and for an overpayment it exceeds the invoice — so
+   * its amount must never stand in for the refund amount. Defaults to
+   * the credit amount for single-deposit callers that pass nothing.
+   */
+  refundAmountSats?: bigint,
 ): Promise<ExecutedTachiRefund> {
   const active = getMerchantVault(storeId);
   if (active?.custody === "merchant") {
@@ -110,7 +118,7 @@ export async function executeTachiRefund(
   // Fee estimate first, then synchronous selection + reservation at that
   // fee, with no await in between — a concurrent payout or refund cannot
   // slip between the reserved-set read and the reservation writes.
-  const amountSats = BigInt(credit.amountSats);
+  const amountSats = refundAmountSats ?? BigInt(credit.amountSats);
   let feeSats: bigint;
   try {
     feeSats = await merchant.adapter.estimateTransferFeeSats();
@@ -189,7 +197,7 @@ export async function executeTachiRefund(
       explorerUrl: merchant.adapter.getExplorerUrl(result.transferHash),
       recipientVtxoId: result.recipientVtxoId,
       feeSats: result.feeSats.toString(),
-      amountSats: credit.amountSats,
+      amountSats: amountSats.toString(),
       spentVtxoIds: spentIds,
     };
   } catch (error) {

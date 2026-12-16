@@ -57,7 +57,7 @@ import {
   spentVtxoIds,
   webhookEndpointSecret,
 } from "./commerce.ts";
-import { selectCredits } from "./merchant-payout.ts";
+import { dedupeCredits, selectCredits } from "./merchant-payout.ts";
 import { estimateClientTransferFeeSats, prepareClientTransfer, submitClientTransfer } from "./payout-prepare.ts";
 import { deriveMerchantVaultAddress } from "./deposit-registration.ts";
 import { postWebhookTarget, validatedEndpointUrl, validatedLegacyWebhookUrl } from "./webhook-target.ts";
@@ -113,6 +113,7 @@ import {
   listAwaitingMerchantSignature,
   listTachiPayVaultPayments,
   prepareMerchantRegistration,
+  recordRegisteredDepositCredits,
   restoreTachiPayVaultPayments,
   retryTachiPayVaultPayment,
   settleAlreadyRegistered,
@@ -490,12 +491,14 @@ async function onTachiPayVaultSettled(payment: PublicTachiPayVaultPayment) {
     explorerUrl: payment.registration.explorerUrl,
     bitcoinExplorerUrl: payment.deposit?.bitcoinExplorerUrl,
   }, (() => {
-    // The registered VTXO is owned by the merchant key and its funding
-    // outpoint is the L1 deposit: record it as a spendable credit so
-    // refund and payout selection can spend it like an instant credit.
-    // With several claimed deposits the largest registered one is the
-    // credit (the single-credit model); the rest stay recorded on the
-    // payment.
+    // Every registered deposit is a spendable extra credit (recorded at
+    // registration; repeated here so a payment registered before that
+    // recording existed is backfilled at settlement). The largest one
+    // is additionally the invoice's recorded credit — the refund
+    // preference and rail marker — and selection dedupes by VTXO id so
+    // it is never counted twice. Recording only the largest orphaned
+    // every other deposit VTXO from refund/payout selection.
+    recordRegisteredDepositCredits(payment);
     const registered = payment.deposits
       .filter((deposit) => deposit.registration && deposit.vout != null)
       .sort((a, b) => (BigInt(b.amountSats) > BigInt(a.amountSats) ? 1 : -1))[0];
@@ -595,6 +598,15 @@ async function onTachiPayInstantSettled(payment: TachiPayInstantPayment) {
   }, {
     amountReceivedSats: priorReceived + BigInt(payment.amountSats),
   });
+  // The partial deposit VTXO is spendable alongside the instant
+  // remainder VTXO: it was recorded as an extra credit at registration,
+  // and is repeated here for deposits registered before that recording
+  // existed. Without it the partial was orphaned from selection.
+  for (const vaultPayment of listTachiPayVaultPayments()) {
+    if (vaultPayment.invoiceId === aggregate.invoice.id) {
+      recordRegisteredDepositCredits(vaultPayment);
+    }
+  }
   cancelTachiPayVaultPaymentsForInvoice(
     aggregate.invoice.id,
     "Invoice settled instantly for the remaining amount; this watcher stopped claiming deposits. Any deposit already claimed stays recorded on this payment.",
@@ -2885,10 +2897,10 @@ app.post("/api/invoices/:id/refund", async (request: any, reply) => {
         const amountSats = aggregate.invoice.amountSats;
         const reserved = reservedVtxoIds(Date.now(), storeId);
         const spent = spentVtxoIds();
-        const candidates = [...refundCandidateCredits(storeId), ...extraCredits(storeId).map((credit) => ({
+        const candidates = dedupeCredits([...refundCandidateCredits(storeId), ...extraCredits(storeId).map((credit) => ({
           rail: "tachi-pay-instant" as const,
           ...credit,
-        }))].filter((credit) => !reserved.has(credit.vtxoId) && !spent.has(credit.vtxoId));
+        }))]).filter((credit) => !reserved.has(credit.vtxoId) && !spent.has(credit.vtxoId));
         const selected = selectCredits(candidates, amountSats, feeSats, aggregate.tachiCredit.vtxoId);
         if (!selected) {
           const total = candidates.reduce((sum, entry) => sum + BigInt(entry.amountSats), 0n);
@@ -2943,7 +2955,15 @@ app.post("/api/invoices/:id/refund", async (request: any, reply) => {
           throw error;
         }
       }
-      const result = await executeTachiRefund(aggregate.tachiCredit, refundCandidateCredits(storeId), storeId, suppliedRaw || undefined);
+      const result = await executeTachiRefund(
+        aggregate.tachiCredit,
+        refundCandidateCredits(storeId),
+        storeId,
+        suppliedRaw || undefined,
+        // The invoice amount, not the recorded credit amount: with a
+        // partial plus top-up the credit is only the largest deposit.
+        aggregate.invoice.amountSats,
+      );
       const refund = {
         id: crypto.randomUUID(),
         storeId,

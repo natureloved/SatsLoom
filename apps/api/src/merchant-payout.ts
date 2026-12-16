@@ -36,6 +36,21 @@ export const DUST_CHANGE_SATS = 1000n;
  * every covering set would leave dust change). Selection prefers one
  * best-fit VTXO, then combines smallest first (consolidating dust).
  */
+/**
+ * One VTXO, one candidate. Every registered deposit is recorded as a
+ * spendable extra credit, and the largest deposit of a settled invoice
+ * is also its recorded tachiCredit, so merged candidate lists carry that
+ * VTXO twice; without dedupe, selection could spend it twice on paper.
+ * First occurrence wins (callers list recorded credits before extras).
+ */
+export function dedupeCredits(credits: TachiCredit[]): TachiCredit[] {
+  const byId = new Map<string, TachiCredit>();
+  for (const credit of credits) {
+    if (!byId.has(credit.vtxoId)) byId.set(credit.vtxoId, credit);
+  }
+  return [...byId.values()];
+}
+
 export function selectCredits(
   credits: TachiCredit[],
   amountSats: bigint,
@@ -43,7 +58,7 @@ export function selectCredits(
   preferredVtxoId?: string,
 ): TachiCredit[] | null {
   if (feeSats <= 0n) return null;
-  const usable = credits.filter((credit) => {
+  const usable = dedupeCredits(credits).filter((credit) => {
     // Both settlement rails mint VTXOs owned by the merchant key: an
     // instant transfer output, and a registered pay-to-vault deposit.
     // Either can fund a payout or refund transfer.

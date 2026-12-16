@@ -52,6 +52,7 @@ import {
   NO_CREDIT_NOTE,
   ONCHAIN_PAYOUT_NOTE,
   classifyDestination,
+  dedupeCredits,
   merchantPayoutExecutor,
   selectCredits,
   readVaultBalances,
@@ -572,10 +573,10 @@ export function registerCommerceRoutes(app: FastifyInstance, deps: CommerceDeps)
       }
       const reserved = reservedVtxoIds(Date.now(), storeId);
       const spent = spentVtxoIds();
-      const credits = [...deps.instantCredits(storeId), ...extraCredits(storeId).map((credit) => ({
+      const credits = dedupeCredits([...deps.instantCredits(storeId), ...extraCredits(storeId).map((credit) => ({
         rail: "tachi-pay-instant" as const,
         ...credit,
-      }))].filter((credit) => !reserved.has(credit.vtxoId) && !spent.has(credit.vtxoId));
+      }))]).filter((credit) => !reserved.has(credit.vtxoId) && !spent.has(credit.vtxoId));
       const selected = selectCredits(credits, amountSats, feeSats);
       const reservationTokens: string[] = [];
       let reservationFailed = false;
@@ -697,10 +698,10 @@ export function registerCommerceRoutes(app: FastifyInstance, deps: CommerceDeps)
     }
     const reserved = reservedVtxoIds(Date.now(), storeId);
     const spent = spentVtxoIds();
-    const credits = [...deps.instantCredits(storeId), ...extraCredits(storeId).map((credit) => ({
+    const credits = dedupeCredits([...deps.instantCredits(storeId), ...extraCredits(storeId).map((credit) => ({
       rail: "tachi-pay-instant" as const,
       ...credit,
-    }))].filter((credit) => !reserved.has(credit.vtxoId) && !spent.has(credit.vtxoId));
+    }))]).filter((credit) => !reserved.has(credit.vtxoId) && !spent.has(credit.vtxoId));
     const selected = selectCredits(credits, amountSats, feeSats);
     const reservationTokens: string[] = [];
     let reservationFailed = false;

@@ -82,6 +82,19 @@ describe("coin selection", () => {
     expect(selectCredits([], 1000n, 1n)).toBeNull();
   });
 
+  it("never counts one VTXO twice when it is both the recorded credit and an extra credit", () => {
+    // Multi-deposit settlement: the largest deposit is the invoice's
+    // recorded credit and also an extra credit, so merged candidate
+    // lists carry it twice. 600 + 400 funds 999 + 1 fee exactly; a
+    // duplicated 600 must not make 1,199 + 1 fee look funded.
+    const largest = credit("a", "600");
+    const topUp = credit("b", "400");
+    const selected = selectCredits([largest, largest, topUp], 999n, 1n);
+    expect(selected?.map((entry) => entry.vtxoId)).toEqual([topUp.vtxoId, largest.vtxoId]);
+    expect(selectCredits([largest, largest, topUp], 1199n, 1n)).toBeNull();
+    expect(selectCredits([largest, largest], 999n, 1n, largest.vtxoId)).toBeNull();
+  });
+
   it("builds a multi-input unsigned transfer for client signing", async () => {
     const merchant = createDeviceKey();
     const destination = createDeviceKey();
