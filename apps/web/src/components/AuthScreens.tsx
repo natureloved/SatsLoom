@@ -12,7 +12,7 @@ function AuthShell({ title, lead, children }: { title: string; lead: string; chi
       <header className="lp-nav">
         <a className="loom-brand" href="#/"><Logo size={36} />SatsLoom</a>
         <span className="lp-signet-pill"><span className="lp-dot" aria-hidden="true" />Live settlement on Tachi signet</span>
-        <ThemeToggle theme={theme} onToggle={toggle} />
+        <ThemeToggle theme={theme} onToggle={toggle} className="lp-nav-toggle" />
       </header>
       <span className="lp-thread-top" aria-hidden="true" />
       <main className="entry-main auth-main" id="auth-main">

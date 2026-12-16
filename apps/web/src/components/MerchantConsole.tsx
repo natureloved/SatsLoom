@@ -325,12 +325,12 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
       <div className="loom-main" id="console-main">
       <header className="mc-top">
         <strong className="mc-store">{store}</strong>
-        <span style={{ display: "inline-flex", alignItems: "center", gap: 10 }}>
+        <span className="mc-top-actions">
           {vault?.custody === "merchant" && (
             <span className="mc-wallet-pill">Vault key connected · signet</span>
           )}
           {auth.status === "signed-in" && (
-            <span className="mc-account-chip">{auth.account.email}
+            <span className="mc-account-chip"><span className="mc-account-email">{auth.account.email}</span>
               <button type="button" className="mc-text" onClick={() => { void signOut().then(() => { window.location.hash = "signin"; }); }}>Sign out</button>
             </span>
           )}

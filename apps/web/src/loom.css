@@ -3144,3 +3144,111 @@ html[data-theme="dark"] .entry-card.is-chosen .entry-card-state { color: var(--i
 .mc-account-chip { display: inline-flex; align-items: center; gap: 8px; font-size: 0.85rem; color: var(--ink-soft, inherit); max-width: 46vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lp-nav-signin { color: var(--ink); text-decoration: none; font-weight: 600; white-space: nowrap; }
 @media (max-width: 640px) { .lp-nav-signin { display: none; } .mc-account-chip { max-width: 34vw; } }
+
+/* Theme toggle arrangement fix (16 Dec 2026): the accounts header
+   (email + Sign out, Sign in link, auth screens) broke the polish
+   pass arrangement. One row per header, toggle flush with the page
+   edge and centred against its neighbours on every surface. */
+
+/* Landing / entry / auth nav: never wrap to a second row. The right
+   group (Sign in or store name, Start link, toggle) is pushed to the
+   edge as one group; on auth screens the toggle alone takes the
+   auto margin so it sits flush right instead of beside the brand. */
+.lp-nav { flex-wrap: nowrap; }
+.lp-nav nav { flex-wrap: nowrap; flex: none; }
+.lp-nav nav a { white-space: nowrap; }
+.lp-nav .loom-brand { flex: none; }
+.lp-nav-signin {
+  margin-left: auto;
+  display: block;
+  line-height: 40px;
+  min-height: 40px;
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.lp-nav-signin + .lp-nav-demo { margin-left: 0; }
+.lp-nav .lp-nav-toggle { margin-left: auto; }
+@media (max-width: 1320px) {
+  .landing .lp-signet-pill { display: none; }
+}
+@media (max-width: 1024px) {
+  .lp-nav nav { display: none; }
+}
+@media (max-width: 640px) {
+  .lp-nav-signin { display: none; }
+}
+
+/* Console top row: store name truncates instead of wrapping, the
+   email truncates inside its chip, Sign out and the toggle never
+   shrink or clip. The wallet pill yields first when space tightens,
+   then the email on phones (Settings still shows it in full). */
+.mc-top { min-height: 40px; }
+.mc-top .mc-store {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mc-top-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+  min-width: 0;
+}
+.mc-wallet-pill { flex: none; white-space: nowrap; }
+.mc-account-chip { min-width: 0; max-width: none; overflow: visible; }
+.mc-account-email {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 220px;
+}
+.mc-account-chip .mc-text {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  min-height: 40px;
+  white-space: nowrap;
+}
+@media (max-width: 1080px) {
+  .mc-top .mc-wallet-pill { display: none; }
+}
+@media (max-width: 760px) {
+  .mc-top { gap: 12px; }
+  .mc-account-email { max-width: 120px; }
+  /* Rail toggle: grid centring so the icon sits in the middle of
+     the circle, not on its baseline. */
+  .loom-rail .rail-theme-toggle {
+    display: grid;
+    place-items: center;
+  }
+}
+@media (max-width: 640px) {
+  .mc-account-email { display: none; }
+  .mc-top .mc-store { font-size: 1.35rem; }
+}
+
+/* POS header: store name truncates between brand and toggle; on
+   narrow phones the brand keeps its logo and drops its wordmark. */
+.pos-top .loom-brand { flex: none; }
+.pos-top .mc-store {
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@media (max-width: 360px) {
+  .pos-top .loom-brand span { display: none; }
+}
+
+/* Checkout / pay link: the toggle bar belongs at the top of the
+   page, flush with the card edge, even when the card is short
+   (inactive link, receipt) instead of floating mid-page. */
+.co-page { justify-content: flex-start; }
+@media (max-width: 640px) {
+  /* Sign in is hidden here, so the Start link takes the auto margin
+     that pushes the right group to the edge. */
+  .lp-nav-signin + .lp-nav-demo { margin-left: auto; }
+}
