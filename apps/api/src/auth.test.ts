@@ -242,6 +242,56 @@ describe("merchant accounts", () => {
     expect(other.statusCode).toBe(401);
   });
 
+  it("rate-limits by resolved client chain, so another chain cannot lock a victim out", async () => {
+    // Simulated Vercel-rewrite -> Render chains (see client-ip.ts):
+    // XFF "client, vercelEgress, edge", CF-Connecting-IP = egress.
+    const chain = (client: string, connecting = "203.0.113.50") => ({
+      "x-forwarded-for": `${client}, ${connecting}, 104.23.160.178`,
+      "cf-connecting-ip": connecting,
+    });
+    const victimChain = chain("198.51.100.10");
+    const attackerChain = chain("192.0.2.77");
+    // Direct to Render spoofing the victim's IP as the XFF candidate:
+    // the connecting IP is still the attacker's real address.
+    const spoofChain = chain("198.51.100.10", "192.0.2.77");
+
+    const registered = await app.inject({
+      method: "POST",
+      url: "/api/auth/register",
+      headers: victimChain,
+      payload: { email: "chain-victim@example.com", password: PASSWORD, storeName: "Chain Victim" },
+    });
+    expect(registered.statusCode).toBe(201);
+
+    for (const headers of [attackerChain, spoofChain]) {
+      for (let attempt = 0; attempt < 10; attempt += 1) {
+        const response = await app.inject({
+          method: "POST",
+          url: "/api/auth/login",
+          headers,
+          payload: { email: "chain-victim@example.com", password: "wrong password entirely" },
+        });
+        expect(response.statusCode).toBe(401);
+      }
+      const limited = await app.inject({
+        method: "POST",
+        url: "/api/auth/login",
+        headers,
+        payload: { email: "chain-victim@example.com", password: "wrong password entirely" },
+      });
+      expect(limited.statusCode).toBe(429);
+    }
+
+    // The victim on their own chain is not locked out by either attacker.
+    const victimLogin = await app.inject({
+      method: "POST",
+      url: "/api/auth/login",
+      headers: victimChain,
+      payload: { email: "chain-victim@example.com", password: PASSWORD },
+    });
+    expect(victimLogin.statusCode).toBe(200);
+  });
+
   it("stores scrypt password hashes and hashed session tokens only", async () => {
     const file = join(dir, "accounts.json");
     process.env.SATSLOOM_ACCOUNTS_FILE = file;

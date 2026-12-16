@@ -93,3 +93,38 @@ test("cross-store access is denied", async ({ page }) => {
   const bRefund = await page.request.post(`/api/invoices/${invoice.id}/refund`, { headers: bHeaders, data: {} });
   expect(bRefund.status()).toBe(404);
 });
+
+test("registered store pay-instant is capped with honest checkout copy", async ({ page }) => {
+  const register = await page.request.post("/api/auth/register", {
+    data: { email: `capped-${stamp}@example.com`, password: "correct horse battery", storeName: `Capped ${stamp}` },
+  });
+  expect(register.ok()).toBeTruthy();
+  const { sessionToken } = (await register.json()).data as { sessionToken: string };
+  const headers = { authorization: `Bearer ${sessionToken}` };
+
+  const created = await page.request.post("/api/invoices", {
+    headers,
+    data: { amountSats: 5000, memo: `Capped demo ${stamp}` },
+  });
+  expect(created.ok()).toBeTruthy();
+  const invoice = (await created.json()).data as {
+    id: string;
+    checkoutToken: string;
+    payInstantDemo: { capped: boolean; storeRemainingSats: string };
+  };
+  expect(invoice.payInstantDemo.capped).toBe(true);
+  expect(invoice.payInstantDemo.storeRemainingSats).toBe("2500");
+
+  // Self-dealt oversized invoice: the demo pool refuses, naming the cap.
+  const refused = await page.request.post(`/api/tachi/invoices/${invoice.id}/pay-instant`, {
+    headers: { authorization: `Checkout ${invoice.checkoutToken}` },
+    data: {},
+  });
+  expect(refused.status()).toBe(403);
+  expect((await refused.json()).error).toContain("capped at 2,500 sats per invoice");
+
+  // Checkout copy says the same before anyone taps.
+  await page.goto(`/#checkout/${invoice.id}/${invoice.checkoutToken}`);
+  await expect(page.getByText(/Demo pool: this store can settle up to 2,500 more sats instantly/)).toBeVisible();
+  await expect(page.getByText(/Larger invoices pay with Xverse/)).toBeVisible();
+});

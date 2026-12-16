@@ -85,8 +85,13 @@ Email + password accounts, one store per merchant. Passwords are
 scrypt-hashed with per-user salt and constant-time compare; session
 tokens are 32-byte random, stored only as sha256, 30-day expiry,
 revoked on sign-out and password change. Auth endpoints are rate
-limited (10 per 15 minutes per IP+email) and errors are
-enumeration-safe. Every merchant resource is store-scoped; cross-store
+limited (10 per 15 minutes per resolved client chain + email, plus
+per-IP-only ceilings; see `apps/api/src/client-ip.ts` for how the
+Vercel-rewrite → Render chain is resolved and the residual risk) and
+errors are enumeration-safe. Registered stores may spend only a
+capped lifetime demo allowance from the operator-funded pay-instant
+pool (2,500 sats per invoice and per store, 5,000 across all
+registered stores); the legacy operator store is uncapped. Every merchant resource is store-scoped; cross-store
 access answers 404. The operator token is admin of the pre-accounts
 legacy demo store only and cannot read merchant stores. Invoice
 creation requires a session or store key in production; customer

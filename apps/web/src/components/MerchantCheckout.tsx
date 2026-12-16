@@ -27,6 +27,11 @@ type InvoiceView = {
   expiresAt: string;
   merchantStatus: string;
   sandbox?: boolean;
+  payInstantDemo?: {
+    capped: boolean;
+    perInvoiceCapSats: string | null;
+    storeRemainingSats: string | null;
+  } | null;
   pricing?: { currency: string; amount: string; fallback?: boolean; note?: string } | null;
   settlement?: { txid?: string; explorerUrl?: string; bitcoinExplorerUrl?: string; vtxoId?: string } | null;
 };
@@ -427,6 +432,14 @@ export function MerchantCheckout() {
                 <div className="co-choice">
                   <button type="button" className="co-primary" disabled={busy} onClick={payInstant}>Pay instantly with Tachi</button>
                   <p>Pays your key on Tachi. Confirms in seconds.</p>
+                  {invoice.payInstantDemo?.capped && (
+                    <p>
+                      Demo pool: this store can settle up to{" "}
+                      {formatSats(invoice.payInstantDemo.storeRemainingSats ?? "0")} more sats instantly
+                      (max {formatSats(invoice.payInstantDemo.perInvoiceCapSats ?? "0")} per invoice).
+                      Larger invoices pay with Xverse.
+                    </p>
+                  )}
                 </div>
                 {custody === "server" && (
                   <div className="co-choice">

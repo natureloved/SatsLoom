@@ -10,6 +10,7 @@ import {
 import { getMerchantReceivingKey, getMerchantVault } from "./tachi-merchant-vault.ts";
 import { satsloomDataDir } from "./data-dir.ts";
 import { scheduleDurableSync } from "./durable-sync.ts";
+import { LEGACY_STORE_ID } from "./accounts.ts";
 
 /**
  * Instant invoice settlement: the demo customer vault pays the invoice with
@@ -85,9 +86,124 @@ export type TachiPayInstantPayment = {
     feeSats: string;
   } | null;
   error: string | null;
+  /**
+   * Set when a restart interrupted this payment mid-transfer: it is
+   * marked failed, but the transfer may already have committed, so it
+   * still counts against the demo allowance below.
+   */
+  poolSpendUncertain?: boolean;
   createdAt: string;
   updatedAt: string;
 };
+
+/**
+ * Demo-pool guard for registered (non-legacy) stores. Registration is
+ * open with no email verification, and pay-instant spends the single
+ * operator-funded demo customer vault, so without a bound anyone
+ * could register, connect their own key, invoice themselves and
+ * drain the finite pool. Until per-store customer funding exists,
+ * non-legacy stores share a small lifetime demo allowance:
+ *
+ * - one invoice at most PAY_INSTANT_DEMO_PER_INVOICE_CAP_SATS,
+ * - one store at most PAY_INSTANT_DEMO_STORE_ALLOWANCE_SATS in total,
+ * - all non-legacy stores together at most
+ *   PAY_INSTANT_DEMO_GLOBAL_ALLOWANCE_SATS, so registering many
+ *   accounts cannot multiply the drain.
+ *
+ * The legacy operator store is uncapped: it is the operator's own
+ * demo, and the pool exists for it. Amounts count gross (a refund
+ * does not restore allowance) and include in-flight payments, so
+ * concurrent starts cannot race past a cap. A payment that fails
+ * before committing does not count, except a restart-interrupted one
+ * flagged poolSpendUncertain. The transfer fee (about a sat) is not
+ * counted. Larger or later invoices can still be paid with Xverse or
+ * the pay-to-vault route; only the operator-funded instant path is
+ * capped.
+ */
+export const PAY_INSTANT_DEMO_PER_INVOICE_CAP_SATS = 2_500n;
+export const PAY_INSTANT_DEMO_STORE_ALLOWANCE_SATS = 2_500n;
+export const PAY_INSTANT_DEMO_GLOBAL_ALLOWANCE_SATS = 5_000n;
+
+export type PayInstantDemoAllowance = {
+  /** False for the legacy operator store: no demo cap applies. */
+  capped: boolean;
+  perInvoiceCapSats: string | null;
+  storeAllowanceSats: string | null;
+  storeUsedSats: string;
+  storeRemainingSats: string | null;
+  globalRemainingSats: string | null;
+};
+
+function countsAgainstDemoAllowance(payment: TachiPayInstantPayment): boolean {
+  return payment.status === "paid" || payment.status === "paying" ||
+    payment.poolSpendUncertain === true;
+}
+
+/** Lifetime demo-pool usage by non-legacy stores, from payment records. */
+export function payInstantDemoAllowance(
+  storeId: string | undefined,
+  payments: TachiPayInstantPayment[],
+): PayInstantDemoAllowance {
+  const effectiveStoreId = storeId ?? LEGACY_STORE_ID;
+  let storeUsed = 0n;
+  let globalUsed = 0n;
+  for (const payment of payments) {
+    const paymentStoreId = payment.storeId ?? LEGACY_STORE_ID;
+    if (paymentStoreId === LEGACY_STORE_ID || !countsAgainstDemoAllowance(payment)) continue;
+    let amount: bigint;
+    try {
+      amount = BigInt(payment.amountSats);
+    } catch {
+      continue;
+    }
+    globalUsed += amount;
+    if (paymentStoreId === effectiveStoreId) storeUsed += amount;
+  }
+  const capped = effectiveStoreId !== LEGACY_STORE_ID;
+  const storeRemaining = PAY_INSTANT_DEMO_STORE_ALLOWANCE_SATS > storeUsed
+    ? PAY_INSTANT_DEMO_STORE_ALLOWANCE_SATS - storeUsed
+    : 0n;
+  const globalRemaining = PAY_INSTANT_DEMO_GLOBAL_ALLOWANCE_SATS > globalUsed
+    ? PAY_INSTANT_DEMO_GLOBAL_ALLOWANCE_SATS - globalUsed
+    : 0n;
+  return {
+    capped,
+    perInvoiceCapSats: capped ? PAY_INSTANT_DEMO_PER_INVOICE_CAP_SATS.toString() : null,
+    storeAllowanceSats: capped ? PAY_INSTANT_DEMO_STORE_ALLOWANCE_SATS.toString() : null,
+    storeUsedSats: storeUsed.toString(),
+    storeRemainingSats: capped ? storeRemaining.toString() : null,
+    globalRemainingSats: capped ? globalRemaining.toString() : null,
+  };
+}
+
+/**
+ * Why this instant payment may not spend from the demo pool, or null
+ * when it may. The message is shown to the payer verbatim, so it says
+ * what the cap is and what still works.
+ */
+export function payInstantDemoRefusal(
+  storeId: string | undefined,
+  amountSats: bigint,
+  payments: TachiPayInstantPayment[],
+): string | null {
+  const allowance = payInstantDemoAllowance(storeId, payments);
+  if (!allowance.capped) return null;
+  const format = (sats: bigint) => sats.toLocaleString("en-US");
+  if (amountSats > PAY_INSTANT_DEMO_PER_INVOICE_CAP_SATS) {
+    return `Instant payment from the demo pool is capped at ${format(PAY_INSTANT_DEMO_PER_INVOICE_CAP_SATS)} sats per invoice for a registered store, and this invoice is ${format(amountSats)} sats. Pay with Xverse instead, or issue a smaller invoice.`;
+  }
+  const storeRemaining = BigInt(allowance.storeRemainingSats ?? "0");
+  if (amountSats > storeRemaining) {
+    return storeRemaining === 0n
+      ? `This store has used its ${format(PAY_INSTANT_DEMO_STORE_ALLOWANCE_SATS)}-sat instant demo allowance, so the demo pool will not pay this invoice. Pay with Xverse instead.`
+      : `This store has ${format(storeRemaining)} sats of instant demo allowance left, less than this ${format(amountSats)}-sat invoice. Pay with Xverse instead, or issue a smaller invoice.`;
+  }
+  const globalRemaining = BigInt(allowance.globalRemainingSats ?? "0");
+  if (amountSats > globalRemaining) {
+    return "The shared instant demo allowance for registered stores is used up, so the demo pool will not pay this invoice. Pay with Xverse instead.";
+  }
+  return null;
+}
 
 /** Everything the API returns for a payment. No internal bookkeeping. */
 export function publicTachiPayInstantPayment(payment: TachiPayInstantPayment): TachiPayInstantPayment {
@@ -273,6 +389,16 @@ export function startTachiPayInstantPayment(
   const merchantXOnlyKey = receiving.xOnlyKey;
   const customer = getCustomerVaultRuntime();
   if (!customer) throw new Error("No customer vault exists; import one first");
+  // Demo-pool guard, checked in the same synchronous run as the
+  // payments.set below so concurrent starts cannot both pass a cap:
+  // the first start is already recorded as paying when the second is
+  // checked. The server pre-checks for a 403; this is the backstop.
+  const refusal = payInstantDemoRefusal(
+    merchantVault.storeId ?? storeId,
+    amountSats,
+    [...payments.values()].map((entry) => entry.payment),
+  );
+  if (refusal) throw new Error(refusal);
   const now = new Date().toISOString();
   const payment: TachiPayInstantPayment = {
     id: randomUUID(),
@@ -332,6 +458,7 @@ export function restoreTachiPayInstantPayments(onSettled: TachiPayInstantSettled
     payments.set(record.payment.id, entry);
     if (record.payment.status === "paying") {
       record.payment.status = "failed";
+      record.payment.poolSpendUncertain = true;
       record.payment.error =
         "Payment was interrupted by a server restart before the transfer was confirmed. " +
         "The transfer may already have committed — check the customer and merchant vaults on the Tachi Explorer " +

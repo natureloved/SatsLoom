@@ -46,21 +46,38 @@ hand-off, and payment-link pages stay account-free.
 
 ## Honest limits
 
-- **The pay-instant pool is still global demo infrastructure.** The
-  customer vault that funds instant payments is one shared vault; a
-  payment for any store's invoice spends from it and lands on that
-  store's receiving key. Top-up is operator-only, and the pool balance
-  shows only to the operator/demo overview. Per-store customer vaults
-  are a later stage.
+- **The pay-instant pool is still global demo infrastructure, now
+  capped for registered stores.** The customer vault that funds
+  instant payments is one shared operator-funded vault. Because
+  registration is open, a registered store may spend only a small
+  lifetime demo allowance from it: 2,500 sats per invoice and per
+  store, 5,000 sats across all registered stores together, counted
+  gross from the persisted payment records (in-flight and
+  restart-interrupted payments count; failed ones do not). Past the
+  allowance pay-instant answers 403 with the cap named; Xverse and
+  pay-to-vault still work. The legacy operator store is uncapped.
+  Top-up is operator-only, and the pool balance shows only to the
+  operator/demo overview. Per-store customer vaults are a later
+  stage, and the allowance goes away when they land.
 - **One instance.** Accounts, sessions, and rate limits live in the same
   single-process JSON store as everything else. Two API instances would
   diverge; that was already true before accounts.
 - **No email verification or password reset.** Registering proves
   nothing about owning the email. A forgotten password is an operator
   problem until a reset flow exists.
-- Rate limiting is per IP + email, in memory: 10 auth attempts per
-  15 minutes. Behind a proxy, `request.ip` is only as honest as
-  `trustProxy` (set on Vercel).
+- Rate limiting is in memory, keyed on the resolved client chain
+  (`apps/api/src/client-ip.ts`): 10 auth attempts per 15 minutes per
+  candidate IP + connecting IP + email, plus per-IP-only ceilings
+  (30 per candidate IP, 60 per connecting IP) so rotating emails
+  cannot bypass them. On the Vercel-rewrite → Render path the
+  candidate is the browser IP Vercel wrote into X-Forwarded-For and
+  the connecting IP is Render's unforgeable CF-Connecting-IP (the
+  Vercel egress); direct to Render the connecting IP is the real
+  caller, so spoofed XFF cannot burn a victim's bucket or rotate
+  past the connecting ceiling. Residual risk: a direct caller can
+  rotate candidate IPs up to the connecting ceiling, and users
+  sharing a Vercel egress IP share that ceiling; closing that needs
+  a shared-secret header injected by the rewrite (infra change).
 
 ## Rollback
 

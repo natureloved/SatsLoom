@@ -23,8 +23,21 @@ export const PASSWORD_MIN_LENGTH = 10;
 const PASSWORD_MAX_LENGTH = 200;
 const SESSION_TTL_MS = 30 * 24 * 60 * 60_000;
 
-/** Auth attempts allowed per IP + email inside the window, then 429. */
+/** Auth attempts allowed per client identity + email inside the window, then 429. */
 export const AUTH_RATE_LIMIT = 10;
+/**
+ * Per-IP-only auth ceiling inside the same window, applied to the
+ * candidate client IP and to the connecting IP separately (see
+ * client-ip.ts). Rotating emails cannot bypass it, so mass
+ * registration and credential stuffing from one address stop here
+ * even when every attempt names a different account. The connecting
+ * ceiling is higher because on the Vercel-rewrite path that address
+ * is a shared Vercel egress IP; the candidate ceiling is the tighter
+ * bound on the real client there, and the connecting ceiling is the
+ * bound a direct-to-Render caller cannot rotate away.
+ */
+export const AUTH_IP_RATE_LIMIT = 30;
+export const AUTH_CONNECTING_IP_RATE_LIMIT = 60;
 export const AUTH_RATE_WINDOW_MS = 15 * 60_000;
 
 export type AccountRecord = {
@@ -382,26 +395,48 @@ export function renameStore(context: SessionContext, name: unknown): StoreRecord
 
 const authAttempts = new Map<string, { startedAt: number; count: number }>();
 
-/**
- * Per IP + email attempt budget for register/login/change-password.
- * Returns true when the attempt is over budget (caller answers 429).
- * Active in tests too, unlike the general API limiter, so the limit is
- * provable; buckets key on email so unrelated accounts never share one.
- */
-export function authRateLimited(ip: string, emailKey: string, now = Date.now()): boolean {
-  const key = `${ip}:${emailKey.toLowerCase()}`;
+function bumpAuthBucket(key: string, now: number): number {
   let bucket = authAttempts.get(key);
   if (!bucket || now - bucket.startedAt >= AUTH_RATE_WINDOW_MS) {
     bucket = { startedAt: now, count: 0 };
     authAttempts.set(key, bucket);
   }
   bucket.count += 1;
+  return bucket.count;
+}
+
+/**
+ * Auth attempt budgets for register/login/change-password. Returns
+ * true when the attempt is over any budget (caller answers 429).
+ * Active in tests too, unlike the general API limiter, so the limits
+ * are provable.
+ *
+ * The per-email budget keys on candidateIp + connectingIp + email
+ * (client-ip.ts): two clients behind different proxy chains get
+ * independent buckets, and a direct-to-Render caller spoofing a
+ * victim's candidate IP cannot burn the victim's budget because the
+ * connecting IP differs. The per-IP-only ceilings key on each address
+ * alone, so rotating emails does not bypass them.
+ */
+export function authRateLimited(
+  identity: { candidateIp: string; connectingIp: string },
+  emailKey: string,
+  now = Date.now(),
+): boolean {
+  const emailCount = bumpAuthBucket(
+    `email:${identity.connectingIp}|${identity.candidateIp}:${emailKey.toLowerCase()}`,
+    now,
+  );
+  const candidateCount = bumpAuthBucket(`ip:${identity.candidateIp}`, now);
+  const connectingCount = bumpAuthBucket(`connecting:${identity.connectingIp}`, now);
   if (authAttempts.size > 5_000) {
     for (const [bucketKey, value] of authAttempts) {
       if (now - value.startedAt >= AUTH_RATE_WINDOW_MS) authAttempts.delete(bucketKey);
     }
   }
-  return bucket.count > AUTH_RATE_LIMIT;
+  return emailCount > AUTH_RATE_LIMIT ||
+    candidateCount > AUTH_IP_RATE_LIMIT ||
+    connectingCount > AUTH_CONNECTING_IP_RATE_LIMIT;
 }
 
 loadAccounts();

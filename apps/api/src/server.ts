@@ -80,10 +80,13 @@ import {
 import {
   getTachiPayInstantPayment,
   listTachiPayInstantPayments,
+  payInstantDemoAllowance,
+  payInstantDemoRefusal,
   restoreTachiPayInstantPayments,
   startTachiPayInstantPayment,
   type TachiPayInstantPayment,
 } from "./tachi-pay-instant.ts";
+import { isPrivateOrLoopbackIp, resolveClientIp } from "./client-ip.ts";
 import {
   getTachiPayVaultPayment,
   listTachiPayVaultPayments,
@@ -99,7 +102,16 @@ export type { IdempotencyRecord, StoreData, WebhookLog } from "./storage.ts";
 
 export const app = Fastify({
   logger: process.env.NODE_ENV !== "test",
-  trustProxy: process.env.VERCEL === "1",
+  // On Vercel the platform overwrites X-Forwarded-For with the client
+  // IP, so forwarded headers are trustworthy there. On Render (and
+  // anywhere else) only honour them when the socket peer is our own
+  // private proxy hop; a public caller connecting directly cannot
+  // spoof request.ip. Auth rate limiting does not rely on request.ip
+  // at all: it resolves candidate + connecting IPs in client-ip.ts,
+  // because the Vercel-rewrite -> Render chain needs both.
+  trustProxy: process.env.VERCEL === "1"
+    ? true
+    : (address: string) => isPrivateOrLoopbackIp(address),
   bodyLimit: 64 * 1024,
 });
 
@@ -901,6 +913,9 @@ function invoiceView(aggregate: InvoiceAggregate, detail = false) {
     pricing: aggregate.pricing,
     sandbox: aggregate.sandbox === true,
     paymentLinkId: aggregate.paymentLinkId,
+    // Demo-pool allowance for this invoice's store, so checkout copy
+    // can say honestly whether instant payment can cover it.
+    payInstantDemo: payInstantDemoAllowance(aggregateStoreId(aggregate), listTachiPayInstantPayments()),
     ...(detail ? { payments } : {}),
   };
 }
@@ -930,6 +945,7 @@ function publicInvoiceView(aggregate: InvoiceAggregate) {
     pricing: aggregate.pricing,
     sandbox: aggregate.sandbox === true,
     paymentLinkId: aggregate.paymentLinkId,
+    payInstantDemo: payInstantDemoAllowance(aggregateStoreId(aggregate), listTachiPayInstantPayments()),
   };
 }
 
@@ -1258,7 +1274,16 @@ app.options("/*", async (_request, reply) => reply.code(204).send());
  * duplicate registration does not say the email is taken.
  */
 function authRateLimitReply(request: any, reply: any, emailKey: string): boolean {
-  if (!authRateLimited(request.ip ?? "unknown", emailKey)) return false;
+  const identity = resolveClientIp({
+    headers: request.headers ?? {},
+    remoteAddress: request.raw?.socket?.remoteAddress ?? request.ip,
+    behindVercel: process.env.VERCEL === "1",
+    // Render sets RENDER=true; its Cloudflare edge sets the
+    // unforgeable CF-Connecting-IP. Tests simulate the chain, so the
+    // header is honoured there too.
+    trustCfConnectingIp: process.env.RENDER === "true" || process.env.NODE_ENV === "test",
+  });
+  if (!authRateLimited(identity, emailKey)) return false;
   reply.header("retry-after", "900");
   reply.code(429).send(envelope(request.id, null, { error: "Too many attempts. Try again later." }));
   return true;
@@ -1507,7 +1532,7 @@ app.get("/api/tachi/telemetry", async (request) => envelope(request.id, {
     customerVault: "GET /api/tachi/customer-vault — the demo customer vault, its spendable balance, and its top-up state",
     pool: "GET /api/overview (operator token) — payInstantPool: usable sats in the finite demo pool pay-instant spends from, with a low-pool warning below 20,000 sats. Usable is the recorded funding VTXO, not the spendable total: refund VTXOs are not re-recorded, so pay-instant cannot spend them.",
     topUp: "POST /api/tachi/customer-vault/top-up (env-gated, admin token) — one 50,000-sat L1 deposit from the completed fund run, then register; yields one spendable VTXO",
-    start: "POST /api/tachi/invoices/:id/pay-instant (env-gated; checkout token for that invoice, or the operator token)",
+    start: "POST /api/tachi/invoices/:id/pay-instant (env-gated; checkout token for that invoice, or the operator token; registered stores share a capped lifetime demo allowance — 2,500 sats per invoice and per store, 5,000 across all registered stores — the legacy operator store is uncapped)",
     status: "GET /api/tachi/invoices/:id/pay-instant/:paymentId",
     scope: "Instant merchant settlement: an owner-signed Tachi transfer from the funded customer vault to the merchant's x-only key, commit awaited, invoice marked paid. No block confirmation on the payment leg. The change VTXO is owned by the customer vault's own x-only key, so it becomes the next payment's input — one top-up funds payments until its balance runs out. The merchant VTXO is owned by the merchant's key, so the merchant can re-spend it with their own signature.",
   },
@@ -1772,9 +1797,6 @@ app.post("/api/tachi/invoices/:id/pay-instant", async (request: any, reply) => {
   if (aggregate.sandbox) {
     return reply.code(409).send(envelope(request.id, null, { error: "This is a test invoice. Use test payment. No bitcoin moves." }));
   }
-  if (!isTachiFundEnabled()) {
-    return reply.code(503).send(envelope(request.id, null, { error: "Tachi instant settlement is not enabled: set SATSLOOM_TACHI_FUND_ENABLED=true to opt in." }));
-  }
   if (aggregate.invoice.status !== "pending") {
     return reply.code(409).send(envelope(request.id, null, { error: `Invoice is ${aggregate.invoice.status}; only a pending invoice can be paid instantly` }));
   }
@@ -1784,6 +1806,22 @@ app.post("/api/tachi/invoices/:id/pay-instant", async (request: any, reply) => {
   const inFlight = inFlightTachiPayment(aggregate.invoice.id);
   if (inFlight) {
     return reply.code(409).send(envelope(request.id, null, { error: `A ${inFlight.rail} payment for this invoice is already in flight (payment ${inFlight.id}); wait for it to settle or fail before starting another` }));
+  }
+  // Demo-pool guard: a registered store may only spend a small
+  // lifetime allowance from the operator-funded customer vault (see
+  // tachi-pay-instant.ts). Checked before the vault existence checks
+  // so the refusal is deterministic, and again inside
+  // startTachiPayInstantPayment as the race-proof backstop.
+  const demoRefusal = payInstantDemoRefusal(
+    aggregateStoreId(aggregate),
+    aggregate.invoice.amountSats,
+    listTachiPayInstantPayments(),
+  );
+  if (demoRefusal) {
+    return reply.code(403).send(envelope(request.id, null, { error: demoRefusal }));
+  }
+  if (!isTachiFundEnabled()) {
+    return reply.code(503).send(envelope(request.id, null, { error: "Tachi instant settlement is not enabled: set SATSLOOM_TACHI_FUND_ENABLED=true to opt in." }));
   }
   if (!getMerchantVault(aggregateStoreId(aggregate))) {
     return reply.code(409).send(envelope(request.id, null, { error: "No merchant vault exists yet; create one first (POST /api/tachi/merchant-vault)" }));
@@ -2060,6 +2098,7 @@ app.post("/api/invoices", async (request: any, reply) => {
     paymentUrl: `/#checkout/${issued.invoice.id}`,
     pricing: issued.aggregate?.pricing,
     sandbox: issued.aggregate?.sandbox === true,
+    payInstantDemo: payInstantDemoAllowance(storeId, listTachiPayInstantPayments()),
   }, { simulation: demoMode });
   return { status: 200, body: response };
   });
