@@ -104,3 +104,45 @@ would need a new API cookie + CSRF contract (the backend contract is
 bearer-only) and is the right upgrade before mainnet. The operator
 token stays tab-scoped in sessionStorage. No email verification or
 password reset exists yet — the register screen says so.
+
+## Webhook endpoints (16 Dec 2026)
+
+Merchant webhook endpoints are self-serve (console CRUD, per-endpoint
+signing secret shown once at creation/rotation, test deliveries, delivery
+log with dead letters and retry) over the existing durable outbox. The
+threat model is SSRF plus secret handling:
+
+- **Who can point traffic:** endpoint management is console-only
+  (session/operator/demo). Store API keys — including `webhooks:manage`,
+  which keeps delivery-log reads and redelivery — are denied, so a leaked
+  key cannot redirect future events, mint signing secrets, or probe
+  targets with test deliveries. Endpoints are store-scoped; cross-store
+  ids answer 404. Max 20 endpoints per store.
+- **Where traffic may go:** public HTTPS domain names only at creation
+  (no IP literals, localhost, `.local`/`.internal`, credentials, query,
+  fragment), re-validated on every attempt. At delivery time the
+  hostname is resolved (A+AAAA) and every answer must be a public
+  address — private, loopback, link-local incl. 169.254.169.254, CGNAT,
+  documentation, benchmarking, multicast and reserved ranges refused,
+  IPv4 and IPv6 including IPv4-mapped/NAT64 forms — and the socket is
+  pinned to a validated address with the hostname as TLS servername, so
+  DNS rebinding between check and connect does not steer the POST.
+  Redirects are never followed; each attempt has a 5s hard deadline and
+  a 64 KiB response-read cap. The single exception is the explicit
+  local-dev opt-in `SATSLOOM_WEBHOOK_ALLOW_HTTP_LOCALHOST=true` (plain
+  HTTP to localhost only); it must stay off in production.
+- **Secrets at rest:** a signing secret must be recoverable to sign, so
+  it is AES-256-GCM-encrypted in the commerce document (mirrored to
+  Postgres) whenever key material exists in the host environment —
+  `SATSLOOM_WEBHOOK_ENCRYPTION_KEY`, else `SATSLOOM_VAULT_KEY`, else
+  `SATSLOOM_ADMIN_TOKEN`, else `SATSLOOM_PROOF_SECRET` — domain-separated
+  from vault-mnemonic encryption. With none set (local demo) it is stored
+  with an explicit `plain:` prefix in the mode-0600 file, like vault
+  mnemonics without `SATSLOOM_VAULT_KEY`. Rotating the environment value
+  an endpoint was encrypted under fails its deliveries visibly until the
+  endpoint secret is rotated in the console; ciphertext is never
+  overwritten by a failed decrypt.
+- **Legacy path:** the env-gated store/per-invoice `webhookUrl`
+  (allow-listed origin + global secret) is unchanged for existing
+  stores. A URL that is both legacy and an enabled endpoint is delivered
+  once, endpoint-signed, so migration does not double-deliver.

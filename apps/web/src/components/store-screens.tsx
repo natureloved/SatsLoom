@@ -53,7 +53,28 @@ type Delivery = {
   status: number | "error";
   timestamp: string;
   url?: string;
+  endpointId?: string;
+  attempts?: number;
+  deliveryState?: "pending" | "delivered" | "dead";
+  error?: string;
+  nextAttemptAt?: string;
 };
+
+type WebhookEndpoint = {
+  id: string;
+  url: string;
+  description?: string;
+  enabled: boolean;
+  secretPrefix: string;
+  createdAt: string;
+};
+
+function deliveryLabel(row: Delivery): string {
+  if (row.deliveryState === "delivered") return "Delivered";
+  if (row.deliveryState === "dead") return "Dead letter";
+  if (row.deliveryState === "pending") return row.attempts ? "Retrying" : "Pending";
+  return typeof row.status === "number" && row.status >= 200 && row.status < 300 ? "Delivered" : "Failed";
+}
 
 const SCOPES: Array<{ id: string; label: string }> = [
   { id: "invoices:write", label: "Create payments" },
@@ -462,20 +483,44 @@ export function DeveloperScreen() {
   const [scopes, setScopes] = useState<string[]>(["invoices:write"]);
   const [secret, setSecret] = useState("");
   const [deliveries, setDeliveries] = useState<Delivery[]>([]);
-  const [webhookUrl, setWebhookUrl] = useState("");
+  const [endpoints, setEndpoints] = useState<WebhookEndpoint[]>([]);
+  const [endpointUrl, setEndpointUrl] = useState("");
+  const [endpointDescription, setEndpointDescription] = useState("");
+  const [endpointSecret, setEndpointSecret] = useState("");
+  const [editingId, setEditingId] = useState("");
+  const [editUrl, setEditUrl] = useState("");
+  const [editDescription, setEditDescription] = useState("");
+  const [legacyWebhookUrl, setLegacyWebhookUrl] = useState("");
+  const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
   const load = async () => {
     const headers = authHeaders();
-    const [keyBody, hookBody, settings] = await Promise.all([
+    const [keyBody, hookBody, endpointBody, settings] = await Promise.all([
       apiFetch<{ keys: ApiKey[] }>("/api/keys", { headers }),
       apiFetch<Delivery[]>("/api/webhooks", { headers }),
+      apiFetch<{ endpoints: WebhookEndpoint[] }>("/api/webhook-endpoints", { headers }),
       apiFetch<{ webhookUrl?: string }>("/api/store/settings", { headers }),
     ]);
     setKeys(keyBody.data.keys ?? []);
     setDeliveries(hookBody.data ?? []);
-    setWebhookUrl(settings.data.webhookUrl ?? "");
+    setEndpoints(endpointBody.data.endpoints ?? []);
+    setLegacyWebhookUrl(settings.data.webhookUrl ?? "");
+  };
+
+  const endpointAction = async (run: () => Promise<void>) => {
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      await run();
+      await load();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setBusy(false);
+    }
   };
 
   useEffect(() => {
@@ -553,31 +598,168 @@ export function DeveloperScreen() {
       </section>
       <section className="mc-panel">
         <h2>Webhooks</h2>
+        <p className="mc-muted">
+          Add an endpoint and SatsLoom posts every invoice event to it, signed with that
+          endpoint&apos;s own secret. Verify the x-satsloom-signature header
+          over the raw body before trusting an event, and ignore event ids you have seen.
+        </p>
+        {notice && <p className="mc-notice" role="status">{notice}</p>}
         <form className="mc-form" onSubmit={(event) => {
           event.preventDefault();
-          setBusy(true);
-          setError("");
-          apiFetch("/api/store/settings", {
-            method: "POST",
-            headers: authHeaders(),
-            body: JSON.stringify({ webhookUrl: webhookUrl.trim() }),
-          }).then(() => load()).catch((cause) => setError(cause instanceof Error ? cause.message : String(cause))).finally(() => setBusy(false));
+          void endpointAction(async () => {
+            const body = await apiFetch<WebhookEndpoint & { secret: string }>("/api/webhook-endpoints", {
+              method: "POST",
+              headers: authHeaders(),
+              body: JSON.stringify({ url: endpointUrl.trim(), description: endpointDescription.trim() || undefined }),
+            });
+            setEndpointSecret(body.data.secret);
+            setEndpointUrl("");
+            setEndpointDescription("");
+          });
         }}>
-          <label>Delivery address<input value={webhookUrl} onChange={(event) => setWebhookUrl(event.target.value)} placeholder="https://" /></label>
-          <button type="submit" className="mc-primary" disabled={busy}>Save</button>
+          <label>Endpoint address<input value={endpointUrl} onChange={(event) => setEndpointUrl(event.target.value)} placeholder="https://your-shop.example/hooks/satsloom" inputMode="url" required /></label>
+          <label>Description<input value={endpointDescription} onChange={(event) => setEndpointDescription(event.target.value)} placeholder="Shop backend" /></label>
+          <button type="submit" className="mc-primary" disabled={busy}>{busy ? "Saving…" : "Add endpoint"}</button>
         </form>
-        <p className="mc-muted">The address has to be on the server allow list. Each delivery is signed.</p>
-        {deliveries.length === 0 ? <p className="mc-muted">No deliveries yet.</p> : (
+        {endpointSecret && (
+          <div className="mc-issued">
+            <p>Copy this signing secret now. It will not be shown again.</p>
+            <code>{endpointSecret}</code>
+            <span className="mc-links">
+              <button type="button" className="mc-text" onClick={() => navigator.clipboard.writeText(endpointSecret)}>Copy secret</button>
+              <button type="button" className="mc-text" onClick={() => setEndpointSecret("")}>Done</button>
+            </span>
+          </div>
+        )}
+        {legacyWebhookUrl && (
+          <div className="mc-issued">
+            <p>
+              Legacy delivery address <code>{legacyWebhookUrl}</code> is still active (server
+              allow list + global secret). Add it as an endpoint above, then clear the legacy
+              address so events are not sent twice.
+            </p>
+            <button type="button" className="mc-text mc-text-danger" disabled={busy} onClick={() => {
+              void endpointAction(async () => {
+                await apiFetch("/api/store/settings", {
+                  method: "POST",
+                  headers: authHeaders(),
+                  body: JSON.stringify({ webhookUrl: "" }),
+                });
+                setNotice("Legacy delivery address cleared.");
+              });
+            }}>Clear legacy address</button>
+          </div>
+        )}
+        {endpoints.length === 0 ? <EmptyNote>No webhook endpoints yet.</EmptyNote> : (
+          <ul className="mc-list">
+            {endpoints.map((endpoint) => (
+              <li key={endpoint.id} className={endpoint.enabled ? undefined : "mc-row-dim"}>
+                <strong className="mc-endpoint-url">{endpoint.url}</strong>
+                <span>
+                  {endpoint.description ? `${endpoint.description} · ` : ""}
+                  <span className={endpoint.enabled ? "mc-delivery-ok" : "mc-delivery-bad"}>{endpoint.enabled ? "Enabled" : "Disabled"}</span>
+                  {` · secret ${endpoint.secretPrefix}…`}
+                </span>
+                {editingId === endpoint.id ? (
+                  <form className="mc-form" onSubmit={(event) => {
+                    event.preventDefault();
+                    void endpointAction(async () => {
+                      await apiFetch(`/api/webhook-endpoints/${endpoint.id}`, {
+                        method: "PATCH",
+                        headers: authHeaders(),
+                        body: JSON.stringify({ url: editUrl.trim(), description: editDescription.trim() }),
+                      });
+                      setEditingId("");
+                      setNotice("Endpoint saved.");
+                    });
+                  }}>
+                    <label>Endpoint address<input value={editUrl} onChange={(event) => setEditUrl(event.target.value)} inputMode="url" required /></label>
+                    <label>Description<input value={editDescription} onChange={(event) => setEditDescription(event.target.value)} /></label>
+                    <span className="mc-links">
+                      <button type="submit" className="mc-text" disabled={busy}>Save</button>
+                      <button type="button" className="mc-text" onClick={() => setEditingId("")}>Cancel</button>
+                    </span>
+                  </form>
+                ) : (
+                  <span className="mc-links">
+                    <button type="button" className="mc-text" disabled={busy} onClick={() => {
+                      void endpointAction(async () => {
+                        const body = await apiFetch<Delivery>(`/api/webhook-endpoints/${endpoint.id}/test`, {
+                          method: "POST", headers: authHeaders(), body: "{}",
+                        });
+                        setNotice(
+                          body.data.deliveryState === "delivered"
+                            ? "Test delivery received by your endpoint."
+                            : `Test delivery ${deliveryLabel(body.data).toLowerCase()}${body.data.error ? `: ${body.data.error}` : ""}`,
+                        );
+                      });
+                    }}>Send test</button>
+                    <button type="button" className="mc-text" onClick={() => {
+                      setEditingId(endpoint.id);
+                      setEditUrl(endpoint.url);
+                      setEditDescription(endpoint.description ?? "");
+                    }}>Edit</button>
+                    <button type="button" className="mc-text" disabled={busy} onClick={() => {
+                      void endpointAction(async () => {
+                        await apiFetch(`/api/webhook-endpoints/${endpoint.id}`, {
+                          method: "PATCH",
+                          headers: authHeaders(),
+                          body: JSON.stringify({ enabled: !endpoint.enabled }),
+                        });
+                      });
+                    }}>{endpoint.enabled ? "Disable" : "Enable"}</button>
+                    <button type="button" className="mc-text" disabled={busy} onClick={() => {
+                      void endpointAction(async () => {
+                        const body = await apiFetch<WebhookEndpoint & { secret: string }>(
+                          `/api/webhook-endpoints/${endpoint.id}/rotate-secret`,
+                          { method: "POST", headers: authHeaders(), body: "{}" },
+                        );
+                        setEndpointSecret(body.data.secret);
+                        setNotice("Secret rotated. The old secret stops working now.");
+                      });
+                    }}>Rotate secret</button>
+                    <button type="button" className="mc-text mc-text-danger" disabled={busy} onClick={() => {
+                      if (!window.confirm("Delete this webhook endpoint? Events will stop going to it.")) return;
+                      void endpointAction(async () => {
+                        await apiFetch(`/api/webhook-endpoints/${endpoint.id}`, {
+                          method: "DELETE", headers: authHeaders(),
+                        });
+                        setNotice("Endpoint deleted.");
+                      });
+                    }}>Delete</button>
+                  </span>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+        <h3>Deliveries</h3>
+        {deliveries.length === 0 ? <p className="mc-muted">No deliveries yet. Send a test to see one here.</p> : (
           <ul className="mc-list">
             {deliveries.slice().reverse().slice(0, 20).map((row) => (
               <li key={row.id}>
                 <strong>{row.event}</strong>
-                <span><span className={typeof row.status === "number" && row.status >= 200 && row.status < 300 ? "mc-delivery-ok" : "mc-delivery-bad"}>{String(row.status)}</span> · {new Date(row.timestamp).toLocaleString()}</span>
-                <button type="button" className="mc-text" onClick={() => {
-                  apiFetch(`/api/webhooks/${row.id}/redeliver`, { method: "POST", headers: authHeaders(), body: "{}" })
-                    .then(() => load())
-                    .catch((cause) => setError(cause instanceof Error ? cause.message : String(cause)));
-                }}>Send again</button>
+                <span>
+                  <span className={row.deliveryState === "delivered" ? "mc-delivery-ok" : "mc-delivery-bad"}>
+                    {deliveryLabel(row)}
+                  </span>
+                  {typeof row.status === "number" && row.status > 0 ? ` · HTTP ${row.status}` : ""}
+                  {row.attempts ? ` · ${row.attempts} attempt${row.attempts === 1 ? "" : "s"}` : ""}
+                  {` · ${new Date(row.timestamp).toLocaleString()}`}
+                </span>
+                {row.url && <span className="mc-muted mc-endpoint-url">{row.url}</span>}
+                {row.error && <span className="mc-muted">{row.error}</span>}
+                {row.deliveryState === "pending" && row.nextAttemptAt && (
+                  <span className="mc-muted">Next retry {new Date(row.nextAttemptAt).toLocaleTimeString()}</span>
+                )}
+                <span className="mc-links">
+                  <button type="button" className="mc-text" disabled={busy} onClick={() => {
+                    void endpointAction(async () => {
+                      await apiFetch(`/api/webhooks/${row.id}/redeliver`, { method: "POST", headers: authHeaders(), body: "{}" });
+                      setNotice("Delivery sent again.");
+                    });
+                  }}>{row.deliveryState === "dead" ? "Retry" : "Send again"}</button>
+                </span>
               </li>
             ))}
           </ul>

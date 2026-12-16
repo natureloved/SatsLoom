@@ -38,6 +38,13 @@ services:
         sync: false
       - key: SATSLOOM_PROOF_SECRET
         sync: false
+      # Optional, recommended: encrypts merchant webhook endpoint signing
+      # secrets at rest. Without it the admin token above is used as key
+      # material, so endpoints still work with no extra configuration.
+      - key: SATSLOOM_WEBHOOK_ENCRYPTION_KEY
+        sync: false
+      # Legacy env-gated webhook destination only; merchant endpoints in
+      # the console need neither of these. May stay empty.
       - key: SATSLOOM_WEBHOOK_SECRET
         sync: false
       - key: SATSLOOM_WEBHOOK_ALLOWED_ORIGINS

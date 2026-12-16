@@ -37,6 +37,12 @@ export function scopeForRoute(method: string, routePath: string): ApiScope | "pu
     "POST /api/merchant/payouts/:id/cancel": "payouts:write",
     "GET /api/webhooks": "webhooks:manage",
     "POST /api/webhooks/:id/redeliver": "webhooks:manage",
+    // Webhook ENDPOINT management (/api/webhook-endpoints*) is deliberately
+    // absent: it resolves to "admin" below, so store API keys are denied.
+    // Creating/rotating endpoints mints signing secrets and points server
+    // traffic at a new URL; like API keys and settings, that is console
+    // (session/operator) work. A webhooks:manage key can still read the
+    // delivery log and redeliver, which cannot redirect future events.
   };
   return table[key] ?? "admin";
 }

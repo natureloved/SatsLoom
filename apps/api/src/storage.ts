@@ -23,6 +23,11 @@ export type WebhookLog = {
   /** Delivery attempts so far, and where the outbox entry stands. */
   attempts?: number;
   deliveryState?: "pending" | "delivered" | "dead";
+  /** Merchant endpoint this delivery went to; absent for legacy destinations. */
+  endpointId?: string;
+  /** When the next retry is due (pending deliveries). */
+  nextAttemptAt?: string;
+  deliveredAt?: string;
 };
 
 /** A Lightning payment request persisted so a restart can restore its watch. */
@@ -35,6 +40,8 @@ export type StoredLightningRequest = {
 export type WebhookOutboxEntry = {
   id: string;
   storeId?: string;
+  /** Merchant endpoint to sign with; absent for legacy env-gated destinations. */
+  endpointId?: string;
   eventId: string;
   invoiceId: string;
   event: string;

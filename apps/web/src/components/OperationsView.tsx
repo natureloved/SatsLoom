@@ -469,7 +469,7 @@ export function OperationsView({
                     <div className="empty-state">
                       <div className="empty-icon">🔔</div>
                       <div className="empty-title">No webhook deliveries dispatched yet</div>
-                      <div className="empty-desc">Delivery requires an exact HTTPS origin allow-list and signing secret in the API configuration. No arbitrary webhook target is accepted.</div>
+                      <div className="empty-desc">Add a webhook endpoint under API keys and webhooks in the merchant console. Deliveries are signed per endpoint; private-network targets are refused.</div>
                     </div>
                   </td>
                 </tr>

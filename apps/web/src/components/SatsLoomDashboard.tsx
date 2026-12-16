@@ -173,7 +173,7 @@ export function SatsLoomDashboard({
     transactions: {
       eyebrow: "SIMULATION RECORDS · NO FUNDS MOVED",
       title: "Demo events & webhook logs",
-      subtitle: "Inspect state changes and allow-listed webhook attempts from this process; records are not Bitcoin transactions.",
+      subtitle: "Inspect state changes and webhook delivery attempts from this process; records are not Bitcoin transactions.",
     },
     automations: {
       eyebrow: "HTTP 402 PAYMENT REQUIRED · AUTONOMOUS AGENTS",

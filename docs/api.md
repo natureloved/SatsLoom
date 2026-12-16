@@ -42,8 +42,8 @@ Create a key with `POST /api/keys` (`label`, `scopes`) while signed in.
 The response includes `secret` once. Later reads return `prefix` only.
 `POST /api/keys/:id/revoke` stops the key. A test key works only while
 that store's Settings → Test mode is on, and a live key only while it
-is off. Keys cannot reach settings, key management, account, or
-operator routes.
+is off. Keys cannot reach settings, key management, webhook endpoint
+management, account, or operator routes.
 
 Permissions:
 
@@ -104,19 +104,33 @@ A `tb1…` address, or a mainnet address, is stored as `not-sent` with `executed
 
 ## Webhooks
 
-Set a store URL with `POST /api/store/settings` `{ "webhookUrl": "https://shop.example/satsloom" }`, or pass `webhookUrl` on an invoice. Both require `SATSLOOM_WEBHOOK_SECRET` and an exact HTTPS origin in `SATSLOOM_WEBHOOK_ALLOWED_ORIGINS`.
+Merchants manage webhook **endpoints** themselves — no server configuration. In the console: **API keys → Webhooks**. Over the API (signed-in session or operator token; store API keys cannot manage endpoints):
 
-The body is JSON. Headers:
+| Route | What it does |
+|---|---|
+| `GET /api/webhook-endpoints` | List this store's endpoints (never the secret; only its prefix) |
+| `POST /api/webhook-endpoints` `{ "url": "https://shop.example/hooks/satsloom", "description": "Shop backend" }` | Create (max 20 per store). The response includes the signing `secret` **once** |
+| `PATCH /api/webhook-endpoints/:id` `{ "url"?, "description"?, "enabled"? }` | Edit / disable / enable |
+| `DELETE /api/webhook-endpoints/:id` | Delete |
+| `POST /api/webhook-endpoints/:id/rotate-secret` | New signing secret, shown once; the old one stops working immediately |
+| `POST /api/webhook-endpoints/:id/test` | Send a signed `webhook.test` delivery now; returns the delivery row |
+
+Endpoints are store-scoped: another store's endpoint id answers 404. A store API key with `webhooks:manage` can read the delivery log and redeliver (below), but endpoint creation/rotation/test is console-only, like API keys and settings — a leaked key must not redirect future events or mint signing secrets.
+
+Endpoint addresses must be public `https://` domain names: no IP literals, `localhost`, `.local`/`.internal` names, credentials, query strings, or fragments. (Local development only: `SATSLOOM_WEBHOOK_ALLOW_HTTP_LOCALHOST=true` additionally allows plain HTTP to localhost so a receiver can run on your machine. Never enable it in production.) At delivery time the hostname is re-resolved and **every** answer must be a public address — private, loopback, link-local (including the cloud metadata address), and reserved ranges are refused for IPv4 and IPv6 — then the connection is pinned to a validated address, redirects are never followed (answer 2xx at the configured address), and each attempt times out after 5 seconds with the response read capped at 64 KiB.
+
+Every enabled endpoint receives every invoice event for its store. The body is JSON. Headers:
 
 | Header | Value |
 |---|---|
 | `x-satsloom-event` | Event name |
-| `x-satsloom-delivery` | Delivery id |
-| `x-satsloom-signature` | `sha256=` plus HMAC-SHA256 of the raw body, keyed with `SATSLOOM_WEBHOOK_SECRET` |
+| `x-satsloom-delivery` | Delivery id (stable across retries) |
+| `x-satsloom-endpoint` | Endpoint id (endpoint deliveries only) |
+| `x-satsloom-signature` | `sha256=` plus HMAC-SHA256 of the raw body, keyed with that endpoint's signing secret |
 
-Events a merchant should handle: `invoice.created`, `invoice.settled`, `invoice.refunded`. Mark an order paid only on `invoice.settled`. In live mode that event has `"simulation": false`. A test-mode payment has `"simulation": true` and `"sandbox": true`.
+Events a merchant should handle: `invoice.created`, `invoice.settled`, `invoice.refunded`, plus `webhook.test` for test deliveries. Mark an order paid only on `invoice.settled`. In live mode that event has `"simulation": false`. A test-mode payment has `"simulation": true` and `"sandbox": true`.
 
-Verify the signature over the raw bytes before parsing, and compare in constant time:
+Verify the signature over the raw bytes before parsing, compare in constant time, reject stale `timestamp`s, and deduplicate on `eventId`:
 
 ```js
 import { createHmac, timingSafeEqual } from "node:crypto";
@@ -128,9 +142,13 @@ export function signedBySatsLoom(secret, rawBody, header) {
 }
 ```
 
-Deliveries go through a durable outbox: each one is persisted before the first attempt, retried with backoff (8 attempts over roughly an hour) when the receiver is down or answers non-2xx, deduplicated by event id, and resumed after an API restart. The delivery `id` in the body and `x-satsloom-delivery` header is stable across retries, so receivers can deduplicate on it. After the attempt budget the delivery dead-letters and stays visible in the log with `deliveryState: "dead"`.
+Deliveries go through a durable outbox: each one is persisted before the first attempt, retried with backoff (8 attempts over roughly an hour) when the receiver is down or answers non-2xx, deduplicated by event id + endpoint, and resumed after an API restart. After the attempt budget the delivery dead-letters and stays visible in the log with `deliveryState: "dead"`. Disabling or deleting an endpoint dead-letters its queued deliveries immediately, with the reason in the log.
 
-`GET /api/webhooks` is the recent delivery log, including `attempts` and `deliveryState` (`pending`, `delivered`, or `dead`). The stored URL is the origin only. `POST /api/webhooks/:id/redeliver` sends that delivery again as a new event, with a new id and timestamp.
+`GET /api/webhooks` is the recent delivery log, including `endpointId`, `attempts`, `deliveryState` (`pending`, `delivered`, or `dead`), `error`, and `nextAttemptAt`. The stored URL is the origin only. `POST /api/webhooks/:id/redeliver` sends that delivery again as a new event, with a new id and timestamp, to the same endpoint (which must still exist and be enabled).
+
+Signing secrets are stored AES-256-GCM-encrypted when key material is configured — `SATSLOOM_WEBHOOK_ENCRYPTION_KEY` preferred, else `SATSLOOM_VAULT_KEY`, `SATSLOOM_ADMIN_TOKEN`, or `SATSLOOM_PROOF_SECRET`. Rotating that environment value makes existing endpoint secrets undecryptable (deliveries fail visibly); rotate each endpoint secret in the console to re-encrypt under the new value.
+
+**Legacy path.** The older single store URL (`POST /api/store/settings` `{ "webhookUrl": ... }`) and per-invoice `webhookUrl` still work, signed with `SATSLOOM_WEBHOOK_SECRET` and requiring an exact HTTPS origin in `SATSLOOM_WEBHOOK_ALLOWED_ORIGINS`. They are kept for stores already configured that way; new integrations should use endpoints. To migrate, add the same address as an endpoint, then clear the legacy address — while both exist, that URL is delivered once, endpoint-signed.
 
 ## Plugins
 

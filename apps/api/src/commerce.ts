@@ -7,6 +7,7 @@ import type { BtcPrices } from "./rates.ts";
 import { LEGACY_STORE_ID } from "./accounts.ts";
 import { satsloomDataDir } from "./data-dir.ts";
 import { scheduleDurableSync } from "./durable-sync.ts";
+import { decryptWebhookSecret, encryptWebhookSecret, newWebhookSecret } from "./webhook-secret.ts";
 
 /**
  * Store settings, API keys, payment links, and merchant payout history,
@@ -129,6 +130,36 @@ export type MerchantPayout = {
   createdAt: string;
 };
 
+/**
+ * A merchant-managed webhook endpoint (self-serve). The signing secret is
+ * shown once at creation/rotation and stored encrypted (see
+ * webhook-secret.ts); `secretPrefix` is the only part ever listed again.
+ * The legacy single store webhookUrl in settings keeps working alongside
+ * endpoints — see README "Webhooks".
+ */
+export type WebhookEndpointRecord = {
+  id: string;
+  storeId?: string;
+  url: string;
+  description?: string;
+  enabled: boolean;
+  /** `enc:v1:...` ciphertext, or `plain:...` when no key is configured. */
+  secretStored: string;
+  secretPrefix: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type PublicWebhookEndpoint = {
+  id: string;
+  url: string;
+  description?: string;
+  enabled: boolean;
+  secretPrefix: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
 export type SpendableCredit = {
   vtxoId: string;
   storeId?: string;
@@ -150,13 +181,15 @@ type CommerceState = {
   spentVtxos: string[];
   /** Inputs held by an in-flight withdrawal; persisted so a restart keeps the hold. */
   vtxoReservations: VtxoReservation[];
+  /** Merchant-managed webhook endpoints; absent in pre-endpoint files. */
+  webhookEndpoints: WebhookEndpointRecord[];
   lastPrices?: BtcPrices;
 };
 
 const DEFAULT_SETTINGS: StoreSettings = { currency: "sats", sandbox: false };
 
 function emptyState(): CommerceState {
-  return { settings: { ...DEFAULT_SETTINGS }, settingsByStore: {}, keys: [], links: [], items: [], payouts: [], credits: [], spentVtxos: [], vtxoReservations: [] };
+  return { settings: { ...DEFAULT_SETTINGS }, settingsByStore: {}, keys: [], links: [], items: [], payouts: [], credits: [], spentVtxos: [], vtxoReservations: [], webhookEndpoints: [] };
 }
 
 /** The store a record belongs to; pre-accounts records are the legacy store's. */
@@ -233,6 +266,10 @@ export function loadCommerce(): void {
       vtxoReservations: Array.isArray(parsed.vtxoReservations)
         ? parsed.vtxoReservations.filter((row): row is VtxoReservation =>
             Boolean(row) && typeof row.vtxoId === "string" && typeof row.token === "string" && typeof row.expiresAt === "string")
+        : [],
+      webhookEndpoints: Array.isArray(parsed.webhookEndpoints)
+        ? parsed.webhookEndpoints.filter((row): row is WebhookEndpointRecord =>
+            Boolean(row) && typeof row.id === "string" && typeof row.url === "string" && typeof row.secretStored === "string")
         : [],
       lastPrices: parsed.lastPrices,
     };
@@ -345,6 +382,110 @@ export function lookupApiKey(secret: string): ApiKeyRecord | null {
     return actual.length === expected.length && timingSafeEqual(actual, expected);
   });
   return key ?? null;
+}
+
+/* --------------------------------------------------- webhook endpoints */
+
+export const MAX_WEBHOOK_ENDPOINTS_PER_STORE = 20;
+
+export function publicWebhookEndpoint(endpoint: WebhookEndpointRecord): PublicWebhookEndpoint {
+  return {
+    id: endpoint.id,
+    url: endpoint.url,
+    description: endpoint.description,
+    enabled: endpoint.enabled,
+    secretPrefix: endpoint.secretPrefix,
+    createdAt: endpoint.createdAt,
+    updatedAt: endpoint.updatedAt,
+  };
+}
+
+/** Create an endpoint; the returned secret is the only time it is shown. */
+export function createWebhookEndpoint(input: {
+  url: string;
+  description?: string;
+  storeId?: string;
+}): { endpoint: PublicWebhookEndpoint; secret: string } {
+  const storeId = input.storeId || LEGACY_STORE_ID;
+  const existing = state.webhookEndpoints.filter((row) => recordStoreId(row) === storeId).length;
+  if (existing >= MAX_WEBHOOK_ENDPOINTS_PER_STORE) {
+    throw new Error(`This store already has ${MAX_WEBHOOK_ENDPOINTS_PER_STORE} webhook endpoints. Delete one first.`);
+  }
+  const secret = newWebhookSecret();
+  const now = new Date().toISOString();
+  const record: WebhookEndpointRecord = {
+    id: `whe_${randomBytes(9).toString("base64url")}`,
+    storeId,
+    url: input.url,
+    description: input.description,
+    enabled: true,
+    secretStored: encryptWebhookSecret(secret),
+    secretPrefix: secret.slice(0, 12),
+    createdAt: now,
+    updatedAt: now,
+  };
+  state.webhookEndpoints.push(record);
+  persist();
+  return { endpoint: publicWebhookEndpoint(record), secret };
+}
+
+export function listWebhookEndpoints(storeId: string = LEGACY_STORE_ID): PublicWebhookEndpoint[] {
+  return state.webhookEndpoints
+    .filter((row) => recordStoreId(row) === storeId)
+    .map(publicWebhookEndpoint);
+}
+
+/** Enabled endpoints that receive a store's invoice events. */
+export function enabledWebhookEndpoints(storeId: string): WebhookEndpointRecord[] {
+  return state.webhookEndpoints.filter((row) => recordStoreId(row) === storeId && row.enabled);
+}
+
+/** Store-scoped lookup: another store's endpoint is indistinguishable from absent. */
+export function getWebhookEndpoint(id: string, storeId: string): WebhookEndpointRecord | null {
+  return state.webhookEndpoints.find((row) => row.id === id && recordStoreId(row) === storeId) ?? null;
+}
+
+export function updateWebhookEndpoint(
+  id: string,
+  storeId: string,
+  patch: { url?: string; description?: string; enabled?: boolean },
+): PublicWebhookEndpoint | null {
+  const record = getWebhookEndpoint(id, storeId);
+  if (!record) return null;
+  if (typeof patch.url === "string") record.url = patch.url;
+  if (patch.description !== undefined) record.description = patch.description || undefined;
+  if (typeof patch.enabled === "boolean") record.enabled = patch.enabled;
+  record.updatedAt = new Date().toISOString();
+  persist();
+  return publicWebhookEndpoint(record);
+}
+
+export function deleteWebhookEndpoint(id: string, storeId: string): boolean {
+  const index = state.webhookEndpoints.findIndex((row) => row.id === id && recordStoreId(row) === storeId);
+  if (index < 0) return false;
+  state.webhookEndpoints.splice(index, 1);
+  persist();
+  return true;
+}
+
+/** Replace the signing secret; the new secret is shown once, the old stops working immediately. */
+export function rotateWebhookEndpointSecret(
+  id: string,
+  storeId: string,
+): { endpoint: PublicWebhookEndpoint; secret: string } | null {
+  const record = getWebhookEndpoint(id, storeId);
+  if (!record) return null;
+  const secret = newWebhookSecret();
+  record.secretStored = encryptWebhookSecret(secret);
+  record.secretPrefix = secret.slice(0, 12);
+  record.updatedAt = new Date().toISOString();
+  persist();
+  return { endpoint: publicWebhookEndpoint(record), secret };
+}
+
+/** The signing secret for a delivery. Throws when it cannot be decrypted. */
+export function webhookEndpointSecret(record: WebhookEndpointRecord): string {
+  return decryptWebhookSecret(record.secretStored);
 }
 
 export function createPaymentLink(input: { title: string; kind: "fixed" | "open"; currency: StoreCurrency; amount?: string; note?: string; storeId?: string }): PaymentLink {

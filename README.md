@@ -128,6 +128,8 @@ Test mode (Settings) marks new invoices as practice: the console banner says not
 
 Any site can paste `pay.js` (see `/example-store.html`). WooCommerce is `plugins/woocommerce/satsloom-gateway`. Request and webhook details are in [docs/api.md](docs/api.md).
 
+**Webhooks are self-serve.** Under **API keys → Webhooks** a merchant adds up to 20 endpoints (public `https://` addresses), each with its own signing secret shown once at creation/rotation, sends a signed test delivery, and watches the delivery log (status, attempts, last error, dead letters, retry). Endpoint management is console-only (signed-in session or operator); a store API key with `webhooks:manage` can read the delivery log and redeliver, but cannot create endpoints or rotate secrets. Deliveries go through the durable outbox (persisted before the first attempt, 8 attempts with backoff, deduplicated by event id). The older env-gated path — a single store `webhookUrl` or per-invoice `webhookUrl` requiring `SATSLOOM_WEBHOOK_ALLOWED_ORIGINS` + `SATSLOOM_WEBHOOK_SECRET` — keeps working unchanged for stores already configured with it; add the same address as an endpoint and clear the legacy address to migrate (a URL that is both is delivered once, endpoint-signed).
+
 The checkout token is scoped to that one invoice (`Authorization: Checkout <token>`). It can start a payment for that invoice. It cannot list invoices, refund, or create vaults. `SATSLOOM_ADMIN_TOKEN` is the operator/admin credential for the pre-accounts legacy demo store only (its invoices, refunds, vault funding, pool top-up); it cannot see merchant stores. Merchant sessions are 30-day bearer tokens, hashed at rest; passwords are scrypt-hashed. There is no email verification or password reset yet. Migration and rollback: [docs/accounts-migration.md](docs/accounts-migration.md). The customer page has no admin-token field.
 
 Tachi payments end at `SETTLED` and count in `GET /api/overview` revenue. They are not written to the payout ledger. Webhook bodies use the event's own `simulation` flag (`false` for a real Tachi settlement) and the event name `invoice.settled`.
@@ -230,8 +232,9 @@ If the key is later removed or changed, encrypted records refuse to load (the va
 | `SATSLOOM_DATA_DIR` | API | Optional override for that directory. |
 | `SATSLOOM_STORE_NAME` | API | Name on checkout and the console. |
 | `WEB_ORIGIN` | API | Browser origin allowed to call the API. |
-| `SATSLOOM_WEBHOOK_ALLOWED_ORIGINS` | API | Comma-separated https origins. Both this and the secret are required before a webhook is accepted. |
-| `SATSLOOM_WEBHOOK_SECRET` | API | HMAC secret for webhook bodies. |
+| `SATSLOOM_WEBHOOK_ENCRYPTION_KEY` | API | Optional, recommended. Encrypts merchant webhook endpoint signing secrets at rest (AES-256-GCM). Without it, `SATSLOOM_VAULT_KEY`, then `SATSLOOM_ADMIN_TOKEN`, then `SATSLOOM_PROOF_SECRET` is used as key material when set. |
+| `SATSLOOM_WEBHOOK_ALLOWED_ORIGINS` | API | Legacy path only: comma-separated https origins for the store/per-invoice `webhookUrl`. Merchant endpoints need no allow list. May stay empty. |
+| `SATSLOOM_WEBHOOK_SECRET` | API | Legacy path only: HMAC secret for legacy webhook bodies. Endpoint deliveries use each endpoint's own secret. |
 | `TACHI_NETWORK` | API | `signet` for the public daemon. |
 | `SATSLOOM_VAULT_KEY` | API | Optional. Encrypts persisted vault mnemonics at rest (AES-256-GCM). Unset keeps plaintext records. |
 | `VITE_API_BASE_URL` | Web build | API origin. Empty uses same-origin `/api`. |
@@ -262,7 +265,7 @@ scripts/liveness-audit.ts       Per-capability verification report (npm run audi
 ## Security notes
 
 - The rail never credits on trust: it verifies the preimage, and a `paid` state without a matching preimage fails closed.
-- Webhooks require an exact HTTPS origin allow-list plus a signing secret; the hostname is pinned to public IPv4 at delivery time to reduce DNS-rebinding SSRF risk, and redirects are never followed.
+- Webhook endpoints are merchant-managed but SSRF-guarded: public HTTPS domain names only (no IP literals, localhost, private-network names, credentials, or query strings); at delivery time the hostname is re-resolved, every answer must be a public IPv4/IPv6 address (private/loopback/link-local/metadata ranges refused), the connection is pinned to a validated address with the hostname as TLS servername, redirects are never followed, and each attempt has a hard timeout and response-size cap. Endpoint signing secrets are shown once and stored AES-256-GCM-encrypted when key material is configured (see the variable table).
 - Non-public API routes require `SATSLOOM_ADMIN_TOKEN` when demo mode is disabled. The two exceptions are creating an invoice (`POST /api/invoices`) and opening a checkout session (`POST /api/checkout/session`): they move no money, they are rate-limited, and the public site issues invoices from the browser, where no admin token exists.
 - The merchant holds their key by default. The API stores the x-only public key. The demo vault is the only path that keeps a mnemonic, and only for signet. Withdrawals of a merchant-held balance are signed in the browser.
 - Secrets are never written into `.git/config`, the remote URL, or commit history. Pass a GitHub token inline (`git -c http.extraHeader='Authorization: Basic …'`) if you contribute commits.

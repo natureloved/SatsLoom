@@ -3520,3 +3520,6 @@ html[data-theme="dark"] .entry-card.is-chosen .entry-card-state { color: var(--i
   align-items: center;
   gap: 16px;
 }
+/* Webhook endpoints (self-serve): long URLs wrap instead of overflowing
+   the panel at phone widths; action rows already wrap via .mc-links. */
+.mc-endpoint-url { overflow-wrap: anywhere; }

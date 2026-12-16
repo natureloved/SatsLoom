@@ -33,12 +33,19 @@ import {
   markVtxoSpent,
   rememberPrices,
   revokeApiKey,
+  createWebhookEndpoint,
+  deleteWebhookEndpoint,
+  getWebhookEndpoint,
+  listWebhookEndpoints,
+  rotateWebhookEndpointSecret,
+  updateWebhookEndpoint,
   savedPrices,
   updateStoreSettings,
   type ApiScope,
   type MerchantPayout,
 } from "./commerce.ts";
 import { recordStoreId } from "./commerce.ts";
+import { ENDPOINT_URL_ERROR, validatedEndpointUrl } from "./webhook-target.ts";
 import type { AuthContext } from "./request-auth.ts";
 import {
   MAINNET_PAYOUT_NOTE,
@@ -77,6 +84,8 @@ export type CommerceDeps = {
   instantCredits: (storeId: string) => TachiCredit[];
   redeliverWebhook: (id: string, storeId: string) => Promise<unknown | null>;
   publicWebhookLogs: (storeId: string) => unknown[];
+  /** Queue + attempt a signed webhook.test delivery to one endpoint. */
+  sendTestWebhook: (endpointId: string, storeId: string) => Promise<unknown | null>;
   hasInvalidIdempotencyKey: (request: any) => boolean;
   withIdempotency: (
     scope: string,
@@ -157,7 +166,7 @@ export function registerCommerceRoutes(app: FastifyInstance, deps: CommerceDeps)
         const validated = deps.validatedWebhookUrl(body.webhookUrl.trim());
         if (!validated) {
           return reply.code(400).send(deps.envelope(request.id, null, {
-            error: "Webhook URL requires HTTPS, an exact SATSLOOM_WEBHOOK_ALLOWED_ORIGINS match, and SATSLOOM_WEBHOOK_SECRET",
+            error: "That legacy webhook URL requires HTTPS, an exact SATSLOOM_WEBHOOK_ALLOWED_ORIGINS match, and SATSLOOM_WEBHOOK_SECRET. Add a webhook endpoint instead — it needs no server configuration.",
           }));
         }
         next.webhookUrl = validated;
@@ -831,6 +840,94 @@ export function registerCommerceRoutes(app: FastifyInstance, deps: CommerceDeps)
       const message = error instanceof Error ? error.message : String(error);
       return reply.code(409).send(deps.envelope(request.id, current ? publicPayout(current) : current, { error: message, simulation: false, executed: false }));
     }
+  });
+
+
+  /* ------------------------------------------------ webhook endpoints
+   * Self-serve endpoints: console-only (session/operator/demo), like API
+   * keys and settings. Store API keys are denied by scope resolution in
+   * commerce-auth.ts and again by the consoleOnly guard here; a
+   * webhooks:manage key may read deliveries and redeliver (below), but
+   * cannot create endpoints, rotate secrets, or fire test deliveries.
+   * Every lookup is store-scoped: another store's endpoint id answers 404.
+   */
+
+  app.get("/api/webhook-endpoints", async (request: any, reply) => {
+    const storeId = guard(request, reply, { consoleOnly: true });
+    if (!storeId) return;
+    return deps.envelope(request.id, { endpoints: listWebhookEndpoints(storeId) });
+  });
+
+  app.post("/api/webhook-endpoints", async (request: any, reply) => {
+    const storeId = guard(request, reply, { consoleOnly: true });
+    if (!storeId) return;
+    const rawUrl = typeof request.body?.url === "string" ? request.body.url.trim() : "";
+    const url = rawUrl ? validatedEndpointUrl(rawUrl) : null;
+    if (!url) return reply.code(400).send(deps.envelope(request.id, null, { error: ENDPOINT_URL_ERROR }));
+    const description = deps.optionalText(request.body?.description, 120);
+    if (description === null) return reply.code(400).send(deps.envelope(request.id, null, { error: "description must be plain text" }));
+    try {
+      const created = createWebhookEndpoint({ url, description: description || undefined, storeId });
+      // The signing secret rides this response only; it is never listed again.
+      return reply.code(201).send(deps.envelope(request.id, { ...created.endpoint, secret: created.secret }));
+    } catch (error) {
+      return reply.code(409).send(deps.envelope(request.id, null, { error: error instanceof Error ? error.message : String(error) }));
+    }
+  });
+
+  app.patch("/api/webhook-endpoints/:id", async (request: any, reply) => {
+    const storeId = guard(request, reply, { consoleOnly: true });
+    if (!storeId) return;
+    if (!getWebhookEndpoint(request.params.id, storeId)) {
+      return reply.code(404).send(deps.envelope(request.id, null, { error: "Webhook endpoint not found." }));
+    }
+    const body = request.body ?? {};
+    const patch: { url?: string; description?: string; enabled?: boolean } = {};
+    if (body.url !== undefined) {
+      const url = typeof body.url === "string" ? validatedEndpointUrl(body.url.trim()) : null;
+      if (!url) return reply.code(400).send(deps.envelope(request.id, null, { error: ENDPOINT_URL_ERROR }));
+      patch.url = url;
+    }
+    if (body.description !== undefined) {
+      const description = deps.optionalText(body.description, 120);
+      if (description === null) return reply.code(400).send(deps.envelope(request.id, null, { error: "description must be plain text" }));
+      patch.description = description ?? "";
+    }
+    if (body.enabled !== undefined) {
+      if (typeof body.enabled !== "boolean") return reply.code(400).send(deps.envelope(request.id, null, { error: "enabled must be true or false" }));
+      patch.enabled = body.enabled;
+    }
+    const updated = updateWebhookEndpoint(request.params.id, storeId, patch);
+    if (!updated) return reply.code(404).send(deps.envelope(request.id, null, { error: "Webhook endpoint not found." }));
+    return deps.envelope(request.id, updated);
+  });
+
+  app.delete("/api/webhook-endpoints/:id", async (request: any, reply) => {
+    const storeId = guard(request, reply, { consoleOnly: true });
+    if (!storeId) return;
+    if (!deleteWebhookEndpoint(request.params.id, storeId)) {
+      return reply.code(404).send(deps.envelope(request.id, null, { error: "Webhook endpoint not found." }));
+    }
+    return deps.envelope(request.id, { deleted: true });
+  });
+
+  app.post("/api/webhook-endpoints/:id/rotate-secret", async (request: any, reply) => {
+    const storeId = guard(request, reply, { consoleOnly: true });
+    if (!storeId) return;
+    const rotated = rotateWebhookEndpointSecret(request.params.id, storeId);
+    if (!rotated) return reply.code(404).send(deps.envelope(request.id, null, { error: "Webhook endpoint not found." }));
+    return deps.envelope(request.id, { ...rotated.endpoint, secret: rotated.secret });
+  });
+
+  app.post("/api/webhook-endpoints/:id/test", async (request: any, reply) => {
+    const storeId = guard(request, reply, { consoleOnly: true });
+    if (!storeId) return;
+    if (!getWebhookEndpoint(request.params.id, storeId)) {
+      return reply.code(404).send(deps.envelope(request.id, null, { error: "Webhook endpoint not found." }));
+    }
+    const delivery = await deps.sendTestWebhook(request.params.id, storeId);
+    if (!delivery) return reply.code(404).send(deps.envelope(request.id, null, { error: "Webhook endpoint not found." }));
+    return deps.envelope(request.id, delivery);
   });
 
   app.get("/api/webhooks", async (request: any, reply) => {

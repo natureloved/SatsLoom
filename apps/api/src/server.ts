@@ -1,8 +1,5 @@
 import "dotenv/config";
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { lookup } from "node:dns/promises";
-import https from "node:https";
-import { isIP } from "node:net";
 import { fileURLToPath } from "node:url";
 import Fastify from "fastify";
 import {
@@ -47,8 +44,10 @@ import {
   PAYOUT_PREPARE_TTL_MS,
   addExtraCredit,
   bindVtxoReservation,
+  enabledWebhookEndpoints,
   extraCredits,
   getStoreSettings,
+  getWebhookEndpoint,
   loadCommerce,
   markVtxoSpent,
   recordStoreId,
@@ -56,10 +55,12 @@ import {
   reserveVtxo,
   reservedVtxoIds,
   spentVtxoIds,
+  webhookEndpointSecret,
 } from "./commerce.ts";
 import { selectCredits } from "./merchant-payout.ts";
 import { estimateClientTransferFeeSats, prepareClientTransfer, submitClientTransfer } from "./payout-prepare.ts";
 import { deriveMerchantVaultAddress } from "./deposit-registration.ts";
+import { postWebhookTarget, validatedEndpointUrl, validatedLegacyWebhookUrl } from "./webhook-target.ts";
 import { quoteFiat, registerCommerceRoutes } from "./commerce-routes.ts";
 import { webhookPoster } from "./webhook-poster.ts";
 import { webhookSignature } from "./webhook-sign.ts";
@@ -879,75 +880,20 @@ async function withIdempotency(
   return outcome;
 }
 
+/**
+ * Legacy env-gated destination (store settings webhookUrl / per-invoice
+ * webhookUrl): HTTPS, no IP/localhost names, an exact origin match in
+ * SATSLOOM_WEBHOOK_ALLOWED_ORIGINS, and SATSLOOM_WEBHOOK_SECRET set.
+ * Merchant webhook endpoints (commerce.ts) are the self-serve replacement
+ * and need none of this; the legacy path keeps working unchanged for
+ * stores already configured with it.
+ */
 function validatedWebhookUrl(value: string): string | null {
-  let url: URL;
-  try { url = new URL(value); } catch { return null; }
-  const hostname = url.hostname.replace(/^\[|\]$/g, "").toLowerCase().replace(/\.$/, "");
-  if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash) return null;
-  if (isIP(hostname) || hostname === "localhost" || hostname.endsWith(".localhost") || hostname.endsWith(".local") || hostname.endsWith(".internal")) return null;
-  const allowedOrigins = (process.env.SATSLOOM_WEBHOOK_ALLOWED_ORIGINS ?? "")
-    .split(",")
-    .map((origin) => origin.trim())
-    .filter(Boolean);
-  const allowed = allowedOrigins.some((origin) => {
-    try {
-      const parsed = new URL(origin);
-      const allowHost = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase().replace(/\.$/, "");
-      return parsed.protocol === "https:" && !parsed.username && !parsed.password && parsed.pathname === "/" &&
-        !parsed.search && !parsed.hash && !isIP(allowHost) && parsed.origin === url.origin;
-    } catch { return false; }
-  });
-  if (!allowed || !process.env.SATSLOOM_WEBHOOK_SECRET) return null;
-  return url.toString();
-}
-
-function ipv4Number(address: string): number {
-  return address.split(".").reduce((result, part) => ((result << 8) | Number(part)) >>> 0, 0);
-}
-
-function isPublicIpv4(address: string): boolean {
-  if (isIP(address) !== 4) return false;
-  const ip = ipv4Number(address);
-  const inRange = (network: string, prefix: number) => {
-    const mask = prefix === 0 ? 0 : (0xffffffff << (32 - prefix)) >>> 0;
-    return (ip & mask) === (ipv4Number(network) & mask);
-  };
-  const reservedRanges: Array<[string, number]> = [
-    ["0.0.0.0", 8], ["10.0.0.0", 8], ["100.64.0.0", 10], ["127.0.0.0", 8],
-    ["169.254.0.0", 16], ["172.16.0.0", 12], ["192.0.0.0", 24], ["192.0.2.0", 24],
-    ["192.88.99.0", 24], ["192.168.0.0", 16], ["198.18.0.0", 15], ["198.51.100.0", 24],
-    ["203.0.113.0", 24], ["224.0.0.0", 4], ["240.0.0.0", 4],
-  ];
-  return !reservedRanges.some(([network, prefix]) => inRange(network, prefix));
-}
-
-async function postWebhook(url: string, body: string, headers: Record<string, string>): Promise<number> {
-  const target = new URL(url);
-  // Resolve and pin a public IPv4 address at dispatch time to reduce DNS rebinding/SSRF risk.
-  const addresses = await lookup(target.hostname, { all: true, family: 4, verbatim: true });
-  if (!addresses.length || addresses.some(({ address }) => !isPublicIpv4(address))) {
-    throw new Error("Webhook hostname did not resolve exclusively to public IPv4 addresses");
-  }
-  const address = addresses[0];
-  return new Promise<number>((resolve, reject) => {
-    const pinnedLookup = ((_hostname: string, options: any, callback: any) => {
-      if (options?.all) callback(null, [{ address: address.address, family: 4 }]);
-      else callback(null, address.address, 4);
-    }) as any;
-    const request = https.request(target, {
-      method: "POST",
-      headers,
-      lookup: pinnedLookup,
-      servername: target.hostname,
-      rejectUnauthorized: true,
-    }, (response) => {
-      response.resume();
-      resolve(response.statusCode ?? 0);
-    });
-    request.setTimeout(4_000, () => request.destroy(new Error("Webhook request timed out")));
-    request.on("error", reject);
-    request.end(body);
-  });
+  return validatedLegacyWebhookUrl(
+    value,
+    (process.env.SATSLOOM_WEBHOOK_ALLOWED_ORIGINS ?? "").split(",").map((entry) => entry.trim()).filter(Boolean),
+    Boolean(process.env.SATSLOOM_WEBHOOK_SECRET),
+  );
 }
 
 function invoicePayments(invoiceId: string) {
@@ -1171,10 +1117,11 @@ function createDemoQuote(invoice: Invoice): RouteQuote {
 /**
  * Webhook delivery through the durable outbox: the delivery is persisted
  * before the first attempt, retried with bounded backoff, dead-lettered
- * visibly, and resumed on startup. Signing and the origin allowlist are
- * re-checked on every attempt, so a destination that stops being
- * allow-listed stops receiving (and eventually dead-letters) exactly as a
- * one-shot delivery would have failed.
+ * visibly, and resumed on startup. Destination safety and the signing
+ * secret are resolved fresh on every attempt: a disabled/deleted endpoint
+ * dead-letters at once, a legacy destination that stops being allow-listed
+ * stops receiving, and a hostname re-pointed at a private address is
+ * refused at delivery time (webhook-target.ts).
  */
 let webhookTimer: NodeJS.Timeout | null = null;
 const webhookAttemptsInFlight = new Set<string>();
@@ -1190,6 +1137,7 @@ function syncWebhookLog(entry: WebhookOutboxEntry) {
     log = {
       id: entry.id,
       storeId: entry.storeId ?? LEGACY_STORE_ID,
+      endpointId: entry.endpointId,
       eventId: entry.eventId,
       invoiceId: entry.invoiceId,
       event: entry.event,
@@ -1204,6 +1152,9 @@ function syncWebhookLog(entry: WebhookOutboxEntry) {
   }
   log.attempts = entry.attempts;
   log.deliveryState = entry.status;
+  log.endpointId = entry.endpointId;
+  log.nextAttemptAt = entry.status === "pending" ? entry.nextAttemptAt : undefined;
+  log.deliveredAt = entry.deliveredAt;
   log.status = entry.status === "dead" ? "error" : (entry.lastStatus ?? (entry.lastError ? "error" : 0));
   log.error = entry.lastError;
 }
@@ -1222,8 +1173,33 @@ async function attemptWebhook(entry: WebhookOutboxEntry): Promise<void> {
   if (entry.status !== "pending" || webhookAttemptsInFlight.has(entry.id)) return;
   webhookAttemptsInFlight.add(entry.id);
   try {
-    const validatedUrl = validatedWebhookUrl(entry.deliveryUrl);
-    if (!validatedUrl) throw new Error("Webhook destination is no longer allow-listed");
+    // Resolve destination + signing secret fresh on every attempt, so
+    // disabling/deleting/rotating an endpoint takes effect immediately
+    // and a hostname re-pointed at a private address is caught by the
+    // delivery-time checks in postWebhookTarget.
+    let secret: string;
+    let validatedUrl: string;
+    if (entry.endpointId) {
+      const endpoint = getWebhookEndpoint(entry.endpointId, entry.storeId ?? LEGACY_STORE_ID);
+      if (!endpoint) {
+        webhookOutbox.recordDead(entry, "Webhook endpoint was deleted before delivery");
+        return;
+      }
+      if (!endpoint.enabled) {
+        webhookOutbox.recordDead(entry, "Webhook endpoint is disabled");
+        return;
+      }
+      const checked = validatedEndpointUrl(endpoint.url);
+      if (!checked) throw new Error("Webhook endpoint address is no longer an allowed https address");
+      validatedUrl = checked;
+      secret = webhookEndpointSecret(endpoint);
+    } else {
+      // Legacy env-gated destination (store/per-invoice webhookUrl).
+      const checked = validatedWebhookUrl(entry.deliveryUrl);
+      if (!checked) throw new Error("Webhook destination is no longer allow-listed");
+      validatedUrl = checked;
+      secret = process.env.SATSLOOM_WEBHOOK_SECRET ?? "";
+    }
     const simulation = webhookSimulation(entry.payload, demoMode);
     const body = JSON.stringify({
       id: entry.id,
@@ -1234,16 +1210,27 @@ async function attemptWebhook(entry: WebhookOutboxEntry): Promise<void> {
       data: jsonSafe(entry.payload),
       simulation,
     });
-    const signature = webhookSignature(process.env.SATSLOOM_WEBHOOK_SECRET ?? "", body);
-    const poster = webhookPoster() ?? postWebhook;
+    const signature = webhookSignature(secret, body);
+    const poster = webhookPoster() ?? postWebhookTarget;
     const status = await poster(validatedUrl, body, {
       "content-type": "application/json",
+      "user-agent": "SatsLoom-Webhooks/1.0",
       "x-satsloom-event": entry.event,
       "x-satsloom-delivery": entry.id,
+      ...(entry.endpointId ? { "x-satsloom-endpoint": entry.endpointId } : {}),
       "x-satsloom-signature": signature,
     });
     if (status >= 200 && status < 300) {
       webhookOutbox.recordSuccess(entry, status);
+    } else if (status >= 300 && status < 400) {
+      // Redirects are never followed (they could bounce at an internal
+      // target); the receiver must answer 2xx at the configured address.
+      webhookOutbox.recordFailure(
+        entry,
+        `Webhook receiver answered HTTP ${status} (redirects are not followed)`,
+        status,
+        webhookRetryBaseMs(),
+      );
     } else {
       webhookOutbox.recordFailure(entry, `Webhook receiver answered HTTP ${status}`, status, webhookRetryBaseMs());
     }
@@ -1256,10 +1243,10 @@ async function attemptWebhook(entry: WebhookOutboxEntry): Promise<void> {
     );
   } finally {
     webhookAttemptsInFlight.delete(entry.id);
+    syncWebhookLog(entry);
+    persist();
+    scheduleWebhookOutbox();
   }
-  syncWebhookLog(entry);
-  persist();
-  scheduleWebhookOutbox();
 }
 
 async function processWebhookOutbox(): Promise<void> {
@@ -1270,24 +1257,27 @@ async function processWebhookOutbox(): Promise<void> {
 }
 
 /** Persist a delivery in the outbox; null when this event already queued for that destination. */
-function enqueueWebhook(
-  invoiceId: string,
-  url: string,
-  event: string,
-  payload: unknown,
-  eventId: string,
-  timestamp: string,
-): WebhookOutboxEntry | null {
+function enqueueWebhook(input: {
+  invoiceId: string;
+  storeId: string;
+  url: string;
+  endpointId?: string;
+  event: string;
+  payload: unknown;
+  eventId: string;
+  timestamp: string;
+}): WebhookOutboxEntry | null {
   const entry = webhookOutbox.enqueue({
     id: crypto.randomUUID(),
-    storeId: aggregates.get(invoiceId) ? aggregateStoreId(aggregates.get(invoiceId)!) : LEGACY_STORE_ID,
-    eventId,
-    invoiceId,
-    event,
-    url: (() => { try { return new URL(url).origin; } catch { return "invalid webhook URL"; } })(),
-    deliveryUrl: url,
-    payload: jsonSafe(payload),
-    timestamp,
+    storeId: input.storeId,
+    endpointId: input.endpointId,
+    eventId: input.eventId,
+    invoiceId: input.invoiceId,
+    event: input.event,
+    url: (() => { try { return new URL(input.url).origin; } catch { return "invalid webhook URL"; } })(),
+    deliveryUrl: input.url,
+    payload: jsonSafe(input.payload),
+    timestamp: input.timestamp,
   });
   if (!entry) return null;
   syncWebhookLog(entry);
@@ -1296,9 +1286,20 @@ function enqueueWebhook(
   return entry;
 }
 
-/** One explicit delivery (redelivery): a fresh event, attempted immediately, retried by the outbox. */
-async function dispatchWebhook(invoiceId: string, url: string, event: string, payload: unknown) {
-  const entry = enqueueWebhook(invoiceId, url, event, payload, crypto.randomUUID(), new Date().toISOString());
+/** One explicit delivery (redelivery/test): a fresh event, attempted immediately, retried by the outbox. */
+async function dispatchWebhook(input: {
+  invoiceId: string;
+  storeId: string;
+  url: string;
+  endpointId?: string;
+  event: string;
+  payload: unknown;
+}) {
+  const entry = enqueueWebhook({
+    ...input,
+    eventId: crypto.randomUUID(),
+    timestamp: new Date().toISOString(),
+  });
   if (entry) await attemptWebhook(entry);
   return entry;
 }
@@ -1307,6 +1308,7 @@ function publishInvoiceEvent(invoiceId: string, event: string, data: unknown) {
   const eventId = crypto.randomUUID();
   const timestamp = new Date().toISOString();
   const aggregate = aggregates.get(invoiceId);
+  const storeId = aggregate ? aggregateStoreId(aggregate) : LEGACY_STORE_ID;
   if (aggregate) {
     const events = aggregate.events ?? [];
     events.push({
@@ -1322,13 +1324,28 @@ function publishInvoiceEvent(invoiceId: string, event: string, data: unknown) {
     const message = `event: ${event}\ndata: ${JSON.stringify(jsonSafe(data))}\n\n`;
     for (const client of clients) client.write(message);
   }
-  const destinations = new Set<string>();
-  const url = webhookUrls.get(invoiceId);
-  if (url) destinations.add(url);
-  const storeUrl = getStoreSettings(aggregate ? aggregateStoreId(aggregate) : LEGACY_STORE_ID).webhookUrl;
-  if (storeUrl) destinations.add(storeUrl);
-  for (const destination of destinations) {
-    const entry = enqueueWebhook(invoiceId, destination, event, data, eventId, timestamp);
+  // Self-serve endpoints first, each signed with its own secret.
+  const endpoints = enabledWebhookEndpoints(storeId);
+  const endpointUrls = new Set(endpoints.map((endpoint) => endpoint.url));
+  for (const endpoint of endpoints) {
+    const entry = enqueueWebhook({
+      invoiceId, storeId, url: endpoint.url, endpointId: endpoint.id, event, payload: data, eventId, timestamp,
+    });
+    if (entry) void attemptWebhook(entry);
+  }
+  // Legacy destinations (per-invoice + store settings webhookUrl, signed
+  // with the global env secret). A legacy URL that is also an enabled
+  // endpoint is skipped so migrating a store does not double-deliver.
+  const legacyDestinations = new Set<string>();
+  const invoiceUrl = webhookUrls.get(invoiceId);
+  if (invoiceUrl) legacyDestinations.add(invoiceUrl);
+  const storeUrl = getStoreSettings(storeId).webhookUrl;
+  if (storeUrl) legacyDestinations.add(storeUrl);
+  for (const destination of legacyDestinations) {
+    if (endpointUrls.has(destination)) continue;
+    const entry = enqueueWebhook({
+      invoiceId, storeId, url: destination, event, payload: data, eventId, timestamp,
+    });
     if (entry) void attemptWebhook(entry);
   }
 }
@@ -1434,7 +1451,7 @@ app.addHook("onSend", async (request, reply, payload) => {
     if (allowedOrigin) reply.header("access-control-allow-origin", allowedOrigin);
   }
   reply.header("vary", "Origin");
-  reply.header("access-control-allow-methods", "GET,POST,PATCH,OPTIONS");
+  reply.header("access-control-allow-methods", "GET,POST,PATCH,DELETE,OPTIONS");
   reply.header("access-control-allow-headers", "content-type,idempotency-key,x-idempotency-key,authorization,x-402-payment,x-payment-invoice");
   reply.header("access-control-expose-headers", "www-authenticate,x-402-invoice-id,x-402-price-sats,x-402-payment-url");
   return payload;
@@ -2335,7 +2352,7 @@ async function issueMerchantInvoice(body: any, options?: { sandbox?: boolean; pa
   const rawWebhookUrl = typeof body?.webhookUrl === "string" ? body.webhookUrl.trim() : "";
   const webhookUrl = rawWebhookUrl ? validatedWebhookUrl(rawWebhookUrl) : null;
   if (rawWebhookUrl && !webhookUrl) {
-    return { error: "Webhook URL requires HTTPS, an exact SATSLOOM_WEBHOOK_ALLOWED_ORIGINS match, and SATSLOOM_WEBHOOK_SECRET" };
+    return { error: "Webhook URL requires HTTPS, an exact SATSLOOM_WEBHOOK_ALLOWED_ORIGINS match, and SATSLOOM_WEBHOOK_SECRET (legacy per-invoice URL; webhook endpoints in the console need no server configuration)" };
   }
   // Configurable expiry (BTCPay-style), 15 minutes by default. A payment
   // covering after expiry still settles, flagged late.
@@ -3462,14 +3479,55 @@ function publicWebhookLogs(storeId: string) {
     .map(({ deliveryUrl: _deliveryUrl, storeId: _storeId, ...rest }) => rest);
 }
 
-async function redeliverWebhook(id: string, storeId: string) {
-  const existing = webhookLogs.find((log) => log.id === id && (log.storeId || LEGACY_STORE_ID) === storeId);
-  if (!existing?.deliveryUrl) return null;
-  const entry = await dispatchWebhook(existing.invoiceId, existing.deliveryUrl, existing.event, existing.payload);
-  const created = entry ? webhookLogs.find((log) => log.id === entry.id) : undefined;
+function publicDeliveryLog(id: string) {
+  const created = webhookLogs.find((log) => log.id === id);
   if (!created) return null;
   const { deliveryUrl: _deliveryUrl, storeId: _storeId, ...rest } = created;
   return rest;
+}
+
+/**
+ * Send a delivery again as a fresh event through the outbox. Endpoint
+ * deliveries go back to the same endpoint (which must still exist and be
+ * enabled, so a deleted/disabled endpoint cannot be revived by a retry);
+ * legacy deliveries keep the legacy destination.
+ */
+async function redeliverWebhook(id: string, storeId: string) {
+  const existing = webhookLogs.find((log) => log.id === id && (log.storeId || LEGACY_STORE_ID) === storeId);
+  if (!existing?.deliveryUrl) return null;
+  if (existing.endpointId) {
+    const endpoint = getWebhookEndpoint(existing.endpointId, storeId);
+    if (!endpoint || !endpoint.enabled) return null;
+  }
+  const entry = await dispatchWebhook({
+    invoiceId: existing.invoiceId,
+    storeId,
+    url: existing.deliveryUrl,
+    endpointId: existing.endpointId,
+    event: existing.event,
+    payload: existing.payload,
+  });
+  return entry ? publicDeliveryLog(entry.id) : null;
+}
+
+/** Signed webhook.test delivery to one endpoint, through the durable outbox. */
+async function sendTestWebhook(endpointId: string, storeId: string) {
+  const endpoint = getWebhookEndpoint(endpointId, storeId);
+  if (!endpoint) return null;
+  const entry = await dispatchWebhook({
+    invoiceId: "",
+    storeId,
+    url: endpoint.url,
+    endpointId: endpoint.id,
+    event: "webhook.test",
+    payload: {
+      test: true,
+      endpointId: endpoint.id,
+      message: "Test delivery from SatsLoom. Verify x-satsloom-signature with this endpoint's signing secret.",
+      simulation: demoMode,
+    },
+  });
+  return entry ? publicDeliveryLog(entry.id) : null;
 }
 
 registerCommerceRoutes(app, {
@@ -3508,6 +3566,7 @@ registerCommerceRoutes(app, {
   },
   redeliverWebhook,
   publicWebhookLogs,
+  sendTestWebhook,
   hasInvalidIdempotencyKey,
   withIdempotency,
 });
