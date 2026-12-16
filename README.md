@@ -190,7 +190,7 @@ A free service sleeps after about 15 minutes without traffic. The first request 
 
 ### 3. Uptime ping
 
-In UptimeRobot (free): new monitor, type HTTP(s), URL `https://<your-service>.onrender.com/api/health`, interval 5 minutes. The path needs no token. A 200 keeps the free instance from sleeping. The body is small and does not query Postgres.
+In UptimeRobot (free): new monitor, type HTTP(s), URL `https://<your-service>.onrender.com/api/health`, interval 5 minutes. The path needs no token. A 200 keeps the free instance from sleeping. The body is small and does not query Postgres. Keep exactly one always-awake free service in the Render workspace (750 free instance hours/month covers one, not two) and never point the monitor at `/api/health/ready` — the full assessment, terms check, and deploy-automation options are in [docs/hosting-always-on.md](docs/hosting-always-on.md).
 
 ### 4. Point the Vercel web app at Render
 
