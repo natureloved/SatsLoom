@@ -41,6 +41,7 @@ export default defineConfig({
       env: {
         PORT: String(API_PORT),
         SATSLOOM_DEMO_MODE: "true",
+        SATSLOOM_ADMIN_TOKEN: "e2e-operator-token",
         SATSLOOM_DATA_DIR: dataDir,
         SATSLOOM_DATA_FILE: join(dataDir, "satsloom.json"),
       },

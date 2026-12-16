@@ -23,3 +23,20 @@ export function friendlyActionError(cause: unknown): string {
   }
   return message;
 }
+
+/**
+ * Operator-token failures, named as token failures. Older API builds
+ * answered a rejected operator token with "Sign in to continue." even
+ * for a signed-in merchant; on operator surfaces that always means the
+ * token was not accepted, so say that and name the re-copy fix.
+ */
+export function friendlyOperatorTokenError(cause: unknown): string {
+  const message = cause instanceof Error ? cause.message : String(cause);
+  if (/operator token was not accepted|sign in to continue|administrative Bearer|valid administrative/i.test(message)) {
+    return "That operator token was not accepted. Re-copy SATSLOOM_ADMIN_TOKEN from Render Environment, paste only the token itself, and tap Save again.";
+  }
+  if (/operator token needed/i.test(message)) {
+    return "Operator token needed. Paste SATSLOOM_ADMIN_TOKEN from Render Environment above, then tap Save.";
+  }
+  return friendlyActionError(cause);
+}

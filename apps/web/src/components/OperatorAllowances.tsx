@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { apiFetch, operatorToken } from "../lib/api";
-import { friendlyActionError } from "../lib/action-error";
+import { friendlyOperatorTokenError } from "../lib/action-error";
 import { formatSats } from "../lib/payment-label";
 import { isDemoApi } from "../lib/auth";
 
@@ -64,7 +64,7 @@ export function OperatorAllowances() {
       setView(body.data);
       setError("");
     } catch (cause) {
-      setError(friendlyActionError(cause));
+      setError(friendlyOperatorTokenError(cause));
     }
   }, [headers]);
 
@@ -92,7 +92,7 @@ export function OperatorAllowances() {
       setView(body.data);
       setNotice(`Allowance granted to ${row.store.name}.`);
     } catch (cause) {
-      setError(friendlyActionError(cause));
+      setError(friendlyOperatorTokenError(cause));
     } finally {
       setBusyStore("");
     }
@@ -110,7 +110,7 @@ export function OperatorAllowances() {
       setView(body.data);
       setNotice(`${row.store.name} is back on the shared demo allowance.`);
     } catch (cause) {
-      setError(friendlyActionError(cause));
+      setError(friendlyOperatorTokenError(cause));
     } finally {
       setBusyStore("");
     }

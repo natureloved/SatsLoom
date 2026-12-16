@@ -1,8 +1,8 @@
 import React, { useEffect, useRef, useState } from "react";
-import { apiBase, apiFetch, isHeaderSafeCredential, authHeaders, operatorToken, setOperatorToken } from "../lib/api";
+import { apiBase, apiFetch, isHeaderSafeCredential, authHeaders, operatorToken, setOperatorToken, validateOperatorToken } from "../lib/api";
 import { formatFiat, formatSats, paymentLabel } from "../lib/payment-label";
 import { exceptionPaymentLabel, merchantExceptionNotices } from "../lib/payment-exception";
-import { friendlyActionError } from "../lib/action-error";
+import { friendlyActionError, friendlyOperatorTokenError } from "../lib/action-error";
 import { PAY_INSTANT_MERCHANT_NOTE, VAULT_WORDS_WARNING, dashboardVaultCopy } from "../lib/custody-copy";
 import { hasLocalKey, loadLocalKey, sessionMnemonicFor } from "../lib/merchant-key-store";
 import { LIVE_MODE_BANNER, TEST_MODE_BANNER, TEST_MODE_SETTING_HELP } from "../lib/mode-copy";
@@ -165,6 +165,7 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
   const [copiedRef, setCopiedRef] = useState(false);
   const [tokenDraft, setTokenDraft] = useState(operatorToken());
   const [tokenMsg, setTokenMsg] = useState<{ kind: "error" | "notice"; text: string } | null>(null);
+  const [tokenSaving, setTokenSaving] = useState(false);
   const [settings, setSettings] = useState<StoreSettings>({ currency: "sats", sandbox: false });
   const [settingsKnown, setSettingsKnown] = useState(false);
   const seen = useRef<Map<string, string> | null>(null);
@@ -825,18 +826,34 @@ export function MerchantConsole({ section }: { section: ConsoleSection }) {
                 <input type="password" value={tokenDraft} autoComplete="off" onChange={(event) => setTokenDraft(event.target.value)} />
               </label>
               {tokenMsg && <p className={tokenMsg.kind === "error" ? "mc-error" : "mc-notice"} role={tokenMsg.kind === "error" ? "alert" : "status"}>{tokenMsg.text}</p>}
-              <button type="button" className="mc-primary" onClick={() => {
+              <button type="button" className="mc-primary" disabled={tokenSaving} onClick={() => {
                 const token = tokenDraft.trim();
                 if (token && !isHeaderSafeCredential(token)) {
                   setTokenMsg({ kind: "error", text: "That does not look like an operator token. Paste only the token itself, not a snippet or formatted text." });
                   return;
                 }
-                setError("");
-                setOperatorToken(token);
-                setOperatorTick((n) => n + 1);
-                setTokenMsg({ kind: "notice", text: token ? "Operator token saved for this tab. Instant allowances are below." : "Operator token cleared." });
-                load().catch((cause) => setTokenMsg({ kind: "error", text: `Token saved, but the store did not reload: ${friendlyActionError(cause)}` }));
-              }}>Save</button>
+                if (!token) {
+                  setError("");
+                  setOperatorToken("");
+                  setOperatorTick((n) => n + 1);
+                  setTokenMsg({ kind: "notice", text: "Operator token cleared." });
+                  return;
+                }
+                // Validate before saving: green only when the API
+                // accepts the token, so a bad paste is named here
+                // instead of surfacing as a sign-in error below.
+                setTokenSaving(true);
+                setTokenMsg(null);
+                validateOperatorToken(token).then(() => {
+                  setError("");
+                  setOperatorToken(token);
+                  setOperatorTick((n) => n + 1);
+                  setTokenMsg({ kind: "notice", text: "Operator token accepted and saved for this tab. Instant allowances are below." });
+                  load().catch((cause) => setTokenMsg({ kind: "error", text: `Token accepted, but the store did not reload: ${friendlyActionError(cause)}` }));
+                }).catch((cause) => {
+                  setTokenMsg({ kind: "error", text: friendlyOperatorTokenError(cause) });
+                }).finally(() => setTokenSaving(false));
+              }}>{tokenSaving ? "Checking token…" : "Save"}</button>
             </div>
             )}
             <OperatorAllowances key={operatorTick} />

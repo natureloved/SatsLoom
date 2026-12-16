@@ -146,6 +146,19 @@ export function operatorHeaders(): Record<string, string> {
   return token && isHeaderSafeCredential(token) ? { authorization: `Bearer ${token}` } : {};
 }
 
+/**
+ * Prove a pasted operator token against the operator-only allowances
+ * list before saving it. A green "saved" for a token the API rejects
+ * (for example a vault address pasted together with the token) sends
+ * the operator hunting in the wrong place.
+ */
+export async function validateOperatorToken(token: string): Promise<void> {
+  await apiFetch("/api/operator/pay-instant-allowances", {
+    headers: { authorization: `Bearer ${token.trim()}` },
+    timeoutMs: 120_000,
+  });
+}
+
 const SESSION_KEY = "satsloom-session-token";
 
 /**

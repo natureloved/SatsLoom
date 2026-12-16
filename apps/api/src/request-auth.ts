@@ -37,6 +37,14 @@ export type AuthResolution =
   | { ok: true; auth: AuthContext }
   | { ok: false; status: number; error: string };
 
+export const OPERATOR_TOKEN_NOT_ACCEPTED =
+  "That operator token was not accepted. Re-copy SATSLOOM_ADMIN_TOKEN from Render Environment, paste only the token itself, and tap Save again.";
+
+export function isOperatorAllowanceRoute(routePath: string): boolean {
+  return routePath === "/api/operator/pay-instant-allowances"
+    || routePath.startsWith("/api/operator/pay-instant-allowances/");
+}
+
 export function bearerTokenOf(request: any): string | undefined {
   const authorization = typeof request.headers?.authorization === "string" ? request.headers.authorization : "";
   return authorization.match(/^Bearer\s+(.+)$/i)?.[1];
@@ -65,6 +73,12 @@ export function resolveAuth(
     }
     const session = resolveSession(token);
     if (session) return { ok: true, auth: { kind: "session", storeId: session.store.id, session } };
+    // On operator allowance routes the presented bearer was meant to be
+    // the operator token, so name that failure plainly instead of
+    // telling a signed-in merchant to sign in.
+    if (isOperatorAllowanceRoute(options.routePath)) {
+      return { ok: false, status: 401, error: OPERATOR_TOKEN_NOT_ACCEPTED };
+    }
     return { ok: false, status: 401, error: "Sign in to continue." };
   }
   if (options.demoMode || process.env.NODE_ENV === "test") {

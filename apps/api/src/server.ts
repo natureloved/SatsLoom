@@ -49,7 +49,7 @@ import {
   setPayInstantGrant,
   validateGrantCaps,
 } from "./pay-instant-grants.ts";
-import { bearerTokenOf, resolveAuth, type AuthContext } from "./request-auth.ts";
+import { bearerTokenOf, isOperatorAllowanceRoute, resolveAuth, type AuthContext } from "./request-auth.ts";
 import {
   PAYOUT_PREPARE_TTL_MS,
   addExtraCredit,
@@ -1468,7 +1468,11 @@ app.addHook("preHandler", async (request: any, reply) => {
 
   if (auth.kind === "none") {
     reply.code(401).header("www-authenticate", "Bearer")
-      .send(envelope(request.id, null, { error: "Sign in to continue." }));
+      .send(envelope(request.id, null, {
+        error: isOperatorAllowanceRoute(routePath)
+          ? "Operator token needed. Paste SATSLOOM_ADMIN_TOKEN from Render Environment in Settings, then tap Save."
+          : "Sign in to continue.",
+      }));
     return reply;
   }
 });
