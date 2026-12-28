@@ -185,7 +185,7 @@ describe("pay-instant demo allowance", () => {
     const refused = await payInstant(big);
     expect(refused.statusCode).toBe(403);
     expect(refused.json().error).toMatch(/capped at 2,500 sats per invoice/);
-    expect(refused.json().error).toMatch(/Pay with Xverse/);
+    expect(refused.json().error).toMatch(/on-chain pay/);
     expect(listTachiPayInstantPayments()).toHaveLength(0);
 
     // Within the allowance the demo still settles for a new store.

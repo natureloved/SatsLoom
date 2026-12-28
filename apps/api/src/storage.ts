@@ -1,3 +1,4 @@
+import { refuseCorruptStateInProduction } from "./corrupt-state.ts";
 import fs from "node:fs";
 import path from "node:path";
 import type { InvoiceAggregate } from "@satsloom/domain";
@@ -170,6 +171,7 @@ export class PersistentStore {
       if (Array.isArray(data.webhookOutbox)) webhookOutbox = data.webhookOutbox;
       if (data.reservedLiquiditySats !== undefined) reservedLiquiditySats = BigInt(data.reservedLiquiditySats);
     } catch (error) {
+      refuseCorruptStateInProduction("invoice", error);
       console.error("[Storage] Failed to read store file; starting with empty demo state:", error);
     }
 

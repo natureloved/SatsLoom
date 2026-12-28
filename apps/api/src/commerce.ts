@@ -7,6 +7,7 @@ import type { BtcPrices } from "./rates.ts";
 import { LEGACY_STORE_ID } from "./accounts.ts";
 import { satsloomDataDir } from "./data-dir.ts";
 import { scheduleDurableSync } from "./durable-sync.ts";
+import { refuseCorruptStateInProduction } from "./corrupt-state.ts";
 import { decryptWebhookSecret, encryptWebhookSecret, newWebhookSecret } from "./webhook-secret.ts";
 
 /**
@@ -274,6 +275,7 @@ export function loadCommerce(): void {
       lastPrices: parsed.lastPrices,
     };
   } catch (error) {
+    refuseCorruptStateInProduction("commerce", error);
     console.error("[commerce] unreadable store file, starting empty:", error instanceof Error ? error.message : String(error));
     state = emptyState();
   }

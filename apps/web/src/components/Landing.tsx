@@ -264,9 +264,6 @@ export function Landing() {
                 explorer <b>epoch 1977461</b>
               </span>
               <span>
-                preimage <b>sha256 ✓</b>
-              </span>
-              <span>
                 fee <b>1 sat</b>
               </span>
             </div>
@@ -285,7 +282,7 @@ export function Landing() {
             <p>
               This is a preview, not a live invoice. Create an invoice and your customer gets a
               real checkout link and QR — instant pay from SatsLoom's finite demo pool, or their own
-              sats sent to the vault address on <b>Tachi signet</b> (public signet looks the same but will not credit).
+              sats from a wallet on <b>Tachi signet</b> (public signet looks the same but will not credit).
             </p>
             <div className="lp-demo-actions">
               <a className="lp-cta" href="#start">Create your first invoice →</a>

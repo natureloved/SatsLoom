@@ -2,15 +2,16 @@
 /**
  * Plugin Name: SatsLoom Gateway
  * Description: Take a Bitcoin payment on SatsLoom at checkout. The order is marked paid when a signed invoice.settled webhook arrives.
- * Version: 0.1.0
+ * Version: 0.2.0
  * Author: SatsLoom
  * Requires Plugins: woocommerce
  *
  * Install: copy this folder to wp-content/plugins/satsloom-gateway and activate it.
  * Then WooCommerce → Settings → Payments → SatsLoom.
  *
- * The webhook URL must be HTTPS and listed in SATSLOOM_WEBHOOK_ALLOWED_ORIGINS.
- * SATSLOOM_WEBHOOK_SECRET must match the secret saved here.
+ * In SatsLoom, open API keys → Webhooks, add the webhook URL shown in these
+ * settings, and paste that endpoint's signing secret here. The shop needs HTTPS
+ * and pretty permalinks (any structure except "Plain").
  * A test-mode key (sl_test_) only marks orders paid when "Test mode" is checked.
  */
 
@@ -77,7 +78,7 @@ add_action("plugins_loaded", function () {
                 "webhook_secret" => array(
                     "title" => "Webhook secret",
                     "type" => "password",
-                    "description" => "Same value as SATSLOOM_WEBHOOK_SECRET. Webhook URL: " . home_url("/?wc-api=satsloom"),
+                    "description" => "The signing secret of your SatsLoom webhook endpoint. Webhook URL: " . home_url("/wc-api/satsloom/"),
                     "default" => "",
                 ),
                 "testmode" => array(
@@ -117,12 +118,19 @@ add_action("plugins_loaded", function () {
             if ($currency === "SATS") {
                 $payload["amountSats"] = $payload["amount"];
             }
+            // Reuse the key while the last invoice is open, so a double click
+            // cannot create two. Once it expires, a new attempt gets a new key.
+            $attempt = max(1, (int) $order->get_meta("_satsloom_attempt"));
+            $expires = strtotime((string) $order->get_meta("_satsloom_expires_at"));
+            if ($expires && $expires <= time()) {
+                $attempt++;
+            }
             $response = wp_remote_post($api . "/api/invoices", array(
                 "timeout" => 20,
                 "headers" => array(
                     "Content-Type" => "application/json",
                     "Authorization" => "Bearer " . $key,
-                    "Idempotency-Key" => "wc-order-" . $order->get_id(),
+                    "Idempotency-Key" => "wc-order-" . $order->get_id() . "-" . $attempt,
                 ),
                 "body" => wp_json_encode($payload),
             ));
@@ -138,8 +146,16 @@ add_action("plugins_loaded", function () {
                 wc_add_notice($message, "error");
                 return array("result" => "failure");
             }
+            // Keep every invoice of this order: a late payment to an earlier
+            // one must still be recognised.
+            $invoices = $order->get_meta("_satsloom_invoices");
+            $invoices = is_array($invoices) ? $invoices : array();
+            $invoices[$data["id"]] = (string) ($data["amountSats"] ?? "");
+            $order->update_meta_data("_satsloom_invoices", $invoices);
             $order->update_meta_data("_satsloom_invoice_id", $data["id"]);
-            $order->update_meta_data("_satsloom_amount_sats", (string) ($data["amountSats"] ?? ""));
+            $order->update_meta_data("_satsloom_amount_sats", $invoices[$data["id"]]);
+            $order->update_meta_data("_satsloom_attempt", $attempt);
+            $order->update_meta_data("_satsloom_expires_at", (string) ($data["expiresAt"] ?? ""));
             $order->update_status("pending", "Waiting for the SatsLoom payment.");
             $order->save();
             return array(
@@ -174,12 +190,18 @@ add_action("plugins_loaded", function () {
             $order_id = isset($data["orderId"]) ? absint($data["orderId"]) : 0;
             $order = $order_id ? wc_get_order($order_id) : false;
             $invoice_id = isset($data["invoiceId"]) ? (string) $data["invoiceId"] : (isset($event["invoiceId"]) ? (string) $event["invoiceId"] : "");
-            if (!$order || $invoice_id === "" || (string) $order->get_meta("_satsloom_invoice_id") !== $invoice_id) {
+            $invoices = $order ? $order->get_meta("_satsloom_invoices") : array();
+            $invoices = is_array($invoices) ? $invoices : array();
+            if ($order && !$invoices) {
+                // Orders created before 0.2.0.
+                $invoices[(string) $order->get_meta("_satsloom_invoice_id")] = (string) $order->get_meta("_satsloom_amount_sats");
+            }
+            if (!$order || $invoice_id === "" || !array_key_exists($invoice_id, $invoices)) {
                 status_header(422);
                 echo "order mismatch";
                 exit;
             }
-            $expected_sats = (string) $order->get_meta("_satsloom_amount_sats");
+            $expected_sats = $invoices[$invoice_id];
             $paid_sats = isset($data["amountSats"]) ? (string) $data["amountSats"] : "";
             if ($expected_sats !== "" && $paid_sats !== "" && $expected_sats !== $paid_sats) {
                 $order->add_order_note("SatsLoom amount did not match. Order was not marked paid.");
@@ -190,6 +212,8 @@ add_action("plugins_loaded", function () {
             if (!$order->is_paid()) {
                 $order->payment_complete($invoice_id);
                 $order->add_order_note($simulation ? "Marked paid from a SatsLoom test payment." : "Marked paid from SatsLoom.");
+            } elseif ((string) $order->get_transaction_id() !== $invoice_id) {
+                $order->add_order_note("SatsLoom: a second payment arrived on invoice " . $invoice_id . ". Check whether a refund is due.");
             }
             status_header(200);
             echo "ok";

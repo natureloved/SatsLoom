@@ -12,6 +12,7 @@ import { satsloomDataDir } from "./data-dir.ts";
 import { scheduleDurableSync } from "./durable-sync.ts";
 import { LEGACY_STORE_ID } from "./accounts.ts";
 import { getPayInstantGrant, listPayInstantGrants } from "./pay-instant-grants.ts";
+import { daemonRejectionFromError, type TransferBroadcast } from "@satsloom/tachi-adapter";
 
 /**
  * Instant invoice settlement: the demo customer vault pays the invoice with
@@ -53,8 +54,9 @@ import { getPayInstantGrant, listPayInstantGrants } from "./pay-instant-grants.t
  * The old pay-to-vault route (L1 deposit, ~10-minute wait) stays available
  * as the slower alternative.
  *
- * Restart behaviour: a payment interrupted mid-transfer ("paying" at
- * restore) is marked failed, never resumed — re-running the transfer would
+ * Restart behaviour: a payment whose broadcast was recorded is reconciled
+ * by hash until the daemon answers. One interrupted before that point
+ * ("paying" with no broadcast) is marked failed, never resumed — re-running the transfer would
  * double-spend the nonce / the VTXO, and the transfer may already have
  * committed. The failure message says to check both vaults on the Tachi
  * Explorer before paying again. Failures are recorded verbatim and the
@@ -93,6 +95,10 @@ export type TachiPayInstantPayment = {
    * still counts against the demo allowance below.
    */
   poolSpendUncertain?: boolean;
+  /** Set once broadcast is accepted; lets a timeout or restart reconcile. */
+  broadcast?: TransferBroadcast;
+  /** True while a broadcast transfer is still waiting for a final answer. */
+  confirmationDelayed?: boolean;
   createdAt: string;
   updatedAt: string;
 };
@@ -103,7 +109,7 @@ export type TachiPayInstantPayment = {
  * operator-funded demo customer vault, so without a bound anyone
  * could register, connect their own key, invoice themselves and
  * drain the finite pool. Until per-store customer funding exists,
- * non-legacy stores share a small lifetime demo allowance:
+ * non-legacy stores share a small rolling 24-hour demo allowance:
  *
  * - one invoice at most PAY_INSTANT_DEMO_PER_INVOICE_CAP_SATS,
  * - one store at most PAY_INSTANT_DEMO_STORE_ALLOWANCE_SATS in total,
@@ -117,7 +123,7 @@ export type TachiPayInstantPayment = {
  * concurrent starts cannot race past a cap. A payment that fails
  * before committing does not count, except a restart-interrupted one
  * flagged poolSpendUncertain. The transfer fee (about a sat) is not
- * counted. Larger or later invoices can still be paid with Xverse or
+ * counted. Larger or later invoices can still be paid through
  * the pay-to-vault route; only the operator-funded instant path is
  * capped.
  *
@@ -131,6 +137,8 @@ export type TachiPayInstantPayment = {
 export const PAY_INSTANT_DEMO_PER_INVOICE_CAP_SATS = 2_500n;
 export const PAY_INSTANT_DEMO_STORE_ALLOWANCE_SATS = 2_500n;
 export const PAY_INSTANT_DEMO_GLOBAL_ALLOWANCE_SATS = 5_000n;
+/** Default (ungranted) allowances refill: only spend inside this window counts. */
+export const PAY_INSTANT_DEMO_WINDOW_MS = 24 * 60 * 60_000;
 
 export type PayInstantDemoAllowance = {
   /** False for the legacy operator store: no demo cap applies. */
@@ -149,10 +157,11 @@ function countsAgainstDemoAllowance(payment: TachiPayInstantPayment): boolean {
     payment.poolSpendUncertain === true;
 }
 
-/** Lifetime demo-pool usage by non-legacy stores, from payment records. */
+/** Demo-pool usage: rolling 24h for default stores, lifetime for granted ones. */
 export function payInstantDemoAllowance(
   storeId: string | undefined,
   payments: TachiPayInstantPayment[],
+  now = Date.now(),
 ): PayInstantDemoAllowance {
   const effectiveStoreId = storeId ?? LEGACY_STORE_ID;
   const approvedStoreIds = new Set(listPayInstantGrants().map((grant) => grant.storeId));
@@ -161,6 +170,12 @@ export function payInstantDemoAllowance(
   for (const payment of payments) {
     const paymentStoreId = payment.storeId ?? LEGACY_STORE_ID;
     if (paymentStoreId === LEGACY_STORE_ID || !countsAgainstDemoAllowance(payment)) continue;
+    // In-flight payments always count, however old; settled ones age out.
+    if (
+      !approvedStoreIds.has(paymentStoreId) &&
+      payment.status !== "paying" &&
+      now - Date.parse(payment.createdAt) >= PAY_INSTANT_DEMO_WINDOW_MS
+    ) continue;
     let amount: bigint;
     try {
       amount = BigInt(payment.amountSats);
@@ -210,21 +225,21 @@ export function payInstantDemoRefusal(
   if (amountSats > perInvoiceCap) {
     return allowance.approved
       ? `Instant payment for this store is capped at ${format(perInvoiceCap)} sats per invoice by its operator-approved allowance, and this invoice is ${format(amountSats)} sats. Issue a smaller invoice, or ask the operator to raise the allowance.`
-      : `Instant payment from the demo pool is capped at ${format(perInvoiceCap)} sats per invoice for a registered store, and this invoice is ${format(amountSats)} sats. Pay with Xverse instead, or issue a smaller invoice.`;
+      : `Instant payment from the demo pool is capped at ${format(perInvoiceCap)} sats per invoice for a registered store, and this invoice is ${format(amountSats)} sats. Issue a smaller invoice, or use on-chain pay.`;
   }
   const storeRemaining = BigInt(allowance.storeRemainingSats ?? "0");
   if (amountSats > storeRemaining) {
     if (storeRemaining === 0n) {
       return allowance.approved
         ? `This store has used its ${format(storeAllowance)}-sat operator-approved instant allowance, so the demo pool will not pay this invoice. Ask the operator to raise the allowance.`
-        : `This store has used its ${format(storeAllowance)}-sat instant demo allowance, so the demo pool will not pay this invoice. Pay with Xverse instead.`;
+        : `This store has used its ${format(storeAllowance)}-sat instant demo allowance, so the demo pool will not pay this invoice. The allowance refills 24 hours after each payment. On-chain pay still works: send to the store's address from a wallet on Tachi signet.`;
     }
-    return `This store has ${format(storeRemaining)} sats of instant ${allowance.approved ? "allowance" : "demo allowance"} left, less than this ${format(amountSats)}-sat invoice. Issue a smaller invoice${allowance.approved ? ", or ask the operator to raise the allowance" : ", or pay with Xverse instead"}.`;
+    return `This store has ${format(storeRemaining)} sats of instant ${allowance.approved ? "allowance" : "demo allowance"} left, less than this ${format(amountSats)}-sat invoice. Issue a smaller invoice${allowance.approved ? ", or ask the operator to raise the allowance" : ", or use on-chain pay"}.`;
   }
   if (allowance.globalRemainingSats !== null) {
     const globalRemaining = BigInt(allowance.globalRemainingSats);
     if (amountSats > globalRemaining) {
-      return "The shared instant demo allowance for registered stores is used up, so the demo pool will not pay this invoice. Pay with Xverse instead.";
+      return "The shared instant demo allowance for registered stores is used up for now, so the demo pool will not pay this invoice. It refills over 24 hours. On-chain pay still works: send to the store's address from a wallet on Tachi signet.";
     }
   }
   // Pool protection: a grant can never spend sats the pool does not
@@ -237,7 +252,9 @@ export function payInstantDemoRefusal(
 
 /** Everything the API returns for a payment. No internal bookkeeping. */
 export function publicTachiPayInstantPayment(payment: TachiPayInstantPayment): TachiPayInstantPayment {
-  return { ...payment };
+  // The broadcast record is internal bookkeeping (ledger snapshots).
+  const { broadcast: _broadcast, ...visible } = payment;
+  return visible;
 }
 
 /** Called by the server when a payment settles: confirm the invoice, record the settlement. */
@@ -285,6 +302,12 @@ function describeError(error: unknown): string {
   return String(error);
 }
 
+/** SDK 0.3.5 throws on rejection; a TransferRejectedError or a daemon code is final. */
+function isFinalTransferRejection(error: unknown): boolean {
+  if (error instanceof Error && error.name === "TransferRejectedError") return true;
+  return daemonRejectionFromError(error) !== null;
+}
+
 function touch(payment: TachiPayInstantPayment): void {
   payment.updatedAt = new Date().toISOString();
   const entry = [...payments.values()].find((candidate) => candidate.payment === payment);
@@ -294,6 +317,7 @@ function touch(payment: TachiPayInstantPayment): void {
 /** Test hook: drop every in-memory payment without touching the persisted files. */
 export function clearTachiPayInstantPayments(): void {
   payments.clear();
+  poolQueue = Promise.resolve();
 }
 
 export function listTachiPayInstantPayments(): TachiPayInstantPayment[] {
@@ -305,6 +329,111 @@ export function getTachiPayInstantPayment(id: string): TachiPayInstantPayment | 
   return entry ? publicTachiPayInstantPayment(entry.payment) : null;
 }
 
+type TransferResult = {
+  transferHash: string;
+  merchantVtxoId: string;
+  changeVtxoId: string | null;
+  changeVout: number | null;
+  epoch: number;
+  feeSats: bigint;
+};
+
+/** Record a committed transfer: advance the pool, mark paid, settle the invoice. */
+async function settlePayment(
+  entry: PaymentEntry,
+  result: TransferResult,
+  changeSats: bigint,
+  explorerUrl: string,
+): Promise<void> {
+  const { payment } = entry;
+  payment.transfer = {
+    hash: result.transferHash,
+    explorerUrl,
+    merchantVtxoId: result.merchantVtxoId,
+    changeVtxoId: result.changeVtxoId,
+    epoch: result.epoch,
+    feeSats: result.feeSats.toString(),
+  };
+  // The input VTXO is spent. Its change is owned by the customer vault's own
+  // key, so it becomes the next payment's input; no change means a top-up.
+  if (result.changeVtxoId && result.changeVout !== null) {
+    setCustomerVaultFunding({
+      txid: result.transferHash,
+      vout: result.changeVout,
+      vtxoId: result.changeVtxoId,
+      amountSats: changeSats.toString(),
+    });
+  } else {
+    clearCustomerVaultFunding();
+  }
+  payment.stage = "paid";
+  payment.status = "paid";
+  payment.error = null;
+  payment.confirmationDelayed = false;
+  touch(payment);
+
+  if (entry.onSettled) {
+    try {
+      await entry.onSettled(publicTachiPayInstantPayment(payment));
+    } catch (error) {
+      payment.error = `Invoice bookkeeping failed after settlement: ${describeError(error)}`;
+      touch(payment);
+      console.error(`[tachi-pay-instant] payment ${payment.id} settled on-chain but the invoice was not confirmed:`, describeError(error));
+    }
+  }
+}
+
+function failPayment(payment: TachiPayInstantPayment, error: unknown): void {
+  payment.status = "failed";
+  payment.error = describeError(error);
+  payment.confirmationDelayed = false;
+  touch(payment);
+}
+
+let reconcileDelayMs = 15_000;
+/** Test hook: shorten the wait between reconciliation reads. */
+export function setReconcileDelayForTests(ms: number | null): void {
+  reconcileDelayMs = ms ?? 15_000;
+}
+
+/**
+ * A transfer was broadcast but its outcome is not known yet. Keep looking
+ * the SAME hash up until the daemon gives a definitive answer. Never
+ * re-signs or re-broadcasts, so it cannot pay twice.
+ */
+async function reconcileBroadcast(entry: PaymentEntry): Promise<void> {
+  const { payment } = entry;
+  const broadcast = payment.broadcast;
+  if (!broadcast) return;
+  payment.confirmationDelayed = true;
+  touch(payment);
+  while (payments.get(payment.id) === entry) {
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, reconcileDelayMs);
+      timer.unref?.();
+    });
+    const customer = getCustomerVaultRuntime();
+    if (!customer) continue;
+    try {
+      const result = await customer.adapter.finishTransfer(broadcast);
+      if (payments.get(payment.id) !== entry) return;
+      await settlePayment(
+        entry,
+        { ...result, merchantVtxoId: result.recipientVtxoId },
+        BigInt(broadcast.changeSats),
+        customer.adapter.getExplorerUrl(result.transferHash),
+      );
+      return;
+    } catch (error) {
+      if (isFinalTransferRejection(error)) {
+        failPayment(payment, error);
+        return;
+      }
+      console.error(`[tachi-pay-instant] payment ${payment.id} still unconfirmed (${broadcast.transferHash}):`, describeError(error));
+    }
+  }
+}
+
 /**
  * Runs the payment to paid (or failed). Callers must not await this: it
  * blocks for however long the daemon takes to commit the transfer (seconds
@@ -313,6 +442,7 @@ export function getTachiPayInstantPayment(id: string): TachiPayInstantPayment | 
  */
 async function runTachiPayInstantPayment(entry: PaymentEntry): Promise<void> {
   const { payment } = entry;
+  if (payments.get(payment.id) !== entry) return;
   try {
     const customer = getCustomerVaultRuntime();
     if (!customer) throw new Error("No customer vault exists; import one first (POST /api/tachi/customer-vault/top-up needs it)");
@@ -321,8 +451,7 @@ async function runTachiPayInstantPayment(entry: PaymentEntry): Promise<void> {
     const funding = getCustomerVaultFunding();
     if (!funding) {
       throw new Error(
-        "Customer vault has no spendable VTXO; top it up first (POST /api/tachi/customer-vault/top-up). " +
-          "One top-up funds one payment — a spent vault needs a fresh deposit.",
+        "Customer vault has no spendable VTXO; top it up first (POST /api/tachi/customer-vault/top-up).",
       );
     }
 
@@ -337,54 +466,38 @@ async function runTachiPayInstantPayment(entry: PaymentEntry): Promise<void> {
       fundingTxid: funding.txid,
       fundingVout: funding.vout,
       vtxoId: funding.vtxoId,
-    });
-
-    payment.transfer = {
-      hash: result.transferHash,
-      explorerUrl: customer.adapter.getExplorerUrl(result.transferHash),
-      merchantVtxoId: result.merchantVtxoId,
-      changeVtxoId: result.changeVtxoId,
-      epoch: result.epoch,
-      feeSats: result.feeSats.toString(),
-    };
-    // The input VTXO is spent. When the transfer leaves change, the change
-    // VTXO is owned by the customer vault's own x-only key, so it becomes
-    // the next payment's input: re-record the funding mapping to it
-    // (transfer hash + change output index). When there is no change, the
-    // mapping is cleared and the next payment needs a fresh top-up.
-    if (result.changeVtxoId && result.changeVout !== null) {
-      const changeAmountSats = BigInt(funding.amountSats) - BigInt(payment.amountSats) - result.feeSats;
-      setCustomerVaultFunding({
-        txid: result.transferHash,
-        vout: result.changeVout,
-        vtxoId: result.changeVtxoId,
-        amountSats: changeAmountSats.toString(),
-      });
-    } else {
-      clearCustomerVaultFunding();
-    }
-    payment.stage = "paid";
-    payment.status = "paid";
-    touch(payment);
-
-    if (entry.onSettled) {
-      try {
-        await entry.onSettled(publicTachiPayInstantPayment(payment));
-      } catch (error) {
-        payment.error = `Invoice bookkeeping failed after settlement: ${describeError(error)}`;
+      onBroadcast: (broadcast) => {
+        payment.broadcast = broadcast;
         touch(payment);
-        console.error(`[tachi-pay-instant] payment ${payment.id} settled on-chain but the invoice was not confirmed:`, describeError(error));
-      }
-    }
+      },
+    });
+    await settlePayment(
+      entry,
+      result,
+      BigInt(funding.amountSats) - BigInt(payment.amountSats) - result.feeSats,
+      customer.adapter.getExplorerUrl(result.transferHash),
+    );
   } catch (error) {
-    // A daemon failure is recorded verbatim; the payment stops here so a
-    // caller can see exactly what failed instead of a faked success. The
-    // funding mapping is left alone — a failure before broadcast means the
-    // VTXO is still spendable, and a new payment can use it.
-    payment.status = "failed";
-    payment.error = describeError(error);
-    touch(payment);
+    const rejected = isFinalTransferRejection(error);
+    if (payment.broadcast && !rejected && payment.status === "paying") {
+      // Broadcast accepted, outcome unknown (timeout, dropped connection,
+      // slow index). Not a failure: the money may already have moved.
+      await reconcileBroadcast(entry);
+      return;
+    }
+    // Nothing reached the ledger, so the VTXO is still spendable and the
+    // funding mapping is left alone; a new payment can use it.
+    failPayment(payment, error);
   }
+}
+
+/**
+ * The pool is one VTXO, so transfers must run one at a time: the second
+ * needs the change VTXO that the first one creates.
+ */
+let poolQueue: Promise<void> = Promise.resolve();
+function enqueuePoolWork(work: () => Promise<void>): void {
+  poolQueue = poolQueue.then(work, work);
 }
 
 /**
@@ -410,6 +523,11 @@ export function startTachiPayInstantPayment(
     throw new Error(
       `An instant payment for invoice ${invoiceId} is already in flight (payment ${inFlight.payment.id}); ` +
         "wait for it to settle or fail before starting another",
+    );
+  }
+  if ([...payments.values()].some((entry) => entry.payment.status === "paying" && entry.payment.confirmationDelayed)) {
+    throw new Error(
+      "Instant pay is paused while an earlier transfer is confirmed on the ledger. Try again shortly, or use on-chain pay.",
     );
   }
   const merchantVault = getMerchantVault(storeId);
@@ -461,7 +579,7 @@ export function startTachiPayInstantPayment(
     payments.delete(payment.id);
     throw error;
   }
-  void runTachiPayInstantPayment(entry);
+  enqueuePoolWork(() => runTachiPayInstantPayment(entry));
   return publicTachiPayInstantPayment(payment);
 }
 
@@ -488,7 +606,11 @@ export function restoreTachiPayInstantPayments(onSettled: TachiPayInstantSettled
     if (!record?.payment?.id || payments.has(record.payment.id)) continue;
     const entry: PaymentEntry = { payment: record.payment, onSettled };
     payments.set(record.payment.id, entry);
-    if (record.payment.status === "paying") {
+    if (record.payment.status === "paying" && record.payment.broadcast) {
+      // Broadcast before the restart: look the same hash up, never re-send.
+      record.payment.confirmationDelayed = true;
+      enqueuePoolWork(() => reconcileBroadcast(entry));
+    } else if (record.payment.status === "paying") {
       record.payment.status = "failed";
       record.payment.poolSpendUncertain = true;
       record.payment.error =

@@ -56,5 +56,5 @@ export const PAY_INSTANT_MERCHANT_NOTE =
 export function payInstantCheckoutNote(capped: boolean): string {
   return capped
     ? "Demo pool pays instantly — not your wallet."
-    : "Demo pool pays instantly — not your wallet. Larger or on-chain payments use Xverse below.";
+    : "Demo pool pays instantly — not your wallet. Larger payments go on-chain below.";
 }
