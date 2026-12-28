@@ -1,5 +1,7 @@
 # SatsLoom
 
+[![CI](https://github.com/natureloved/SatsLoom/actions/workflows/ci.yml/badge.svg)](https://github.com/natureloved/SatsLoom/actions/workflows/ci.yml)
+
 SatsLoom is a merchant payment product for Bitcoin signet: it issues invoices and settles them instantly — the demo customer vault pays with an owner-signed Tachi transfer to the merchant's x-only key, committing on the Tachi ledger in seconds with no block confirmation on the payment leg and no quorum cosign. The slower pay-to-vault route stays available: the customer pays L1 BTC to the merchant's vault address, the API watches for the deposit, it is registered as a VTXO (server-signed on the demo vault, merchant-signed in the console on a merchant-held key), and the invoice is marked paid, with an explorer link for every transaction. A Lightning rail stays available as a second option: with no LND node configured, the fixture rail issues real BOLT11 invoices in-process and credits only on a valid preimage; a real node is optional (`SATSLOOM_RAIL=lnd`).
 
 Around settlement sits a merchant console: invoices, items, payment links, point of sale, payouts, settings, and API keys — plus a `pay.js` button and a WooCommerce gateway any site can paste in. Prices can be sats, US dollars, or Nigerian naira.
