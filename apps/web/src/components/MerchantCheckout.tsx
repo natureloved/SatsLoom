@@ -16,6 +16,7 @@ import {
   WALLET_INSTALL_URLS,
 } from "../lib/wallet";
 import { useXverseRoute } from "../lib/use-xverse-route";
+import { XVERSE_CHECKOUT_ENABLED } from "../lib/features";
 import { checkoutQrPayload, closedCheckoutCopy, isPayableCheckout } from "../lib/checkout-qr";
 import { amountToPaySats, checkoutExceptionNotices, exceptionPaymentLabel, hasException } from "../lib/payment-exception";
 
@@ -207,6 +208,24 @@ export function MerchantCheckout() {
     }
   };
 
+  /** Start watching the store's vault and show its address for a manual send. */
+  const showAddress = async () => {
+    if (!invoice || !isPayableCheckout(invoice.merchantStatus, invoice.expiresAt)) return;
+    setBusy(true);
+    setPayError("");
+    const headers: Record<string, string> = token ? { authorization: `Checkout ${token}` } : {};
+    try {
+      const started = await apiFetch(`/api/tachi/invoices/${invoice.id}/pay-vault`, { method: "POST", headers, body: "{}" });
+      if (!started.data.vaultAddress) throw new Error("No payment address yet.");
+      setAddress(started.data.vaultAddress);
+      await load();
+    } catch (cause) {
+      setPayError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const testPay = async () => {
     if (!invoice || !isPayableCheckout(invoice.merchantStatus, invoice.expiresAt)) return;
     setBusy(true);
@@ -229,14 +248,17 @@ export function MerchantCheckout() {
     const headers: Record<string, string> = token ? { authorization: `Checkout ${token}` } : {};
     try {
       const started = await apiFetch(`/api/tachi/invoices/${invoice.id}/pay-instant`, { method: "POST", headers, body: "{}" });
+      let finished = false;
       for (let i = 0; i < 40; i++) {
         await new Promise((resolve) => setTimeout(resolve, 1000));
         const payment = await apiFetch(`/api/tachi/invoices/${invoice.id}/pay-instant/${started.data.id}`);
         if (payment.data.status === "paid" || payment.data.status === "failed") {
           if (payment.data.status === "failed") setPayError(payment.data.error ?? "Payment failed.");
+          finished = true;
           break;
         }
       }
+      if (!finished) setPayError("Payment sent and still confirming. Do not pay again; this page updates by itself.");
       await load();
     } catch (cause) {
       setPayError(cause instanceof Error ? cause.message : String(cause));
@@ -478,11 +500,37 @@ export function MerchantCheckout() {
                       Demo pool: this store can settle up to{" "}
                       {formatSats(invoice.payInstantDemo.storeRemainingSats ?? "0")} more sats instantly
                       (max {formatSats(invoice.payInstantDemo.perInvoiceCapSats ?? "0")} per invoice).
-                      {invoice.payInstantDemo.approved ? "Operator-approved allowance." : "Larger invoices pay with Xverse."}
+                      {invoice.payInstantDemo.approved ? "Operator-approved allowance." : "Larger invoices pay on-chain."}
                     </p>
                   )}
                 </div>
-                {invoice.payVault?.available && (
+                {invoice.payVault?.available && !XVERSE_CHECKOUT_ENABLED && (
+                  <div className="co-choice">
+                    {address ? (
+                      <>
+                        <p>
+                          Send {formatSats(amountToPaySats(invoice))} sats{hasException(invoice, "partial") ? " more" : ""} to
+                          this address from a wallet on Tachi signet:
+                        </p>
+                        <p className="inv-ref">
+                          <code title={address}>{address}</code>
+                          <button type="button" className="inv-copy" onClick={() => copyValue("pay-address", address)}>
+                            {copiedKey === "pay-address" ? "Copied" : "Copy"}
+                          </button>
+                        </p>
+                        <p>Public Bitcoin signet looks the same but will not credit.</p>
+                      </>
+                    ) : (
+                      <>
+                        <button type="button" className="co-secondary" disabled={busy} onClick={showAddress}>
+                          {busy ? "Getting address…" : "Pay on-chain"}
+                        </button>
+                        <p>Shows the store's address, for wallets on Tachi signet. Takes about one block.</p>
+                      </>
+                    )}
+                  </div>
+                )}
+                {invoice.payVault?.available && XVERSE_CHECKOUT_ENABLED && (
                   <div className="co-choice">
                     {xverseRoute.route === "app" ? (
                       <>

@@ -19,7 +19,8 @@
     "../../packages/domain/src/index.ts",
     "../../packages/rails/src/index.ts",
     "../../packages/bolt11/src/index.ts",
-    "../../packages/tachi-adapter/src/index.ts"
+    "../../packages/tachi-adapter/src/index.ts",
+    "../../packages/tachi-adapter/src/transfer-commit.ts"
   ],
   "exclude": [
     "src/**/*.test.ts",

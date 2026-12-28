@@ -26,7 +26,7 @@ The button calls `POST /api/pay/button` with that key and opens `checkoutUrl`. T
 
 `plugins/woocommerce/satsloom-gateway` is a payment gateway. Copy the folder to `wp-content/plugins/satsloom-gateway` and activate it.
 
-Settings: API URL (no `/api` suffix), checkout URL (the SatsLoom site), an API key that can create payments, and the webhook secret. The webhook address is `https://<shop>/?wc-api=satsloom`. Put that shop’s origin in `SATSLOOM_WEBHOOK_ALLOWED_ORIGINS`, and set `SATSLOOM_WEBHOOK_SECRET` to the same secret.
+Settings: API URL (no `/api` suffix), checkout URL (the SatsLoom site), an API key that can create payments, and the webhook secret. The webhook address is `https://<shop>/wc-api/satsloom/` (the shop needs pretty permalinks). Add it under **API keys → Webhooks** and paste that endpoint's signing secret into the plugin.
 
 Checkout creates an invoice in the order currency (USD, NGN, or SATS) and redirects to SatsLoom. The order becomes paid only after `invoice.settled` verifies. A body with `simulation: true` is ignored unless the gateway’s test mode is checked.
 

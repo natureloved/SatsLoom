@@ -13,6 +13,7 @@ import { defineConfig, devices } from "@playwright/test";
 
 const API_PORT = 3101;
 const WEB_PORT = 5174;
+const WEB_XVERSE_OFF_PORT = 5175;
 const dataDir = mkdtempSync(join(tmpdir(), "satsloom-e2e-"));
 
 export default defineConfig({
@@ -31,7 +32,18 @@ export default defineConfig({
       ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_PATH }
       : undefined,
   },
-  projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
+  projects: [
+    {
+      name: "chromium",
+      testIgnore: /xverse-off\.spec\.ts/,
+      use: { ...devices["Desktop Chrome"] },
+    },
+    {
+      name: "chromium-xverse-off",
+      testMatch: /xverse-off\.spec\.ts/,
+      use: { ...devices["Desktop Chrome"], baseURL: `http://127.0.0.1:${WEB_XVERSE_OFF_PORT}` },
+    },
+  ],
   webServer: [
     {
       command: "npm run bundle --workspace @satsloom/api && node apps/api/dist/server.mjs",
@@ -47,8 +59,16 @@ export default defineConfig({
       },
     },
     {
-      command: `npm run dev --workspace @satsloom/web -- --port ${WEB_PORT} --strictPort`,
+      command: `npm run dev --workspace @satsloom/web -- --port ${WEB_PORT} --strictPort --bypass-lock`,
       url: `http://127.0.0.1:${WEB_PORT}/`,
+      timeout: 120_000,
+      reuseExistingServer: false,
+      // Keep the dormant Xverse path covered while it is off in production.
+      env: { VITE_API_PORT: String(API_PORT), VITE_XVERSE_CHECKOUT: "true" },
+    },
+    {
+      command: `npm run dev --workspace @satsloom/web -- --port ${WEB_XVERSE_OFF_PORT} --strictPort --bypass-lock`,
+      url: `http://127.0.0.1:${WEB_XVERSE_OFF_PORT}/`,
       timeout: 120_000,
       reuseExistingServer: false,
       env: { VITE_API_PORT: String(API_PORT) },

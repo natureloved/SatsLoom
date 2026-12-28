@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -53,10 +53,24 @@ describe("durable documents", () => {
   });
 
   it("requires TLS for hosted Postgres and not for localhost", () => {
-    expect(sslOption("postgres://user:pass@ep-example.neon.tech/satsloom?sslmode=require")).toEqual({ rejectUnauthorized: false });
-    expect(sslOption("postgresql://postgres:pass@db.example.supabase.co:6543/postgres")).toEqual({ rejectUnauthorized: false });
+    expect(sslOption("postgres://user:pass@ep-example.neon.tech/satsloom?sslmode=require")).toEqual({ rejectUnauthorized: true });
+    expect(sslOption("postgresql://postgres:pass@db.example.supabase.co:6543/postgres")).toEqual({ rejectUnauthorized: true });
     expect(sslOption("postgres://satsloom:satsloom@127.0.0.1:5432/satsloom")).toBeUndefined();
     expect(sslOption("postgres://satsloom:satsloom@localhost/satsloom?sslmode=disable")).toBe(false);
+  });
+
+  it("passes DATABASE_CA_CERT through when a provider uses its own CA", () => {
+    const previous = process.env.DATABASE_CA_CERT;
+    process.env.DATABASE_CA_CERT = "-----BEGIN CERTIFICATE-----\\nABC\\n-----END CERTIFICATE-----";
+    try {
+      expect(sslOption("postgres://user:pass@ep-example.neon.tech/satsloom?sslmode=require")).toEqual({
+        rejectUnauthorized: true,
+        ca: "-----BEGIN CERTIFICATE-----\nABC\n-----END CERTIFICATE-----",
+      });
+    } finally {
+      if (previous === undefined) delete process.env.DATABASE_CA_CERT;
+      else process.env.DATABASE_CA_CERT = previous;
+    }
   });
 
   it("round-trips the data directory through the document table and drops deleted files", async () => {
@@ -80,5 +94,31 @@ describe("durable documents", () => {
     const store = JSON.parse(readFileSync(join(restored, "satsloom.json"), "utf8")) as { aggregates: { "inv-1": { invoice: { id: string } } } };
     expect(store.aggregates["inv-1"].invoice.id).toBe("inv-1");
     expect(collectDocuments(restored).size).toBe(1);
+  });
+
+  it("never mirrors an empty directory over saved documents", async () => {
+    const empty = mkdtempSync(join(tmpdir(), "satsloom-durable-empty-"));
+    directories.push(empty);
+    const db = new MemoryPostgres();
+    db.rows.set("dir:satsloom.json", { kept: true } as never);
+    await syncDirectory(db.query, empty);
+    expect(db.rows.has("dir:satsloom.json")).toBe(true);
+  });
+
+  it("does not delete a skipped corrupt file's Postgres record", async () => {
+    const source = mkdtempSync(join(tmpdir(), "satsloom-durable-skip-"));
+    directories.push(source);
+    materializeDocuments(source, new Map([
+      ["dir:satsloom.json", { aggregates: { "inv-1": { invoice: { id: "inv-1" } } } }],
+    ]));
+    writeFileSync(join(source, "broken.json"), "{not-json", { encoding: "utf8" });
+    const db = new MemoryPostgres();
+    db.rows.set("dir:satsloom.json", { stale: true });
+    db.rows.set("dir:broken.json", { kept: "last-good-copy" });
+    db.rows.set("dir:deleted.json", { gone: true });
+    await syncDirectory(db.query, source);
+    expect(db.rows.get("dir:satsloom.json")).toEqual({ aggregates: { "inv-1": { invoice: { id: "inv-1" } } } });
+    expect(db.rows.get("dir:broken.json")).toEqual({ kept: "last-good-copy" });
+    expect(db.rows.has("dir:deleted.json")).toBe(false);
   });
 });

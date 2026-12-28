@@ -37,6 +37,7 @@ import {
   type ConnectedWallet,
 } from "../lib/wallet";
 import { useXverseRoute } from "../lib/use-xverse-route";
+import { XVERSE_CHECKOUT_ENABLED } from "../lib/features";
 
 type PayVaultPayment = {
   id: string;
@@ -247,7 +248,7 @@ export function PayVaultCheckout({ onPaid }: Props) {
 
       <div className="live-notes">
         <span><b>{TACHI_SIGNET_WARNING}</b></span>
-        <span>Pay in L1 BTC to the merchant vault address below from a wallet on Tachi signet, or connect Xverse below and SatsLoom will ask it to switch. A partial payment is recorded and can be topped up; an overpayment settles with the excess recorded.</span>
+        <span>Pay in L1 BTC to the merchant vault address below from a wallet on Tachi signet{XVERSE_CHECKOUT_ENABLED ? ", or connect Xverse below and SatsLoom will ask it to switch" : ""}. A partial payment is recorded and can be topped up; an overpayment settles with the excess recorded.</span>
         <span>The merchant's funds land in Tachi as a VTXO. Test coins only — they have no fiat value.</span>
       </div>
 
@@ -318,7 +319,7 @@ export function PayVaultCheckout({ onPaid }: Props) {
             <span>Status:</span>
             <code>{payment.status} · {payment.stage}</code>
           </div>
-          {(payment.status === "watching" || payment.status === "partial") && (
+          {(payment.status === "watching" || payment.status === "partial") && XVERSE_CHECKOUT_ENABLED && (
             <div style={{ marginTop: 12 }}>
               <div>
                 <b>Pay from your wallet</b> — one click; keys stay in your wallet. Xverse will be asked to switch to Tachi signet first.
