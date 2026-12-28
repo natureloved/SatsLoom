@@ -90,6 +90,22 @@ add_action("plugins_loaded", function () {
             );
         }
 
+        /**
+         * Every invoice known for an order, including the single invoice
+         * stored by plugin versions before 0.2.0. Seeding from the legacy
+         * pair before recording a new invoice keeps a pre-upgrade open
+         * invoice recognisable when its settled webhook arrives later.
+         */
+        private function invoices_with_legacy($order) {
+            $invoices = $order->get_meta("_satsloom_invoices");
+            $invoices = is_array($invoices) ? $invoices : array();
+            $legacy_id = (string) $order->get_meta("_satsloom_invoice_id");
+            if ($legacy_id !== "" && !array_key_exists($legacy_id, $invoices)) {
+                $invoices[$legacy_id] = (string) $order->get_meta("_satsloom_amount_sats");
+            }
+            return $invoices;
+        }
+
         public function process_payment($order_id) {
             $order = wc_get_order($order_id);
             if (!$order) {
@@ -118,19 +134,50 @@ add_action("plugins_loaded", function () {
             if ($currency === "SATS") {
                 $payload["amountSats"] = $payload["amount"];
             }
-            // Reuse the key while the last invoice is open, so a double click
-            // cannot create two. Once it expires, a new attempt gets a new key.
-            $attempt = max(1, (int) $order->get_meta("_satsloom_attempt"));
+            // Seed the invoice map from pre-0.2.0 meta before anything else:
+            // recording only a new invoice would orphan a still-open legacy
+            // invoice and its settled webhook would no longer match.
+            $invoices = $this->invoices_with_legacy($order);
+            $legacy_id = (string) $order->get_meta("_satsloom_invoice_id");
+            $attempt_meta = $order->get_meta("_satsloom_attempt");
+            $has_attempt = $attempt_meta !== "" && $attempt_meta !== null;
+            $attempt = max(1, (int) $attempt_meta);
             $expires = strtotime((string) $order->get_meta("_satsloom_expires_at"));
-            if ($expires && $expires <= time()) {
-                $attempt++;
+            $expired = $expires && $expires <= time();
+            // Pre-0.2.0 used wc-order-{id} with no attempt suffix and stored
+            // no expiry. While that legacy invoice may still be open, keep
+            // the old key form so a retry returns the same invoice instead
+            // of minting a second one beside it. The marker is persisted
+            // before the API call, so a lost response retries the old key.
+            $use_legacy_key = $legacy_id !== "" && !$expired &&
+                (!$has_attempt || (string) $order->get_meta("_satsloom_legacy_key") === "1");
+            if ($expired) {
+                // The legacy key was implicit attempt 1, so the first
+                // suffixed key after it must be attempt 2, never attempt 1.
+                $attempt = $use_legacy_key || !$has_attempt ? max(2, $attempt + 1) : $attempt + 1;
+                $use_legacy_key = false;
             }
+            $idempotency_key = $use_legacy_key
+                ? "wc-order-" . $order->get_id()
+                : "wc-order-" . $order->get_id() . "-" . $attempt;
+            // Persist the seeded map, attempt and key form BEFORE the API
+            // call. If the response is lost after SatsLoom created the
+            // invoice, the retry reuses this exact key and gets that same
+            // invoice back instead of creating a duplicate.
+            $order->update_meta_data("_satsloom_invoices", $invoices);
+            if ($use_legacy_key) {
+                $order->update_meta_data("_satsloom_legacy_key", "1");
+            } else {
+                $order->update_meta_data("_satsloom_attempt", $attempt);
+                $order->delete_meta_data("_satsloom_legacy_key");
+            }
+            $order->save();
             $response = wp_remote_post($api . "/api/invoices", array(
                 "timeout" => 20,
                 "headers" => array(
                     "Content-Type" => "application/json",
                     "Authorization" => "Bearer " . $key,
-                    "Idempotency-Key" => "wc-order-" . $order->get_id() . "-" . $attempt,
+                    "Idempotency-Key" => $idempotency_key,
                 ),
                 "body" => wp_json_encode($payload),
             ));
@@ -146,15 +193,18 @@ add_action("plugins_loaded", function () {
                 wc_add_notice($message, "error");
                 return array("result" => "failure");
             }
-            // Keep every invoice of this order: a late payment to an earlier
-            // one must still be recognised.
-            $invoices = $order->get_meta("_satsloom_invoices");
-            $invoices = is_array($invoices) ? $invoices : array();
+            // Keep every invoice of this order, legacy included: a late
+            // payment to an earlier one must still be recognised. Re-seed
+            // here too, in case meta changed while the API call ran.
+            $invoices = $this->invoices_with_legacy($order);
             $invoices[$data["id"]] = (string) ($data["amountSats"] ?? "");
             $order->update_meta_data("_satsloom_invoices", $invoices);
             $order->update_meta_data("_satsloom_invoice_id", $data["id"]);
             $order->update_meta_data("_satsloom_amount_sats", $invoices[$data["id"]]);
-            $order->update_meta_data("_satsloom_attempt", $attempt);
+            if (!$use_legacy_key) {
+                $order->update_meta_data("_satsloom_attempt", $attempt);
+                $order->delete_meta_data("_satsloom_legacy_key");
+            }
             $order->update_meta_data("_satsloom_expires_at", (string) ($data["expiresAt"] ?? ""));
             $order->update_status("pending", "Waiting for the SatsLoom payment.");
             $order->save();
@@ -164,8 +214,8 @@ add_action("plugins_loaded", function () {
             );
         }
 
-        public function handle_webhook() {
-            $raw = file_get_contents("php://input");
+        public function handle_webhook($raw_override = null) {
+            $raw = $raw_override === null ? file_get_contents("php://input") : $raw_override;
             $secret = (string) $this->get_option("webhook_secret");
             $header = isset($_SERVER["HTTP_X_SATSLOOM_SIGNATURE"]) ? (string) $_SERVER["HTTP_X_SATSLOOM_SIGNATURE"] : "";
             $expected = "sha256=" . hash_hmac("sha256", $raw === false ? "" : $raw, $secret);
@@ -190,12 +240,10 @@ add_action("plugins_loaded", function () {
             $order_id = isset($data["orderId"]) ? absint($data["orderId"]) : 0;
             $order = $order_id ? wc_get_order($order_id) : false;
             $invoice_id = isset($data["invoiceId"]) ? (string) $data["invoiceId"] : (isset($event["invoiceId"]) ? (string) $event["invoiceId"] : "");
-            $invoices = $order ? $order->get_meta("_satsloom_invoices") : array();
-            $invoices = is_array($invoices) ? $invoices : array();
-            if ($order && !$invoices) {
-                // Orders created before 0.2.0.
-                $invoices[(string) $order->get_meta("_satsloom_invoice_id")] = (string) $order->get_meta("_satsloom_amount_sats");
-            }
+            // Always merge the pre-0.2.0 legacy pair, even when the map
+            // already holds a newer invoice: the settled webhook may be
+            // for the still-open legacy invoice.
+            $invoices = $order ? $this->invoices_with_legacy($order) : array();
             if (!$order || $invoice_id === "" || !array_key_exists($invoice_id, $invoices)) {
                 status_header(422);
                 echo "order mismatch";

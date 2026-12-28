@@ -55,7 +55,9 @@ import { daemonRejectionFromError, type TransferBroadcast } from "@satsloom/tach
  * as the slower alternative.
  *
  * Restart behaviour: a payment whose broadcast was recorded is reconciled
- * by hash until the daemon answers. One interrupted before that point
+ * by hash until the daemon answers, or until the terminal window passes
+ * and the daemon proves the input and nonce were never consumed. One
+ * interrupted before that point
  * ("paying" with no broadcast) is marked failed, never resumed — re-running the transfer would
  * double-spend the nonce / the VTXO, and the transfer may already have
  * committed. The failure message says to check both vaults on the Tachi
@@ -397,6 +399,78 @@ export function setReconcileDelayForTests(ms: number | null): void {
 }
 
 /**
+ * How long a broadcast hash may stay unindexed before the daemon is asked
+ * to prove it never landed. A day is far beyond normal commit/index lag,
+ * and the signed bytes are never persisted, so once the inputs and nonce
+ * are proven untouched after that window the envelope cannot be replayed
+ * by this process. Without that proof reconciliation keeps waiting.
+ */
+export const BROADCAST_RECONCILE_TERMINAL_AFTER_MS = 24 * 60 * 60_000;
+let reconcileTerminalAfterMs = BROADCAST_RECONCILE_TERMINAL_AFTER_MS;
+/** Test hook: shorten the terminal-proof window. */
+export function setReconcileTerminalAfterForTests(ms: number | null): void {
+  reconcileTerminalAfterMs = ms ?? BROADCAST_RECONCILE_TERMINAL_AFTER_MS;
+}
+
+type BroadcastProofAdapter = {
+  listOwnerVtxos(xOnlyHex: string): Promise<Array<{ id: string; amountSats: bigint }>>;
+  getAccountNonce(xOnlyHex: string): Promise<bigint>;
+};
+
+/**
+ * Proof that a signed envelope never committed: after the terminal window,
+ * every input is still unspent under the sender key and the daemon still
+ * expects the envelope nonce. Either fact changing means the transfer, or
+ * another spend of the same coin/nonce, may have landed, so no terminal
+ * decision is made.
+ *
+ * Records written before broadcast time/nonce were persisted use the
+ * payment creation time as the window start and must also show the same
+ * account nonce across two proof reads. That gives an already-stuck old
+ * record the same bounded escape without guessing from one snapshot.
+ */
+const legacyNonceObservations = new Map<string, { nonce: bigint; firstSeenAt: number }>();
+
+async function broadcastProvenUncommitted(
+  adapter: BroadcastProofAdapter,
+  broadcast: TransferBroadcast,
+  fallbackStartAt: string,
+  now = Date.now(),
+): Promise<boolean> {
+  if (broadcast.inputVtxoIds.length === 0) return false;
+  const startedAt = Date.parse(broadcast.broadcastAt ?? fallbackStartAt);
+  if (!Number.isFinite(startedAt) || now - startedAt < reconcileTerminalAfterMs) return false;
+  let expectedNonce: bigint | null = null;
+  if (broadcast.accountNonce) {
+    try {
+      expectedNonce = BigInt(broadcast.accountNonce);
+    } catch {
+      return false;
+    }
+  }
+  const [unspent, currentNonce] = await Promise.all([
+    adapter.listOwnerVtxos(broadcast.senderXOnlyHex),
+    adapter.getAccountNonce(broadcast.senderXOnlyHex),
+  ]);
+  const unspentIds = new Set(unspent.map((vtxo) => vtxo.id.toLowerCase()));
+  const inputsUnspent = broadcast.inputVtxoIds.every((id) => unspentIds.has(id.toLowerCase()));
+  if (!inputsUnspent) {
+    legacyNonceObservations.delete(broadcast.transferHash);
+    return false;
+  }
+  if (expectedNonce !== null) return currentNonce === expectedNonce;
+  const prior = legacyNonceObservations.get(broadcast.transferHash);
+  if (!prior || prior.nonce !== currentNonce) {
+    legacyNonceObservations.set(broadcast.transferHash, { nonce: currentNonce, firstSeenAt: now });
+    return false;
+  }
+  const stabilityWindowMs = Math.min(reconcileTerminalAfterMs, 60 * 60_000);
+  if (now - prior.firstSeenAt < stabilityWindowMs) return false;
+  legacyNonceObservations.delete(broadcast.transferHash);
+  return true;
+}
+
+/**
  * A transfer was broadcast but its outcome is not known yet. Keep looking
  * the SAME hash up until the daemon gives a definitive answer. Never
  * re-signs or re-broadcasts, so it cannot pay twice.
@@ -428,6 +502,27 @@ async function reconcileBroadcast(entry: PaymentEntry): Promise<void> {
       if (isFinalTransferRejection(error)) {
         failPayment(payment, error);
         return;
+      }
+      try {
+        if (await broadcastProvenUncommitted(customer.adapter, broadcast, payment.createdAt)) {
+          if (payments.get(payment.id) !== entry || payment.status !== "paying") return;
+          payment.poolSpendUncertain = true;
+          failPayment(
+            payment,
+            new Error(
+              "Transfer was not indexed after the reconciliation window and the daemon proved its input VTXO " +
+                "is still unspent with the account nonce unused, so instant pay has been unpaused. " +
+                "This payment is marked failed and still counts against the demo allowance; check the vaults " +
+                "on the Tachi Explorer before paying this invoice again.",
+            ),
+          );
+          return;
+        }
+      } catch (proofError) {
+        console.error(
+          `[tachi-pay-instant] payment ${payment.id} terminal proof unavailable (${broadcast.transferHash}):`,
+          describeError(proofError),
+        );
       }
       console.error(`[tachi-pay-instant] payment ${payment.id} still unconfirmed (${broadcast.transferHash}):`, describeError(error));
     }

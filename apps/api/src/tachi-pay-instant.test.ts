@@ -18,6 +18,7 @@ import {
   payInstantDemoAllowance,
   restoreTachiPayInstantPayments,
   setReconcileDelayForTests,
+  setReconcileTerminalAfterForTests,
   startTachiPayInstantPayment,
 } from "./tachi-pay-instant";
 import { TransferRejectedError, type TachiAdapter } from "@satsloom/tachi-adapter";
@@ -55,6 +56,8 @@ function customerStub(overrides: Record<string, unknown> = {}): TachiAdapter {
   const base: Record<string, unknown> = {
     createVault: async () => ({ id: CUSTOMER_VAULT_ADDRESS, address: CUSTOMER_VAULT_ADDRESS }),
     listUnspentVtxos: async () => [],
+    listOwnerVtxos: async () => [{ id: FUNDING_VTXO, amountSats: 50000n }],
+    getAccountNonce: async () => 7n,
     getExplorerUrl: (hash: string) => `https://signet.tachibtcscan.com/tx/${hash}`,
     transferToMerchantVault: async (args: {
       vaultId: string;
@@ -350,6 +353,8 @@ describe("transfer reconciliation", () => {
     inputVtxoIds: [FUNDING_VTXO],
     priorRecipientIds: [],
     priorSenderIds: [FUNDING_VTXO],
+    broadcastAt: new Date().toISOString(),
+    accountNonce: "7",
   };
   const FINISHED = {
     transferHash: BROADCAST.transferHash,
@@ -371,7 +376,10 @@ describe("transfer reconciliation", () => {
     await restoreCustomerVault();
   }
   beforeEach(() => setReconcileDelayForTests(5));
-  afterEach(() => setReconcileDelayForTests(null));
+  afterEach(() => {
+    setReconcileDelayForTests(null);
+    setReconcileTerminalAfterForTests(null);
+  });
 
   it("settles a transfer that commits after the wait timed out, and moves the pool on", async () => {
     await setupVaults();
@@ -443,6 +451,105 @@ describe("transfer reconciliation", () => {
     };
     expect(persisted.payment.status).toBe("paying");
     expect(persisted.payment.broadcast?.transferHash).toBe(BROADCAST.transferHash);
+  });
+
+  it("terminates a never-indexed broadcast after proof and lets a new payment start", async () => {
+    await setupVaults();
+    setReconcileTerminalAfterForTests(0);
+    let sends = 0;
+    const staleBroadcast = {
+      ...BROADCAST,
+      broadcastAt: new Date(Date.now() - 25 * 60 * 60_000).toISOString(),
+    };
+    await useStub({
+      transferToMerchantVault: async (args: { onBroadcast?: (b: typeof BROADCAST) => void }) => {
+        sends += 1;
+        if (sends === 1) {
+          args.onBroadcast?.(staleBroadcast);
+          throw new Error("broadcast connection dropped before the daemon received it");
+        }
+        return {
+          transferHash: "e".repeat(64),
+          merchantVtxoId: "d".repeat(64),
+          changeVtxoId: "f".repeat(64),
+          changeVout: 1,
+          epoch: 8,
+          feeSats: 1n,
+          inputVtxoId: FUNDING_VTXO,
+        };
+      },
+      finishTransfer: async () => { throw new Error("transfer hash not indexed"); },
+      listOwnerVtxos: async () => [{ id: FUNDING_VTXO, amountSats: 50000n }],
+      getAccountNonce: async () => 7n,
+    });
+    const firstSettled = vi.fn();
+    const stuck = startTachiPayInstantPayment("inv-never-indexed", 5000n, firstSettled);
+    await waitForPayment(stuck.id);
+    const terminated = getTachiPayInstantPayment(stuck.id);
+    expect(terminated?.status).toBe("failed");
+    expect(terminated?.poolSpendUncertain).toBe(true);
+    expect(terminated?.confirmationDelayed).toBe(false);
+    expect(terminated?.error).toMatch(/input VTXO is still unspent.*nonce unused/i);
+    expect(firstSettled).not.toHaveBeenCalled();
+    expect(getCustomerVaultFunding()).toMatchObject({ vtxoId: FUNDING_VTXO });
+
+    const nextSettled = vi.fn();
+    const next = startTachiPayInstantPayment("inv-after-terminal", 5000n, nextSettled);
+    await waitForPayment(next.id);
+    expect(getTachiPayInstantPayment(next.id)?.status).toBe("paid");
+    expect(nextSettled).toHaveBeenCalledTimes(1);
+    expect(sends).toBe(2);
+  });
+
+  it("does not terminate when the nonce proof shows the envelope may have landed", async () => {
+    await setupVaults();
+    setReconcileTerminalAfterForTests(0);
+    const staleBroadcast = {
+      ...BROADCAST,
+      broadcastAt: new Date(Date.now() - 25 * 60 * 60_000).toISOString(),
+    };
+    await useStub({
+      transferToMerchantVault: async (args: { onBroadcast?: (b: typeof BROADCAST) => void }) => {
+        args.onBroadcast?.(staleBroadcast);
+        throw new Error("timed out waiting for commit");
+      },
+      finishTransfer: async () => { throw new Error("transfer hash not indexed"); },
+      listOwnerVtxos: async () => [{ id: FUNDING_VTXO, amountSats: 50000n }],
+      getAccountNonce: async () => 8n,
+    });
+    const payment = startTachiPayInstantPayment("inv-nonce-consumed", 5000n, null);
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(getTachiPayInstantPayment(payment.id)?.status).toBe("paying");
+    expect(() => startTachiPayInstantPayment("inv-still-paused", 5000n, null)).toThrow(/paused/);
+  });
+
+  it("terminates an old broadcast record without nonce metadata after stable proof", async () => {
+    await setupVaults();
+    setReconcileTerminalAfterForTests(0);
+    await useStub({
+      finishTransfer: async () => { throw new Error("transfer hash not indexed"); },
+      listOwnerVtxos: async () => [{ id: FUNDING_VTXO, amountSats: 50000n }],
+      getAccountNonce: async () => 7n,
+    });
+    const createdAt = new Date(Date.now() - 25 * 60 * 60_000).toISOString();
+    const { broadcastAt: _broadcastAt, accountNonce: _accountNonce, ...legacyBroadcast } = BROADCAST;
+    writeFileSync(join(paymentsDir, "legacy-stuck.json"), JSON.stringify({
+      version: 1,
+      payment: {
+        id: "legacy-stuck", invoiceId: "inv-legacy-stuck", merchantId: "m", amountSats: "5000",
+        vaultAddress: MERCHANT_VAULT_ID, merchantXOnlyKey: MERCHANT_XONLY_KEY,
+        customerVaultAddress: CUSTOMER_VAULT_ADDRESS, status: "paying", stage: "transferring",
+        network: "signet", explorerUrl: "", transfer: null, error: null,
+        broadcast: legacyBroadcast, createdAt, updatedAt: createdAt,
+      },
+    }));
+    restoreTachiPayInstantPayments(null);
+    await waitForPayment("legacy-stuck");
+    expect(getTachiPayInstantPayment("legacy-stuck")).toMatchObject({
+      status: "failed",
+      poolSpendUncertain: true,
+      confirmationDelayed: false,
+    });
   });
 
   it("pauses new payments while an earlier transfer is unconfirmed", async () => {

@@ -186,6 +186,10 @@ export type TransferBroadcast = {
   inputVtxoIds: string[];
   priorRecipientIds: string[];
   priorSenderIds: string[];
+  /** When the signed bytes were handed to broadcast. Absent on old records. */
+  broadcastAt?: string;
+  /** Account nonce in the signed envelope, as a decimal string. */
+  accountNonce?: string;
 };
 
 /** The daemon gave a definitive "no": the inputs were not spent. */
@@ -222,6 +226,8 @@ export interface TachiAdapter {
    * private key — the daemon indexes them by the public key.
    */
   listOwnerVtxos(xOnlyHex: string): Promise<Array<{ id: string; amountSats: bigint }>>;
+  /** Next account nonce for an x-only key, read from the daemon. */
+  getAccountNonce(xOnlyHex: string): Promise<bigint>;
   /** Confirmed balance of the vault's funding wallet, in sats. */
   getFundingWalletBalance(vaultId: string): Promise<bigint>;
   findConfirmedVaultDeposit(vaultId: string, minimumSats: bigint): Promise<{ txid: string; amountSats: bigint } | null>;
@@ -712,6 +718,14 @@ export class TachiSdkAdapter implements TachiAdapter {
     return this.parseUnspentVtxos(existing.vtxos);
   }
 
+  async getAccountNonce(xOnlyHex: string) {
+    if (!/^[0-9a-f]{64}$/i.test(xOnlyHex)) throw new Error("Not an x-only public key (64 hex chars)");
+    return getAccountNonce(Buffer.from(xOnlyHex, "hex"), {
+      baseUrl: this.config.daemonRpcUrl,
+      requestTimeoutMs: this.config.timeoutMs,
+    });
+  }
+
   /**
    * Shared shape for the two VTXO listings: the daemon's JSON carries the
    * value as `amount`; the SDK's typed record calls it `amountSats`. Read
@@ -978,6 +992,8 @@ export class TachiSdkAdapter implements TachiAdapter {
       inputVtxoIds: verifiedInputs.map((entry) => entry.vtxoId),
       priorRecipientIds: [...priorRecipientIds],
       priorSenderIds: [...priorSenderIds],
+      broadcastAt: new Date().toISOString(),
+      accountNonce: nonce.toString(),
     };
     input.onBroadcast?.(accepted);
     try {
