@@ -285,7 +285,7 @@ export function Landing() {
             <p>
               This is a preview, not a live invoice. Create an invoice and your customer gets a
               real checkout link and QR — instant pay from SatsLoom's finite demo pool, or their own
-              sats from Xverse on <b>Tachi signet</b> (public signet looks the same but will not credit).
+              sats sent to the vault address on <b>Tachi signet</b> (public signet looks the same but will not credit).
             </p>
             <div className="lp-demo-actions">
               <a className="lp-cta" href="#start">Create your first invoice →</a>
