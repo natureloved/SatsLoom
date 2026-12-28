@@ -126,5 +126,5 @@ test("registered store pay-instant is capped with honest checkout copy", async (
   // Checkout copy says the same before anyone taps.
   await page.goto(`/#checkout/${invoice.id}/${invoice.checkoutToken}`);
   await expect(page.getByText(/Demo pool: this store can settle up to 2,500 more sats instantly/)).toBeVisible();
-  await expect(page.getByText(/Larger invoices pay with Xverse/)).toBeVisible();
+  await expect(page.getByText(/Larger invoices pay on-chain/)).toBeVisible();
 });

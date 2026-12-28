@@ -3,6 +3,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSy
 import { dirname, join } from "node:path";
 import { satsloomDataDir } from "./data-dir.ts";
 import { scheduleDurableSync } from "./durable-sync.ts";
+import { refuseCorruptStateInProduction } from "./corrupt-state.ts";
 
 /**
  * Merchant accounts: email + password, one store per account, bearer
@@ -71,15 +72,23 @@ export type SessionRecord = {
   revokedAt?: string;
 };
 
+export type PasswordResetRecord = {
+  /** sha256 hex of the reset code. The code itself is never stored. */
+  codeHash: string;
+  accountId: string;
+  expiresAt: string;
+};
+
 type AccountsState = {
   version: 1;
   accounts: AccountRecord[];
   stores: StoreRecord[];
   sessions: SessionRecord[];
+  passwordResets: PasswordResetRecord[];
 };
 
 function emptyState(): AccountsState {
-  return { version: 1, accounts: [], stores: [], sessions: [] };
+  return { version: 1, accounts: [], stores: [], sessions: [], passwordResets: [] };
 }
 
 let state: AccountsState = emptyState();
@@ -123,8 +132,12 @@ export function loadAccounts(): void {
       sessions: (Array.isArray(parsed.sessions) ? parsed.sessions : []).filter(
         (session) => !session.revokedAt && Date.parse(session.expiresAt) > now,
       ),
+      passwordResets: (Array.isArray(parsed.passwordResets) ? parsed.passwordResets : []).filter(
+        (reset) => Date.parse(reset.expiresAt) > now,
+      ),
     };
   } catch (error) {
+    refuseCorruptStateInProduction("accounts", error);
     console.error("[accounts] unreadable accounts file, starting empty:", error instanceof Error ? error.message : String(error));
     state = emptyState();
   }
@@ -388,6 +401,49 @@ export async function changePassword(
       session.revokedAt = now;
     }
   }
+  persist();
+  return { ok: true };
+}
+
+const PASSWORD_RESET_TTL_MS = 60 * 60_000;
+
+/** One live code per account; issuing a new one replaces the old one. */
+export function issuePasswordReset(emailInput: unknown): { code: string; expiresAt: string } | null {
+  const email = normalizeEmail(emailInput);
+  const account = email ? state.accounts.find((candidate) => candidate.email === email) : undefined;
+  if (!account) return null;
+  const now = Date.now();
+  const code = randomBytes(32).toString("base64url");
+  const expiresAt = new Date(now + PASSWORD_RESET_TTL_MS).toISOString();
+  state.passwordResets = state.passwordResets.filter(
+    (reset) => reset.accountId !== account.id && Date.parse(reset.expiresAt) > now,
+  );
+  state.passwordResets.push({ codeHash: hashSessionToken(code), accountId: account.id, expiresAt });
+  persist();
+  return { code, expiresAt };
+}
+
+export async function resetPasswordWithCode(
+  code: unknown,
+  newPassword: unknown,
+): Promise<{ ok: true } | { ok: false; status: number; error: string }> {
+  const invalid = { ok: false as const, status: 400, error: "This reset code is invalid or has expired." };
+  if (typeof code !== "string" || !code) return invalid;
+  const policyError = passwordPolicyError(newPassword);
+  if (policyError) return { ok: false, status: 400, error: policyError };
+  const codeHash = hashSessionToken(code);
+  const usable = (reset: PasswordResetRecord) =>
+    reset.codeHash === codeHash && Date.parse(reset.expiresAt) > Date.now();
+  if (!state.passwordResets.some(usable)) return invalid;
+  const passwordHash = await hashPassword(newPassword as string);
+  // Re-check after the await and consume synchronously: single use holds
+  // even when two requests race with the same code.
+  const reset = state.passwordResets.find(usable);
+  const account = reset && state.accounts.find((candidate) => candidate.id === reset.accountId);
+  if (!reset || !account) return invalid;
+  state.passwordResets = state.passwordResets.filter((candidate) => candidate !== reset);
+  account.passwordHash = passwordHash;
+  state.sessions = state.sessions.filter((session) => session.accountId !== account.id);
   persist();
   return { ok: true };
 }

@@ -26,6 +26,8 @@ import type { Invoice, Merchant, RouteQuote, Settlement } from "@satsloom/shared
 import { jsonSafe } from "@satsloom/shared";
 import { checkoutTokenMatches, hashCheckoutToken, newCheckoutToken, presentedCheckoutToken, webhookSimulation } from "./checkout-auth.ts";
 import {
+  issuePasswordReset,
+  resetPasswordWithCode,
   LEGACY_STORE_ID,
   authRateLimited,
   changePassword,
@@ -1422,6 +1424,7 @@ const PUBLIC_ROUTES = new Set([
   "GET /api/x402/resource",
   "POST /api/auth/register",
   "POST /api/auth/login",
+  "POST /api/auth/reset-password",
   "POST /api/pay/links/:id",
   "POST /api/invoices/:id/checkout-handoff",
   "POST /api/invoices/:id/checkout-handoff/redeem",
@@ -1432,6 +1435,7 @@ const OPERATOR_ROUTES = new Set([
   "GET /api/tachi/vault/fund/:jobId",
   "POST /api/tachi/vault/fund/:jobId/continue",
   "POST /api/tachi/customer-vault/top-up",
+  "POST /api/operator/password-resets",
   // The live Lightning rail is the operator's node, not per-store custody:
   // a merchant session must not issue against it or pay out of it.
   "GET /api/live/liquidity",
@@ -1588,6 +1592,21 @@ app.post("/api/auth/change-password", async (request: any, reply) => {
     currentPassword: request.body?.currentPassword,
     newPassword: request.body?.newPassword,
   });
+  if (!result.ok) return reply.code(result.status).send(envelope(request.id, null, { error: result.error }));
+  return envelope(request.id, { ok: true });
+});
+
+/** Operator issues a one-hour, single-use reset code after checking identity. */
+app.post("/api/operator/password-resets", async (request: any, reply) => {
+  if (!requireOperatorStrict(request, reply)) return;
+  const issued = issuePasswordReset(request.body?.email);
+  if (!issued) return reply.code(404).send(envelope(request.id, null, { error: "No account uses that email." }));
+  return reply.code(201).header("cache-control", "no-store").send(envelope(request.id, issued));
+});
+
+app.post("/api/auth/reset-password", async (request: any, reply) => {
+  if (authRateLimitReply(request, reply, "password-reset")) return;
+  const result = await resetPasswordWithCode(request.body?.code, request.body?.newPassword);
   if (!result.ok) return reply.code(result.status).send(envelope(request.id, null, { error: result.error }));
   return envelope(request.id, { ok: true });
 });
@@ -1767,7 +1786,7 @@ app.get("/api/tachi/telemetry", async (request) => envelope(request.id, {
     customerVault: "GET /api/tachi/customer-vault — the demo customer vault, its spendable balance, and its top-up state",
     pool: "GET /api/overview (operator token) — payInstantPool: usable sats in the finite demo pool pay-instant spends from, with a low-pool warning below 20,000 sats. Usable is the recorded funding VTXO, not the spendable total: refund VTXOs are not re-recorded, so pay-instant cannot spend them.",
     topUp: "POST /api/tachi/customer-vault/top-up (env-gated, admin token) — one 50,000-sat L1 deposit from the completed fund run, then register; yields one spendable VTXO",
-    start: "POST /api/tachi/invoices/:id/pay-instant (env-gated; checkout token for that invoice, or the operator token; registered stores share a capped lifetime demo allowance — 2,500 sats per invoice and per store, 5,000 across all registered stores — unless the operator grants a store a larger allowance (GET/PUT/DELETE /api/operator/pay-instant-allowances, operator token); the legacy operator store is uncapped)",
+    start: "POST /api/tachi/invoices/:id/pay-instant (env-gated; checkout token for that invoice, or the operator token; registered stores share a capped rolling 24-hour demo allowance — 2,500 sats per invoice and per store, 5,000 across all registered stores — unless the operator grants a store a larger allowance (GET/PUT/DELETE /api/operator/pay-instant-allowances, operator token); the legacy operator store is uncapped)",
     status: "GET /api/tachi/invoices/:id/pay-instant/:paymentId",
     scope: "Instant merchant settlement: an owner-signed Tachi transfer from the funded customer vault to the merchant's x-only key, commit awaited, invoice marked paid. No block confirmation on the payment leg. The change VTXO is owned by the customer vault's own x-only key, so it becomes the next payment's input — one top-up funds payments until its balance runs out. The merchant VTXO is owned by the merchant's key, so the merchant can re-spend it with their own signature.",
   },

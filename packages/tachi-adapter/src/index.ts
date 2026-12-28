@@ -7,6 +7,7 @@ import {
   buildVtxoPsbt,
   broadcastTachiTx,
   decodeTachiTxOnDaemon,
+  encodeTachiTx,
   getVtxo,
   getAccountNonce,
   signTachiTx,
@@ -32,6 +33,10 @@ import {
 } from "@tachibtc/taurus-wallet-aggregator";
 import { networks, payments } from "bitcoinjs-lib";
 import type { DaemonStatus, Validator, VaultSummary, VerificationResult } from "@satsloom/shared";
+import { daemonRejectionFromError, tachiTransferHashFromBytes } from "./transfer-commit.ts";
+
+export { daemonRejectionFromError, tachiTransferHashFromBytes } from "./transfer-commit.ts";
+export type { DaemonRejection } from "./transfer-commit.ts";
 
 /**
  * Chains the wallet aggregator actually registers. The vault SDK's own
@@ -166,6 +171,31 @@ export function xOnlyKeyToP2trAddress(xOnlyHex: string, network: TachiNetwork): 
   }
 }
 
+/**
+ * Everything needed to finish a transfer that was accepted for broadcast.
+ * JSON-safe on purpose: the caller persists it, so a timeout or a restart
+ * can look the same transfer up again instead of guessing or re-sending.
+ */
+export type TransferBroadcast = {
+  transferHash: string;
+  recipientXOnlyHex: string;
+  senderXOnlyHex: string;
+  amountSats: string;
+  changeSats: string;
+  feeSats: string;
+  inputVtxoIds: string[];
+  priorRecipientIds: string[];
+  priorSenderIds: string[];
+};
+
+/** The daemon gave a definitive "no": the inputs were not spent. */
+export class TransferRejectedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "TransferRejectedError";
+  }
+}
+
 export interface TachiAdapter {
   getStatus(): Promise<DaemonStatus>;
   getValidators(): Promise<Validator[]>;
@@ -267,6 +297,8 @@ export interface TachiAdapter {
     fundingTxid: string;
     fundingVout: number;
     vtxoId: string;
+    /** Called once, before broadcast, with the hash of the signed bytes. Persist it. */
+    onBroadcast?: (broadcast: TransferBroadcast) => void;
   }): Promise<{
     transferHash: string;
     merchantVtxoId: string;
@@ -275,6 +307,20 @@ export interface TachiAdapter {
     epoch: number;
     feeSats: bigint;
     inputVtxoId: string;
+  }>;
+  /**
+   * Wait for an already-broadcast transfer and attribute its new VTXOs.
+   * Read-only: never signs or broadcasts, so it is safe to call repeatedly.
+   */
+  finishTransfer(broadcast: TransferBroadcast): Promise<{
+    transferHash: string;
+    recipientVtxoId: string;
+    changeVtxoId: string | null;
+    changeVout: number | null;
+    epoch: number;
+    feeSats: bigint;
+    inputVtxoId: string;
+    inputVtxoIds: string[];
   }>;
   /**
    * The generic form of `transferToMerchantVault`: pays `amountSats` from
@@ -700,6 +746,7 @@ export class TachiSdkAdapter implements TachiAdapter {
     fundingTxid: string;
     fundingVout: number;
     vtxoId: string;
+    onBroadcast?: (broadcast: TransferBroadcast) => void;
   }): Promise<{
     transferHash: string;
     merchantVtxoId: string;
@@ -716,6 +763,7 @@ export class TachiSdkAdapter implements TachiAdapter {
       fundingTxid: input.fundingTxid,
       fundingVout: input.fundingVout,
       vtxoId: input.vtxoId,
+      onBroadcast: input.onBroadcast,
     });
     return {
       transferHash: result.transferHash,
@@ -748,6 +796,7 @@ export class TachiSdkAdapter implements TachiAdapter {
     fundingVout?: number;
     vtxoId?: string;
     inputs?: Array<{ fundingTxid: string; fundingVout: number; vtxoId: string }>;
+    onBroadcast?: (broadcast: TransferBroadcast) => void;
   }): Promise<{
     transferHash: string;
     recipientVtxoId: string;
@@ -916,21 +965,73 @@ export class TachiSdkAdapter implements TachiAdapter {
       throw new Error("The decoded inputs do not cover the amount plus fee");
     }
 
-    const broadcast = await broadcastTachiTx(signed, {
-      url: `${this.config.daemonRpcUrl}/tachi_txBroadcastSync`,
-      timeoutMs: this.config.timeoutMs,
-      treatDuplicateAsAccepted: true,
-    });
-    const transferHash = broadcast.tendermintTxHash;
-    const committed = await waitForTachiTxCommit(transferHash, {
-      baseUrl: this.config.daemonRpcUrl,
-      requestTimeoutMs: this.config.timeoutMs,
-      overallTimeoutMs: 90_000,
-      pollIntervalMs: 1_000,
-    });
-    if (!committed.committed || committed.code !== 0) {
+    // Hash the signed bytes before broadcast so a dropped connection still
+    // leaves a hash that can be reconciled without sending again.
+    const transferHash = tachiTransferHashFromBytes(encodeTachiTx(signed));
+    const accepted: TransferBroadcast = {
+      transferHash,
+      recipientXOnlyHex,
+      senderXOnlyHex,
+      amountSats: amountSats.toString(),
+      changeSats: changeSats.toString(),
+      feeSats: feeSats.toString(),
+      inputVtxoIds: verifiedInputs.map((entry) => entry.vtxoId),
+      priorRecipientIds: [...priorRecipientIds],
+      priorSenderIds: [...priorSenderIds],
+    };
+    input.onBroadcast?.(accepted);
+    try {
+      await broadcastTachiTx(signed, {
+        url: `${this.config.daemonRpcUrl}/tachi_txBroadcastSync`,
+        timeoutMs: this.config.timeoutMs,
+        treatDuplicateAsAccepted: true,
+      });
+    } catch (error) {
+      const rejection = daemonRejectionFromError(error);
+      if (rejection) {
+        throw new TransferRejectedError(
+          `Transfer ${transferHash} was rejected (code ${rejection.code}: ${rejection.log}).`,
+        );
+      }
+      throw error;
+    }
+    return this.finishTransfer(accepted);
+  }
+
+  async finishTransfer(broadcast: TransferBroadcast) {
+    const { transferHash, recipientXOnlyHex, senderXOnlyHex } = broadcast;
+    const amountSats = BigInt(broadcast.amountSats);
+    const changeSats = BigInt(broadcast.changeSats);
+    const feeSats = BigInt(broadcast.feeSats);
+    const priorRecipientIds = new Set(broadcast.priorRecipientIds);
+    const priorSenderIds = new Set(broadcast.priorSenderIds);
+    let committed;
+    try {
+      committed = await waitForTachiTxCommit(transferHash, {
+        baseUrl: this.config.daemonRpcUrl,
+        requestTimeoutMs: this.config.timeoutMs,
+        overallTimeoutMs: 90_000,
+        pollIntervalMs: 1_000,
+      });
+    } catch (error) {
+      // SDK 0.3.5 throws on both a daemon rejection and a timeout. Only a
+      // rejection is final; a timeout stays pending for the same hash.
+      const rejection = daemonRejectionFromError(error);
+      if (rejection) {
+        throw new TransferRejectedError(
+          `Transfer ${transferHash} was rejected (code ${rejection.code}: ${rejection.log}).`,
+        );
+      }
+      throw error;
+    }
+    if (committed.code !== 0) {
+      throw new TransferRejectedError(
+        `Transfer ${transferHash} was rejected (state ${committed.state}, code ${committed.code}: ${committed.log}).`,
+      );
+    }
+    if (!committed.committed) {
       throw new Error(
-        `Transfer ${transferHash} did not commit (state ${committed.state}, code ${committed.code}: ${committed.log}). ` +
+        `Transfer ${transferHash} did not commit yet (state ${committed.state}, code ${committed.code}: ${committed.log}). ` +
           `Check the ledger before retrying — the nonce may already be spent.`,
       );
     }
@@ -978,8 +1079,8 @@ export class TachiSdkAdapter implements TachiAdapter {
       changeVout,
       epoch: committed.epoch,
       feeSats,
-      inputVtxoId: verifiedInputs[0].vtxoId,
-      inputVtxoIds: verifiedInputs.map((entry) => entry.vtxoId),
+      inputVtxoId: broadcast.inputVtxoIds[0],
+      inputVtxoIds: broadcast.inputVtxoIds,
     };
   }
 

@@ -15,10 +15,12 @@ import {
   clearTachiPayInstantPayments,
   getTachiPayInstantPayment,
   listTachiPayInstantPayments,
+  payInstantDemoAllowance,
   restoreTachiPayInstantPayments,
+  setReconcileDelayForTests,
   startTachiPayInstantPayment,
 } from "./tachi-pay-instant";
-import type { TachiAdapter } from "./tachi-adapter-interface";
+import { TransferRejectedError, type TachiAdapter } from "@satsloom/tachi-adapter";
 
 /**
  * Instant payments settle into the merchant vault by an owner-signed Tachi
@@ -334,5 +336,160 @@ describe("restoreTachiPayInstantPayments", () => {
     const payment = getTachiPayInstantPayment(paymentId);
     expect(payment?.status).toBe("failed");
     expect(onSettled).not.toHaveBeenCalled();
+  });
+});
+
+describe("transfer reconciliation", () => {
+  const BROADCAST = {
+    transferHash: "c".repeat(64),
+    recipientXOnlyHex: MERCHANT_XONLY_KEY,
+    senderXOnlyHex: "a".repeat(64),
+    amountSats: "5000",
+    changeSats: "44999",
+    feeSats: "1",
+    inputVtxoIds: [FUNDING_VTXO],
+    priorRecipientIds: [],
+    priorSenderIds: [FUNDING_VTXO],
+  };
+  const FINISHED = {
+    transferHash: BROADCAST.transferHash,
+    recipientVtxoId: "d".repeat(64),
+    changeVtxoId: "f".repeat(64),
+    changeVout: 1,
+    epoch: 7,
+    feeSats: 1n,
+    inputVtxoId: FUNDING_VTXO,
+    inputVtxoIds: [FUNDING_VTXO],
+  };
+  const timeoutAfterBroadcast = async (args: { onBroadcast?: (b: typeof BROADCAST) => void }) => {
+    args.onBroadcast?.(BROADCAST);
+    throw new Error("timed out waiting for commit");
+  };
+  async function useStub(overrides: Record<string, unknown>) {
+    setTachiCustomerVaultAdapterFactory(() => customerStub(overrides));
+    clearCustomerVault();
+    await restoreCustomerVault();
+  }
+  beforeEach(() => setReconcileDelayForTests(5));
+  afterEach(() => setReconcileDelayForTests(null));
+
+  it("settles a transfer that commits after the wait timed out, and moves the pool on", async () => {
+    await setupVaults();
+    let reads = 0;
+    await useStub({
+      transferToMerchantVault: timeoutAfterBroadcast,
+      finishTransfer: async () => {
+        reads += 1;
+        if (reads < 3) throw new Error("not indexed yet");
+        return FINISHED;
+      },
+    });
+    const onSettled = vi.fn();
+    const payment = startTachiPayInstantPayment("inv-late", 5000n, onSettled);
+    await waitForPayment(payment.id);
+    const settled = getTachiPayInstantPayment(payment.id);
+    expect(settled?.status).toBe("paid");
+    expect(settled).not.toHaveProperty("broadcast");
+    expect(onSettled).toHaveBeenCalledTimes(1);
+    expect(getCustomerVaultFunding()).toMatchObject({ vtxoId: "f".repeat(64), amountSats: "44999" });
+  });
+
+  it("fails a definitively rejected transfer and keeps the pool coin", async () => {
+    await setupVaults();
+    await useStub({
+      transferToMerchantVault: timeoutAfterBroadcast,
+      finishTransfer: async () => { throw new TransferRejectedError("rejected, code 7"); },
+    });
+    const payment = startTachiPayInstantPayment("inv-rejected", 5000n, null);
+    await waitForPayment(payment.id);
+    expect(getTachiPayInstantPayment(payment.id)?.status).toBe("failed");
+    expect(getCustomerVaultFunding()).toMatchObject({ vtxoId: FUNDING_VTXO });
+  });
+
+  it("fails a thrown SDK daemon-code rejection instead of reconciling forever", async () => {
+    await setupVaults();
+    const sdkRejection = Object.assign(
+      new Error("waitForTachiTxCommit: tx CCC failed on the daemon (state=failed, code=7): rejected"),
+      { name: "VtxoBroadcastError", tendermintCode: 7, tendermintLog: "rejected" },
+    );
+    await useStub({
+      transferToMerchantVault: timeoutAfterBroadcast,
+      finishTransfer: async () => { throw sdkRejection; },
+    });
+    const payment = startTachiPayInstantPayment("inv-sdk-rejected", 5000n, null);
+    await waitForPayment(payment.id);
+    expect(getTachiPayInstantPayment(payment.id)?.status).toBe("failed");
+    expect(getCustomerVaultFunding()).toMatchObject({ vtxoId: FUNDING_VTXO });
+  });
+
+  it("keeps a timeout pending and persists the pre-broadcast hash", async () => {
+    await setupVaults();
+    await useStub({
+      transferToMerchantVault: async (args: { onBroadcast?: (b: typeof BROADCAST) => void }) => {
+        args.onBroadcast?.(BROADCAST);
+        throw Object.assign(
+          new Error("broadcast to https://rpc-signet.tachibtc.com/tachi_txBroadcastSync failed: fetch failed"),
+          { name: "VtxoBroadcastError" },
+        );
+      },
+      finishTransfer: async () => { throw new Error("daemon unreachable"); },
+    });
+    const payment = startTachiPayInstantPayment("inv-prehash", 5000n, null);
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    const live = getTachiPayInstantPayment(payment.id);
+    expect(live?.status).toBe("paying");
+    const persisted = JSON.parse(readFileSync(join(paymentsDir, `${payment.id}.json`), "utf8")) as {
+      payment: { broadcast?: { transferHash: string }; status: string };
+    };
+    expect(persisted.payment.status).toBe("paying");
+    expect(persisted.payment.broadcast?.transferHash).toBe(BROADCAST.transferHash);
+  });
+
+  it("pauses new payments while an earlier transfer is unconfirmed", async () => {
+    await setupVaults();
+    await useStub({
+      transferToMerchantVault: timeoutAfterBroadcast,
+      finishTransfer: async () => { throw new Error("daemon unreachable"); },
+    });
+    startTachiPayInstantPayment("inv-stuck", 5000n, null);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(() => startTachiPayInstantPayment("inv-next", 5000n, null)).toThrow(/paused/);
+  });
+
+  it("resumes a broadcast transfer after a restart without sending again", async () => {
+    await setupVaults();
+    let sends = 0;
+    await useStub({
+      transferToMerchantVault: async () => { sends += 1; throw new Error("must not send"); },
+      finishTransfer: async () => FINISHED,
+    });
+    const now = new Date().toISOString();
+    writeFileSync(join(paymentsDir, "resume.json"), JSON.stringify({
+      version: 1,
+      payment: {
+        id: "resume", invoiceId: "inv-resume", merchantId: "m", amountSats: "5000",
+        vaultAddress: MERCHANT_VAULT_ID, merchantXOnlyKey: MERCHANT_XONLY_KEY,
+        customerVaultAddress: CUSTOMER_VAULT_ADDRESS, status: "paying", stage: "transferring",
+        network: "signet", explorerUrl: "", transfer: null, error: null,
+        broadcast: BROADCAST, createdAt: now, updatedAt: now,
+      },
+    }));
+    const onSettled = vi.fn();
+    restoreTachiPayInstantPayments(onSettled);
+    await waitForPayment("resume");
+    expect(getTachiPayInstantPayment("resume")?.status).toBe("paid");
+    expect(sends).toBe(0);
+    expect(onSettled).toHaveBeenCalledTimes(1);
+  });
+
+  it("refills the default allowance after 24 hours", async () => {
+    await setupVaults();
+    const now = Date.now();
+    const old = (hours: number) => ({
+      storeId: "store-1", amountSats: "2500", status: "paid",
+      createdAt: new Date(now - hours * 3_600_000).toISOString(),
+    }) as never;
+    expect(payInstantDemoAllowance("store-1", [old(1)], now).storeRemainingSats).toBe("0");
+    expect(payInstantDemoAllowance("store-1", [old(25)], now).storeRemainingSats).toBe("2500");
   });
 });

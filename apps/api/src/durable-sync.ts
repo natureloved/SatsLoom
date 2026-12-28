@@ -37,16 +37,32 @@ export function databaseUrl(): string | null {
   return url ? url : null;
 }
 
-export function sslOption(connectionString: string): false | { rejectUnauthorized: false } | undefined {
+/**
+ * Always verify the server certificate. Neon chains to a public CA. For a
+ * provider with its own CA (Supabase), put its PEM in DATABASE_CA_CERT.
+ */
+export function sslOption(connectionString: string): false | { rejectUnauthorized: true; ca?: string } | undefined {
   if (/sslmode=disable/i.test(connectionString)) return false;
   if (/@(localhost|127\.0\.0\.1)([:/?]|$)/.test(connectionString)) return undefined;
-  return { rejectUnauthorized: false };
+  const ca = process.env.DATABASE_CA_CERT?.replace(/\\n/g, "\n").trim();
+  return { rejectUnauthorized: true, ...(ca ? { ca } : {}) };
 }
+
+export type CollectedDocuments = {
+  documents: Map<string, unknown>;
+  /** Keys for files that exist but could not be parsed. Sync must not delete these. */
+  skippedKeys: string[];
+};
 
 /** JSON files under the data directory, keyed so they can round-trip through Postgres. */
 export function collectDocuments(root: string): Map<string, unknown> {
+  return collectDocumentsDetailed(root).documents;
+}
+
+export function collectDocumentsDetailed(root: string): CollectedDocuments {
   const documents = new Map<string, unknown>();
-  if (!existsSync(root)) return documents;
+  const skippedKeys: string[] = [];
+  if (!existsSync(root)) return { documents, skippedKeys };
   const walk = (dir: string) => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       const full = join(dir, entry.name);
@@ -60,12 +76,13 @@ export function collectDocuments(root: string): Map<string, unknown> {
       try {
         documents.set(`dir:${rel}`, JSON.parse(readFileSync(full, "utf8")) as unknown);
       } catch (error) {
+        skippedKeys.push(`dir:${rel}`);
         console.error(`[durable] skipping non-JSON file ${rel}:`, error instanceof Error ? error.message : String(error));
       }
     }
   };
   walk(root);
-  return documents;
+  return { documents, skippedKeys };
 }
 
 export function materializeDocuments(root: string, documents: Map<string, unknown>): void {
@@ -81,16 +98,31 @@ export function materializeDocuments(root: string, documents: Map<string, unknow
   }
 }
 
+/**
+ * node-postgres lets sslmode in the URL replace the ssl object, which would
+ * drop our CA. Strip it so sslOption is the single source of truth.
+ */
+export function withoutSslMode(connectionString: string): string {
+  const url = new URL(connectionString);
+  url.searchParams.delete("sslmode");
+  return url.toString();
+}
+
 export async function ensureDocumentSchema(query: QueryFn): Promise<void> {
   await query(SCHEMA_SQL);
 }
 
 export async function syncDirectory(query: QueryFn, root: string): Promise<void> {
-  const documents = collectDocuments(root);
+  const { documents, skippedKeys } = collectDocumentsDetailed(root);
+  // An empty directory is a failed hydrate or a wiped disk, never a real
+  // state. Mirroring it would delete every saved document.
+  if (documents.size === 0) return;
   for (const [key, body] of documents) {
     await query(UPSERT_SQL, [key, JSON.stringify(body)]);
   }
-  await query(DELETE_STALE_SQL, [[...documents.keys()]]);
+  // A skipped corrupt file is still on disk. Deleting its Postgres row
+  // would drop the last good copy of that record.
+  await query(DELETE_STALE_SQL, [[...documents.keys(), ...skippedKeys]]);
 }
 
 export async function hydrateDirectory(query: QueryFn, root: string): Promise<number> {
@@ -109,23 +141,25 @@ export async function hydrateDirectory(query: QueryFn, root: string): Promise<nu
   return documents.size;
 }
 
-let pool: { query: QueryFn; end: () => Promise<void> } | null = null;
+type PoolClient = { query: QueryFn; release: (error?: Error) => void };
+type DurablePool = { query: QueryFn; connect: () => Promise<PoolClient>; end: () => Promise<void> };
+let pool: DurablePool | null = null;
 let syncEnabled = false;
 let timer: NodeJS.Timeout | null = null;
 let chain: Promise<void> = Promise.resolve();
 
-async function getPool(): Promise<{ query: QueryFn; end: () => Promise<void> }> {
+async function getPool(): Promise<DurablePool> {
   if (pool) return pool;
   const url = databaseUrl();
   if (!url) throw new Error("DATABASE_URL is not set");
   const mod = await import("pg") as {
-    Pool?: new (config: object) => { query: QueryFn; end: () => Promise<void> };
-    default?: { Pool?: new (config: object) => { query: QueryFn; end: () => Promise<void> } };
+    Pool?: new (config: object) => DurablePool;
+    default?: { Pool?: new (config: object) => DurablePool };
   };
   const Pool = mod.Pool ?? mod.default?.Pool;
   if (!Pool) throw new Error("pg.Pool is not available");
   pool = new Pool({
-    connectionString: url,
+    connectionString: withoutSslMode(url),
     max: 1,
     ssl: sslOption(url),
     connectionTimeoutMillis: 10_000,
@@ -142,8 +176,24 @@ export async function hydrateDurableFiles(): Promise<void> {
 }
 
 async function runSync(): Promise<void> {
-  const client = await getPool();
-  await syncDirectory(client.query.bind(client), satsloomDataDir());
+  const client = await (await getPool()).connect();
+  const query = client.query.bind(client) as QueryFn;
+  try {
+    await query("BEGIN");
+    await syncDirectory(query, satsloomDataDir());
+    await query("COMMIT");
+    client.release();
+  } catch (error) {
+    await query("ROLLBACK").catch(() => undefined);
+    client.release(error instanceof Error ? error : new Error(String(error)));
+    throw error;
+  }
+}
+
+let failedSyncs = 0;
+/** For readiness: how many syncs in a row have failed. */
+export function durableSyncFailures(): number {
+  return failedSyncs;
 }
 
 /** Debounced upload of the data directory. No-op without DATABASE_URL. */
@@ -152,8 +202,12 @@ export function scheduleDurableSync(): void {
   if (timer) clearTimeout(timer);
   timer = setTimeout(() => {
     timer = null;
-    chain = chain.then(() => runSync()).catch((error) => {
+    chain = chain.then(() => runSync()).then(() => { failedSyncs = 0; }).catch((error) => {
+      failedSyncs += 1;
       console.error("[durable] sync failed:", error instanceof Error ? error.message : String(error));
+      // Local files still hold the change; try again with backoff.
+      const retry = setTimeout(scheduleDurableSync, Math.min(60_000, 1_000 * 2 ** Math.min(failedSyncs, 6)));
+      retry.unref?.();
     });
   }, 200);
 }
@@ -165,8 +219,9 @@ export async function flushDurableSync(): Promise<void> {
     clearTimeout(timer);
     timer = null;
   }
-  chain = chain.then(() => runSync());
-  await chain;
+  const flushed = chain.then(() => runSync());
+  chain = flushed.catch(() => undefined);
+  await flushed;
 }
 
 /**
@@ -181,6 +236,9 @@ export async function pingDurableSync(timeoutMs = 1_500): Promise<{ configured: 
       client.query("SELECT 1"),
       new Promise((_, reject) => setTimeout(() => reject(new Error("persistence probe timed out")), timeoutMs)),
     ]);
+    if (failedSyncs > 0) {
+      return { configured: true, reachable: false, detail: `${failedSyncs} consecutive persistence syncs failed` };
+    }
     return { configured: true, reachable: true };
   } catch (error) {
     return { configured: true, reachable: false, detail: error instanceof Error ? error.message : String(error) };
@@ -193,5 +251,6 @@ export function resetDurableSyncForTests(): void {
   timer = null;
   chain = Promise.resolve();
   syncEnabled = false;
+  failedSyncs = 0;
   pool = null;
 }
