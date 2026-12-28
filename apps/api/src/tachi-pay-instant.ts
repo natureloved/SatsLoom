@@ -400,12 +400,14 @@ export function setReconcileDelayForTests(ms: number | null): void {
 
 /**
  * How long a broadcast hash may stay unindexed before the daemon is asked
- * to prove it never landed. A day is far beyond normal commit/index lag,
- * and the signed bytes are never persisted, so once the inputs and nonce
- * are proven untouched after that window the envelope cannot be replayed
- * by this process. Without that proof reconciliation keeps waiting.
+ * to prove it never landed. An hour is well beyond normal Tachi
+ * commit/index lag, which is typically seconds, so a never-indexed
+ * broadcast can be proven and unpaused within the hour. The signed bytes
+ * are never persisted, so once the inputs and nonce are proven untouched
+ * after that window the envelope cannot be replayed by this process.
+ * Without that proof reconciliation keeps waiting.
  */
-export const BROADCAST_RECONCILE_TERMINAL_AFTER_MS = 24 * 60 * 60_000;
+export const BROADCAST_RECONCILE_TERMINAL_AFTER_MS = 60 * 60_000;
 let reconcileTerminalAfterMs = BROADCAST_RECONCILE_TERMINAL_AFTER_MS;
 /** Test hook: shorten the terminal-proof window. */
 export function setReconcileTerminalAfterForTests(ms: number | null): void {
